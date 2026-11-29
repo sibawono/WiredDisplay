@@ -62,6 +62,8 @@ struct PanelSnapshot {
     var paired: [Paired] = []
     var connectionCode: String?
     var touchID = TouchIDSetup(sudoModule: false, lockScreenPlugin: false, installedKey: nil, iPadKey: nil)
+    /// Admin Touch ID is paused after repeated requests (HostFleet's loop guard).
+    var adminTouchIDPaused = false
     var pamAllowWiFi = false
     var pamEnrolledKeyFingerprint: String?
     var openAtLogin = false
@@ -93,6 +95,7 @@ struct PanelActions {
     var setBothSpeakersBalance: (Double) -> Void = { _ in }
     var setCamera: (Bool, Bool) -> Void = { _, _ in }
     var openOBS: () -> Void = {}
+    var getOBS: () -> Void = {}
     var openDisplaySettings: () -> Void = {}
     var openSoundSettings: () -> Void = {}
     var openAccessibility: () -> Void = {}
@@ -457,7 +460,7 @@ struct StatusPanelView: View {
                         detail: s.cameraEnabled
                             ? (s.cameraFPS > 0
                                 ? "Live · \(deviceName) (\(s.cameraFPS) fps)"
-                                : "Starting · select “\(deviceName)” in Meet or Zoom")
+                                : "Starting · pick “\(deviceName)” in your video app")
                             : (s.cameraConnected
                                 ? "Streams the iPad front camera (1080p) to this Mac"
                                 : "Connect an iPad to enable the camera"),
@@ -474,7 +477,7 @@ struct StatusPanelView: View {
                         CardDivider()
                         ToggleLine(
                             title: "Center Stage",
-                            detail: "Keeps you centered in frame as you move",
+                            detail: "Keeps you centered in the frame as you move",
                             isOn: Binding(
                                 get: { s.cameraCenterStage },
                                 set: { cs in
@@ -486,9 +489,14 @@ struct StatusPanelView: View {
                     }
                     if let err = s.cameraError, !err.isEmpty {
                         CardDivider()
-                        Text(err)
-                            .font(.system(size: 10.5)).foregroundStyle(Color.orange)
-                            .fixedSize(horizontal: false, vertical: true)
+                        // Orange text is 1.76:1 on the light panel; orange stays on the icon only (audit 2026-11-29 #2).
+                        Label {
+                            Text(err).foregroundStyle(Color.caption)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        }
+                        .font(.system(size: 11))
+                        .fixedSize(horizontal: false, vertical: true)
                     }
                 case .obsInstalledNotActivated:
                     StatusLine(symbol: "video.slash", title: "Activate OBS Virtual Camera once",
@@ -499,11 +507,14 @@ struct StatusPanelView: View {
                 case .obsNotInstalled:
                     StatusLine(symbol: "video.slash", title: "OBS Virtual Camera needed",
                                detail: "Install OBS Studio and click Start Virtual Camera once. OBS does not need to stay open.", on: false)
+                    Button("Get OBS Studio", action: model.actions.getOBS)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                 }
             }
             Card {
                 Text("How to use in video calls").font(.system(size: 11, weight: .semibold))
-                Text("Select “OBS Virtual Camera” in Google Meet, Zoom, Teams, or FaceTime. OBS Studio does not need to stay open.")
+                Text("Pick “OBS Virtual Camera” as the camera in your video app, such as Google Meet. OBS Studio does not need to stay open.")
                     .font(.system(size: 11)).foregroundStyle(Color.caption)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -557,6 +568,16 @@ struct StatusPanelView: View {
                                "iPad key \($0) · \(s.pamAllowWiFi ? "USB-C + Wi-Fi" : "USB-C only")"
                            } ?? "Approve sudo, the Lock Screen and admin dialogs with the iPad",
                            on: s.touchID.status == .installed)
+                if s.adminTouchIDPaused {
+                    Label {
+                        Text("Admin dialogs asked again and again: Touch ID paused for 30 s. Your Mac password still works.")
+                            .foregroundStyle(Color.caption)
+                    } icon: {
+                        Image(systemName: "pause.circle.fill").foregroundStyle(.orange)
+                    }
+                    .font(.system(size: 11))
+                    .fixedSize(horizontal: false, vertical: true)
+                }
                 CardDivider()
                 ToggleLine(title: "Allow over encrypted Wi-Fi",
                            detail: s.pamAllowWiFi

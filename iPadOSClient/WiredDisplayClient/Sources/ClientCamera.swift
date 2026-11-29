@@ -29,6 +29,7 @@ final class ClientCamera: NSObject, @unchecked Sendable {
     private var forceNextKeyframe = false
     private var lastRotationAngle: CGFloat?
     private var mirrorConfigured = false
+    private var encodedFrames: UInt64 = 0
     private var observers: [NSObjectProtocol] = []
 
     static func requestCameraPermission() async -> Bool {
@@ -209,6 +210,11 @@ final class ClientCamera: NSObject, @unchecked Sendable {
             ClientLog.write("camera: interruption ended")
             self?.requestKeyframe()
         })
+        observers.append(nc.addObserver(forName: .AVCaptureSessionRuntimeError, object: session, queue: nil) { [weak self] note in
+            let err = note.userInfo?[AVCaptureSessionErrorKey] as? NSError
+            ClientLog.write("camera: runtime error (\(err?.localizedDescription ?? "unknown"))")
+            self?.emitError("Camera error: \(err?.localizedDescription ?? "capture interrupted")")
+        })
     }
 
     private func removeObservers() {
@@ -243,20 +249,31 @@ final class ClientCamera: NSObject, @unchecked Sendable {
             return nil
         }
 
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_High_AutoLevel)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: 30 as CFNumber)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: 60 as CFNumber)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: 2.0 as CFNumber)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: 6_000_000 as CFNumber)
-        VTCompressionSessionPrepareToEncodeFrames(session)
+        let props: [(String, CFString, CFTypeRef)] = [
+            ("RealTime", kVTCompressionPropertyKey_RealTime, kCFBooleanTrue),
+            ("ProfileLevel", kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel),
+            ("AllowFrameReordering", kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse),
+            ("ExpectedFrameRate", kVTCompressionPropertyKey_ExpectedFrameRate, 30 as CFNumber),
+            ("MaxKeyFrameInterval", kVTCompressionPropertyKey_MaxKeyFrameInterval, 60 as CFNumber),
+            ("MaxKeyFrameIntervalDuration", kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, 2.0 as CFNumber),
+            ("AverageBitRate", kVTCompressionPropertyKey_AverageBitRate, 6_000_000 as CFNumber),
+        ]
+        var rejected: [String] = []
+        for (name, key, value) in props {
+            let st = VTSessionSetProperty(session, key: key, value: value)
+            if st != noErr { rejected.append("\(name)(\(st))") }
+        }
+        let prepStatus = VTCompressionSessionPrepareToEncodeFrames(session)
+        if prepStatus != noErr {
+            ClientLog.write("camera: VTCompressionSessionPrepareToEncodeFrames returned \(prepStatus)")
+        }
 
         encoder = session
         encoderWidth = width
         encoderHeight = height
         forceNextKeyframe = true
-        ClientLog.write("camera: encoder ready (\(width)x\(height) H.264 6 Mbit/s)")
+        let rejectNote = rejected.isEmpty ? "" : ", rejected: \(rejected.joined(separator: ", "))"
+        ClientLog.write("camera: encoder ready (\(width)x\(height) H.264 6 Mbit/s\(rejectNote))")
         return session
     }
 
@@ -302,7 +319,7 @@ extension ClientCamera: AVCaptureVideoDataOutputSampleBufferDelegate {
             frameProps = [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary
         }
 
-        let timestampNanos = DispatchTime.now().uptimeNanoseconds
+        let c0Nanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         let status = VTCompressionSessionEncodeFrame(
             session,
             imageBuffer: imageBuffer,
@@ -315,7 +332,14 @@ extension ClientCamera: AVCaptureVideoDataOutputSampleBufferDelegate {
             do {
                 let encoded = try SampleBuffers.annexBPayload(from: encodedSample, codec: .h264)
                 guard !encoded.annexB.isEmpty else { return }
-                self.onFrame?(encoded.annexB, encoded.isKeyframe, timestampNanos)
+                let c2Nanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+                self.encodedFrames &+= 1
+                if self.encodedFrames == 1 || self.encodedFrames % 150 == 0 {
+                    let encodeMs = Double(c2Nanos &- c0Nanos) / 1e6
+                    ClientLog.write(String(format: "camera client C0->C2: %.2f ms, %d B, key=%d (#%llu)",
+                                           encodeMs, encoded.annexB.count, encoded.isKeyframe ? 1 : 0, self.encodedFrames))
+                }
+                self.onFrame?(encoded.annexB, encoded.isKeyframe, c0Nanos)
             } catch {
                 ClientLog.write("camera: annexB conversion failed: \(error)")
             }

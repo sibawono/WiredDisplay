@@ -36,6 +36,14 @@ final class AppModel {
     private var reconnectWork: DispatchWorkItem?
     /// What the user turned on; a failed start clears `audio`'s state but not this.
     private var wantedAudio = (speaker: false, microphone: false)
+    /// The webcam the user (or the Mac) asked for. The camera itself runs only while a Mac
+    /// session is up and the app is in front (audit 2026-11-29 #3, #4).
+    private var wantedCamera = false
+    private var macConnected = false
+    /// Generation counters invalidate in-flight async OS permission prompts if the user
+    /// disables the peripheral, disconnects, or backgrounds the app before the prompt resolves (CAM-003).
+    private var cameraRequestGeneration: UInt64 = 0
+    private var micRequestGeneration: UInt64 = 0
 
     /// In the background the session lives only as long as audio does.
     private func audioInterrupted(began: Bool) {
@@ -53,6 +61,7 @@ final class AppModel {
         reconnectWork = nil
         inBackground = false
         videoView.metalRenderer?.setBackgrounded(false)
+        resumeCameraIfWanted()
         videoView.isHidden = false
         if session == nil {
             let sink = SwitchableSink(standard: DisplayLayerSink(videoView.displayLayer.sampleBufferRenderer),
@@ -81,6 +90,9 @@ final class AppModel {
             }
             session.onCameraKeyframeRequest = { [weak camera] in
                 camera?.requestKeyframe()
+            }
+            session.onMacSession = { [weak self] connected in
+                self?.macSessionChanged(connected)
             }
             audio.onStateChange = { [weak self, weak session] speaker, microphone in
                 guard let self else { return }
@@ -140,6 +152,8 @@ final class AppModel {
         // Gate Metal GPU commits synchronously before entering background (especially when background audio keeps the process alive).
         videoView.metalRenderer?.setBackgrounded(true)
         // iPadOS suspends camera capture in the background; stop cleanly and tell the Mac.
+        // `wantedCamera` stays, so the webcam comes back in the foreground.
+        cameraRequestGeneration &+= 1
         camera.stop()
         if audio.isActive {
             session?.setVideoActive(false)
@@ -235,9 +249,13 @@ final class AppModel {
     }
 
     func setMicrophone(_ enabled: Bool) {
+        micRequestGeneration &+= 1
+        let gen = micRequestGeneration
         guard enabled else { return setAudio(speaker: audio.speakerOn, microphone: false) }
         Task { @MainActor in
-            if await ClientAudio.requestMicrophonePermission() {
+            let granted = await ClientAudio.requestMicrophonePermission()
+            guard gen == micRequestGeneration else { return }
+            if granted {
                 setAudio(speaker: audio.speakerOn, microphone: true)
             } else {
                 connection.lastError = "Microphone permission denied (Settings › Privacy & Security › Microphone)"
@@ -246,9 +264,29 @@ final class AppModel {
         }
     }
 
+    private func macSessionChanged(_ connected: Bool) {
+        macConnected = connected
+        if connected {
+            resumeCameraIfWanted()
+        } else {
+            // Nobody receives the frames now: invalidate any pending permission prompt and stop capturing.
+            cameraRequestGeneration &+= 1
+            camera.stop()
+        }
+    }
+
+    private func resumeCameraIfWanted() {
+        guard wantedCamera, macConnected, !inBackground, !connection.cameraOn,
+              AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return }
+        camera.apply(enabled: true, centerStage: connection.cameraCenterStage)
+    }
+
     func setCamera(enabled: Bool, centerStage: Bool? = nil) {
+        cameraRequestGeneration &+= 1
+        let gen = cameraRequestGeneration
         let cs = centerStage ?? connection.cameraCenterStage
         connection.cameraCenterStage = cs
+        wantedCamera = enabled
         guard enabled else {
             connection.cameraOn = false
             camera.apply(enabled: false, centerStage: cs)
@@ -257,12 +295,15 @@ final class AppModel {
         }
         connection.lastError = nil
         Task { @MainActor in
-            if await ClientCamera.requestCameraPermission() {
-                camera.apply(enabled: true, centerStage: cs)
+            let granted = await ClientCamera.requestCameraPermission()
+            guard gen == cameraRequestGeneration, wantedCamera, macConnected, !inBackground else { return }
+            if granted {
+                camera.apply(enabled: true, centerStage: connection.cameraCenterStage)
             } else {
                 connection.lastError = "Camera permission denied (Settings › Privacy & Security › Camera)"
+                wantedCamera = false
                 connection.cameraOn = false
-                session?.setCameraState(enabled: false, centerStage: cs)
+                session?.setCameraState(enabled: false, centerStage: connection.cameraCenterStage)
             }
         }
     }
@@ -561,7 +602,8 @@ struct RootView: View {
             activeTransport: stage == .connecting ? connection.activeTransport : nil,
             wifiConnected: connection.wifiConnected,
             wifiName: connection.wifiName,
-            lastError: connection.lastError
+            lastError: connection.lastError,
+            hostNotice: connection.hostNotice
         )
     }
 }

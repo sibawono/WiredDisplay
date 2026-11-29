@@ -66,6 +66,7 @@ ADMIN_RIGHTS=(
     "system.preferences.network"
     "system.install.software"
     "system.privilege.admin"
+    "com.apple.desktopservices" # Finder: permissions, protected folders
     "authenticate-admin"
     "authenticate-admin-nonshared"
 )
@@ -219,11 +220,11 @@ EOF
         <string>WiredDisplayAuth:admin,privileged</string>
     </array>
     <key>shared</key>
-    <true/>
+    <false/>
     <key>timeout</key>
     <integer>300</integer>
     <key>tries</key>
-    <integer>10000</integer>
+    <integer>1</integer>
 </dict>
 </plist>
 EOF
@@ -238,17 +239,30 @@ EOF
         if ! security authorizationdb read "${right}" > "${CUR_PLIST}" 2>/dev/null; then
             continue
         fi
-        if is_rule_array "${CUR_PLIST}" && rule_index "${CUR_PLIST}" "${ADMIN_RULE_NAME}" >/dev/null; then
-            continue
-        fi
-        BACKUP_FILE="${AUTHDB_BACKUP_DIR}/${right}.plist"
-        if [[ ! -f "${BACKUP_FILE}" ]]; then
-            cp "${CUR_PLIST}" "${BACKUP_FILE}"
-            chown root:wheel "${BACKUP_FILE}"
-            chmod 644 "${BACKUP_FILE}"
-        fi
         ORIG_SUBRULE="dev.wireddisplay.auth.orig.${right}"
-        security authorizationdb write "${ORIG_SUBRULE}" < "${CUR_PLIST}" 2>/dev/null
+        ORIG_PLIST="${TMP_BUILD_DIR}/${right}.orig.plist"
+        # Already wrapped by an earlier install: keep its saved original and rewrite the
+        # wrapper below, so older installs also get the root bypass.
+        if ! { is_rule_array "${CUR_PLIST}" && rule_index "${CUR_PLIST}" "${ADMIN_RULE_NAME}" >/dev/null; }; then
+            BACKUP_FILE="${AUTHDB_BACKUP_DIR}/${right}.plist"
+            if [[ ! -f "${BACKUP_FILE}" ]]; then
+                cp "${CUR_PLIST}" "${BACKUP_FILE}"
+                chown root:wheel "${BACKUP_FILE}"
+                chmod 644 "${BACKUP_FILE}"
+            fi
+            security authorizationdb write "${ORIG_SUBRULE}" < "${CUR_PLIST}" 2>/dev/null || {
+                echo "Note: macOS kept its own rule for ${right}; leaving it unchanged"
+                continue
+            }
+        fi
+        security authorizationdb read "${ORIG_SUBRULE}" > "${ORIG_PLIST}" 2>/dev/null || continue
+        # Where macOS lets root through without a dialog (allow-root), keep it that way:
+        # try Apple's "is-root" rule first. Otherwise a root daemon such as mdmclient asking
+        # for system.privilege.admin waits on an iPad Touch ID prompt nobody asked for.
+        ROOT_FIRST=""
+        if [[ "$("${PB}" -c "Print :allow-root" "${ORIG_PLIST}" 2>/dev/null)" == "true" ]]; then
+            ROOT_FIRST="<string>is-root</string>"
+        fi
         WRAPPED_PLIST="${TMP_BUILD_DIR}/${right}.wrapped.plist"
         cat > "${WRAPPED_PLIST}" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -263,13 +277,17 @@ EOF
     <integer>1</integer>
     <key>rule</key>
     <array>
+        ${ROOT_FIRST}
         <string>${ADMIN_RULE_NAME}</string>
         <string>${ORIG_SUBRULE}</string>
     </array>
 </dict>
 </plist>
 EOF
-        security authorizationdb write "${right}" < "${WRAPPED_PLIST}" 2>/dev/null
+        # macOS refuses to rewrite some built-in rules (authenticate-admin on macOS 27): that
+        # right keeps Apple's rule, and the install goes on instead of stopping here.
+        security authorizationdb write "${right}" < "${WRAPPED_PLIST}" 2>/dev/null ||
+            echo "Note: macOS kept its own rule for ${right}; leaving it unchanged"
     done
     echo "Registered ${ADMIN_RULE_NAME} for macOS admin dialogs (parallel k-of-n: 1)"
 fi

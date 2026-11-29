@@ -27,6 +27,8 @@ final class ConnectionModel {
     var wifiName: String?
     var streamConfig: StreamConfig?
     var lastError: String?
+    /// Why the connected Mac sends no picture yet (`hostNotice`); nil once it streams.
+    var hostNotice: String?
     var framesShown = 0
     var framesDropped = 0
     var liveFPS = 0
@@ -105,17 +107,25 @@ final class ClientSession: @unchecked Sendable {
     /// What the user enabled; re-sent to the host on every new connection.
     private var audioRoute = (speaker: false, microphone: false)
     private var cameraState = (enabled: false, centerStage: true)
+    /// After a dropped camera frame, only a keyframe may be sent (on `queue`).
+    private var cameraGate = ReferenceChainGate()
+    private var lastCameraKeyframeRequest: UInt64 = 0
+    /// Grows 250 ms → 2 s while no delta frame gets through, so a link that stays congested
+    /// is not flooded with keyframes; resets once a delta frame is sent.
+    private var cameraKeyframeBackoff: UInt64 = 250_000_000
     /// Main queue: Mac requested camera on/off or Center Stage change.
     var onCameraStateRequest: ((_ enabled: Bool, _ centerStage: Bool) -> Void)?
     /// Any queue: Mac requested an immediate camera IDR keyframe.
     var onCameraKeyframeRequest: (() -> Void)?
+    /// Main queue: a Mac session started (its hello arrived) or ended.
+    var onMacSession: ((_ connected: Bool) -> Void)?
     /// False while the app is in the background with audio running (D-018).
     private var videoActive = true
     /// Active Lock Screen challenge ID (for restoring the Unlock pill if user cancels Touch ID while still locked).
     private var activeLockscreenID: UInt32?
-    /// Cooldown for auto-triggering Touch ID on `admin` challenges so a repeated/stale
-    /// macOS admin mechanism cannot spam modal prompts on the iPad.
-    private var lastAdminAutoPromptUptime: TimeInterval = -.infinity
+    /// When the user last cancelled an `admin` Touch ID prompt. For 15 s after that, new admin
+    /// requests get an immediate "no", so a repeated request cannot spam prompts.
+    private var lastAdminCancelUptime: TimeInterval = -.infinity
     private let speakerSink: AudioJitterBuffer
     private var speakerPackets = 0
     private let presentMeter = FrameRateMeter()
@@ -249,9 +259,15 @@ final class ClientSession: @unchecked Sendable {
     func sendCameraFrame(_ annexB: [UInt8], keyframe: Bool, timestampNanos: UInt64) {
         queue.async { [self] in
             guard let connection, peerHello != nil, cameraState.enabled else { return }
+            // A dropped frame breaks the H.264 reference chain: send nothing but a keyframe
+            // until one gets through, and ask the encoder for it (CAM-AUDIT-004).
             // Drop non-keyframes if the link is congested so display/input stay responsive.
-            if !keyframe && outstandingSends > 16 { return }
-            guard outstandingSends <= 32 else { return }
+            let congested = (!keyframe && outstandingSends > 16) || outstandingSends > 32
+            guard cameraGate.admit(isKeyframe: keyframe, congested: congested) == .pass else {
+                requestCameraKeyframeThrottled()
+                return
+            }
+            if !keyframe { cameraKeyframeBackoff = 250_000_000 }
             send(stream: .camera, payload: annexB, keyframe: keyframe, timestampNanos: timestampNanos, on: connection)
         }
     }
@@ -412,7 +428,7 @@ final class ClientSession: @unchecked Sendable {
         switch state {
         case .ready:
             if connection == nil {
-                ui { $0.phase = .waitingForMac }
+                ui { $0.phase = .waitingForMac; $0.hostNotice = nil }
             }
         case .failed(let error):
             listener = nil
@@ -466,6 +482,8 @@ final class ClientSession: @unchecked Sendable {
         format = nil
         formatSets = []
         outstandingSends = 0
+        cameraGate.reset()
+        cameraKeyframeBackoff = 250_000_000
         loggedUnknownControlTags = []
         clockOffset = nil
         offsetSamples = []
@@ -478,7 +496,7 @@ final class ClientSession: @unchecked Sendable {
             guard let self, let incoming, self.connection === incoming else { return }
             switch state {
             case .ready:
-                self.ui { $0.phase = .connecting }
+                self.ui { $0.phase = .connecting; $0.hostNotice = nil }
                 // Handshake first (D-023); our hello follows once we trust the Mac.
                 self.send(stream: .control, payload: channel.authHelloPayload, on: incoming)
                 self.receive(on: incoming)
@@ -543,6 +561,8 @@ final class ClientSession: @unchecked Sendable {
             $0.phase = stillRunning ? .waitingForMac : .starting
         }
         ClientLog.write("connection ended (streaming \(wasStreaming)): \(reason)")
+        let notifySession = onMacSession
+        DispatchQueue.main.async { notifySession?(false) }
     }
 
     // MARK: receive
@@ -643,6 +663,7 @@ final class ClientSession: @unchecked Sendable {
                     $0.streamConfig = streamConfig
                     $0.phase = .streaming
                     $0.lastError = nil
+                    $0.hostNotice = nil
                 }
             case .ping(let value):
                 send(stream: .control, payload: SessionCodec.encode(.pong(value)), on: current)
@@ -665,19 +686,19 @@ final class ClientSession: @unchecked Sendable {
             case .authChallenge(let requestID, let service, let username, let reason, let nonce):
                 if service == "lockscreen" || service == "admin" {
                     guard BiometricAuthKey.publicKey() != nil else { break }
+                    if service == "admin",
+                       ProcessInfo.processInfo.systemUptime - lastAdminCancelUptime < 15.0 {
+                        // Just cancelled: say no at once. The Mac dialog waits for this answer, so
+                        // staying silent would freeze it; its password prompt takes over.
+                        send(stream: .control,
+                             payload: SessionCodec.encode(.authResponse(requestID: requestID, status: 1, signature: [])),
+                             on: current)
+                        break
+                    }
                     activeLockscreenID = requestID
                     let pending = ConnectionModel.PendingUnlock(
                         requestID: requestID, service: service, username: username, reason: reason, nonce: nonce
                     )
-                    if service == "admin" {
-                        let now = ProcessInfo.processInfo.systemUptime
-                        if now - lastAdminAutoPromptUptime < 15.0 {
-                            // Recent admin prompt already shown or dismissed: show the non-intrusive pill instead.
-                            ui { $0.pendingUnlock = pending }
-                            break
-                        }
-                        lastAdminAutoPromptUptime = now
-                    }
                     // macOS invokes WiredDisplayAuth when submitting the Lock Screen or opening an Admin dialog,
                     // so trigger the native Touch ID / Face ID sheet right away (no extra tap needed).
                     triggerLockscreenSign(pending)
@@ -706,6 +727,8 @@ final class ClientSession: @unchecked Sendable {
                 DispatchQueue.main.async { notify?(enabled, centerStage) }
             case .cameraRequestKeyframe:
                 onCameraKeyframeRequest?()
+            case .hostNotice(let text):
+                ui { $0.hostNotice = text.isEmpty ? nil : text }
             case .pong, .requestKeyframe, .audioRoute, .videoActive, .decodeFailed, .panelSize, .sleepMac, .authResponse, .biometricPublicKey:
                 break
             case .authHello, .authProof:
@@ -788,7 +811,7 @@ final class ClientSession: @unchecked Sendable {
     func dismissPendingUnlock() {
         queue.async { [self] in
             activeLockscreenID = nil
-            lastAdminAutoPromptUptime = ProcessInfo.processInfo.systemUptime
+            lastAdminCancelUptime = ProcessInfo.processInfo.systemUptime
         }
         ui { $0.pendingUnlock = nil }
     }
@@ -812,6 +835,14 @@ final class ClientSession: @unchecked Sendable {
                     self.send(stream: .control,
                               payload: SessionCodec.encode(.authResponse(requestID: pending.requestID, status: 0, signature: signature)),
                               on: current)
+                } else if pending.service == "admin" {
+                    // An admin dialog waits on this answer: say no now, so the Mac shows its
+                    // own password dialog at once instead of after the plugin's timeout.
+                    self.activeLockscreenID = nil
+                    self.lastAdminCancelUptime = ProcessInfo.processInfo.systemUptime
+                    self.send(stream: .control,
+                              payload: SessionCodec.encode(.authResponse(requestID: pending.requestID, status: status, signature: [])),
+                              on: current)
                 } else {
                     // User cancelled or failed Touch ID / Face ID while Mac is still locked: show fallback retry banner.
                     self.ui { $0.pendingUnlock = pending }
@@ -826,6 +857,8 @@ final class ClientSession: @unchecked Sendable {
         }
         peerHello = host
         ui { $0.macName = host.deviceName }
+        let notifySession = onMacSession
+        DispatchQueue.main.async { notifySession?(true) }
         // Tell the host what to start: audio directions, and whether
         // video is wanted right now.
         send(stream: .control, payload: SessionCodec.encode(.audioRoute(speaker: audioRoute.speaker,
@@ -924,7 +957,12 @@ final class ClientSession: @unchecked Sendable {
                 var line = "video presented: \(report)"
                 if !transitSamples.isEmpty {
                     let sorted = transitSamples.sorted()
-                    line += String(format: ", sent->enqueued p50 %.1f p95 %.1f ms", sorted[sorted.count / 2], sorted[sorted.count * 95 / 100])
+                    let spreadMs: Double = {
+                        guard let lo = offsetSamples.min(), let hi = offsetSamples.max() else { return 0 }
+                        return Double(hi &- lo) / 1_000_000
+                    }()
+                    line += String(format: ", sent->enqueued p50 %.1f p95 %.1f ms (offset spread %.1f ms)",
+                                   sorted[sorted.count / 2], sorted[sorted.count * 95 / 100], spreadMs)
                     transitSamples.removeAll(keepingCapacity: true)
                 }
                 ClientLog.write(line)
@@ -965,6 +1003,15 @@ final class ClientSession: @unchecked Sendable {
         guard now - lastKeyframeRequestUptime > 0.5 else { return }
         lastKeyframeRequestUptime = now
         send(stream: .control, payload: SessionCodec.encode(.requestKeyframe), on: current)
+    }
+
+    /// On `queue`: one camera keyframe request per backoff interval (250 ms, doubling to 2 s).
+    private func requestCameraKeyframeThrottled() {
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard now &- lastCameraKeyframeRequest >= cameraKeyframeBackoff else { return }
+        lastCameraKeyframeRequest = now
+        cameraKeyframeBackoff = min(cameraKeyframeBackoff * 2, 2_000_000_000)
+        onCameraKeyframeRequest?()
     }
 
     private func send(stream: StreamType, payload: [UInt8], keyframe: Bool = false, timestampNanos: UInt64? = nil, on current: NWConnection) {

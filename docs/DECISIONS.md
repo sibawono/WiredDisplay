@@ -227,3 +227,9 @@ From `WIREDDISPLAY_V0.4.0_AUDIT.md`, checked against the code and fixed:
 
 ## D-044 SideStore Connect gets the GitHub download URL, through our own script (2026-11-25)
 **Context:** the owner asked for an integration with SideStore Connect. Its documented GitHub Action (`SideStore-Connect/action`) cannot run: it ships no `node_modules`, uses a top-level `await` in CommonJS, and declares `node16`. **Decision:** `scripts/sidestore-publish.sh`, run by `.github/workflows/sidestore.yml` on each published release, calls the documented app API with `externalDownloadUrl` and `downloadFileSize`. The IPA stays a GitHub release asset, so there is one file and one download location. New versions stay unpublished unless the repository variable `SIDESTORE_PUBLISH` is `true`. **Consequence:** the token lives only as the GitHub secret `SIDESTORE_ACCESS_TOKEN`. Pre-releases are not sent. Setup: `docs/SIDESTORE.md`.
+
+## D-045 Release tags are never rewritten; a rebuilt release gets a new tag (2026-11-29)
+**Context:** the v0.5.6 assets were replaced twice (builds 15, then 16, then 17), but tag `v0.5.6` still points to the build 15 source (`261dc81`). The build 17 source is public `4eb4823`. So the tag and its assets do not match (REL-002, `M0_BASELINE.md` §1).
+**Decision (owner):** the existing tag stays as it is. The next release gets a new version and tag (for example v0.5.7 or v0.6.0), built from the commit it is tagged on.
+**Rejected:** moving `v0.5.6` to `4eb4823`, because a moved tag rewrites published history for anyone who already fetched it.
+**Rule from now on:** a release whose assets change gets a new build number and a new tag. Assets are not replaced under an existing tag.

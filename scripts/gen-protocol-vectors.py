@@ -99,6 +99,9 @@ CONTROL = [
     ("cursor", u8(13) + f32(0.25) + f32(0.5) + u8(1)),
     ("cursorImage", u8(14) + f32(0.015625) + f32(0.03125) + f32(0.125) + f32(0.0) + u16(4) + bytes([0x89, 0x50, 0x4E, 0x47])),
     ("panelSize", u8(15) + u32(1600) + u32(2560)),
+    ("cameraState_on_centerStage", u8(23) + u8(3)),
+    ("cameraRequestKeyframe", u8(24)),
+    ("hostNotice", u8(25) + string("Allow Screen Recording", 256)),
 ]
 
 INPUT = [
@@ -234,6 +237,7 @@ def build():
             "Our own authHello always goes in the clear as control sequence 0.",
             "Ed25519 signatures from CryptoKit may be randomized; only verify them, never compare them to these bytes.",
             "A control message with an unknown tag, received after the peer is verified, is ignored (it comes from a newer build). Unknown input tags and unknown tags before verification stay fatal.",
+            "Stream 5 (camera, client -> host, H.264 Annex-B) may carry the keyframe flag, like stream 2 (video).",
         ],
         "keys": {
             "hostIdentitySeed": hx(seed("host identity")),

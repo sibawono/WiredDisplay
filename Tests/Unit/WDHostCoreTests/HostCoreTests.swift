@@ -181,3 +181,28 @@ final class TouchIDSetupTests: XCTestCase {
                        .installed, "no iPad connected: nothing to compare")
     }
 }
+
+final class AdminPromptGuardTests: XCTestCase {
+    func testOneQuickRetryStillGetsTouchID() {
+        var guardState = AdminPromptGuard()
+        XCTAssertFalse(guardState.suppresses(at: 100))
+        XCTAssertFalse(guardState.suppresses(at: 101), "a person reopening the dialog within 5 s must not be blocked")
+    }
+
+    func testThirdRequestWithinTenSecondsPausesForThirtySeconds() {
+        var guardState = AdminPromptGuard()
+        XCTAssertFalse(guardState.suppresses(at: 100))
+        XCTAssertFalse(guardState.suppresses(at: 102.5))
+        XCTAssertTrue(guardState.suppresses(at: 104.4))
+        XCTAssertEqual(guardState.pausedUntil, 134.4, accuracy: 0.001)
+        XCTAssertTrue(guardState.suppresses(at: 120))
+        XCTAssertFalse(guardState.suppresses(at: 135), "Touch ID comes back after the pause")
+    }
+
+    func testRequestsSpreadOverTimeNeverPause() {
+        var guardState = AdminPromptGuard()
+        for t in stride(from: 0.0, to: 120, by: 6) {
+            XCTAssertFalse(guardState.suppresses(at: t))
+        }
+    }
+}

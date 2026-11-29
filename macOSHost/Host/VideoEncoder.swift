@@ -247,7 +247,11 @@ final class VideoEncoder: @unchecked Sendable {
             kVTCompressionPropertyKey_AverageBitRate: bitsPerSecond,
             // Cap bursts at 1.5x the average over one second.
             kVTCompressionPropertyKey_DataRateLimits: [min(bitsPerSecond / 8 * 3 / 2, Int(Int32.max)), 1] as CFArray,
-            kVTCompressionPropertyKey_ExpectedFrameRate: c.fps,
+            // On Apple Silicon the 4:4:4 standard-RC encoder uses ExpectedFrameRate for
+            // Media Engine DVFS P-state pacing: at 60 it clocks down to ~16-17 ms after ~5 s
+            // of light frames (BN-01). Hinting 120 keeps the Media Engine at its fast P-state
+            // (~7.5-8.5 ms) while AverageBitRate / DataRateLimits still bound actual bandwidth.
+            kVTCompressionPropertyKey_ExpectedFrameRate: full444 ? max(c.fps, 120) : c.fps,
             // Latency over battery: do not let the media engine slow down to
             // just meet the frame rate (D-037).
             kVTCompressionPropertyKey_MaximizePowerEfficiency: VideoEncoder.powerEfficient,
@@ -707,9 +711,11 @@ final class VideoEncoder: @unchecked Sendable {
                     let sent = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
                     if FrameSampling.isSampled(sent), sourceAgeAtSubmit.isFinite {
                         let toSendQueue = Double(sent &- convertStart) / 1e6
-                        Log.info(String(format: "frame host %llu: capture->sendQueue %.3f ms; capture->convert %.3f; convert %.3f; encode+pack %.3f",
+                        Log.info(String(format: "frame host %llu: capture->sendQueue %.3f ms; capture->convert %.3f; convert %.3f; convert->submit %.3f; encode+pack %.3f",
                                         sent, sourceAgeAtSubmit * 1000 + toSendQueue, sourceAgeAtSubmit * 1000,
-                                        Double(converted &- convertStart) / 1e6, Double(sent &- converted) / 1e6))
+                                        Double(converted &- convertStart) / 1e6,
+                                        Double(submitted &- converted) / 1e6,
+                                        Double(sent &- submitted) / 1e6))
                     }
                     onUnit(frame, sent)
                 } catch {

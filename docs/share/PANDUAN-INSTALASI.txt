@@ -1,9 +1,9 @@
-WiredDisplay 0.5.6 (build 16): Panduan Instalasi
+WiredDisplay 0.5.7: Panduan Instalasi
 iPad jadi layar Mac lewat kabel USB-C atau Wi-Fi lokal terenkripsi (dengan suara dan input sentuh)
 
 Isi paket
-- WiredDisplay-0.5.6.dmg   → app untuk Mac (host)
-- WiredDisplay-0.5.6.ipa   → app untuk iPad (dipasang lewat AltStore atau SideStore)
+- WiredDisplay-0.5.7.dmg   → app untuk Mac (host)
+- WiredDisplay-0.5.7.ipa   → app untuk iPad (dipasang lewat AltStore atau SideStore)
 - PANDUAN-INSTALASI.txt    → file ini
 
 Yang dibutuhkan
@@ -33,7 +33,7 @@ BAGIAN A: Pasang app iPad lewat AltStore atau SideStore
 5. Nyalakan Developer Mode: Settings › Privacy & Security › Developer Mode → On.
    iPad akan restart; setelah menyala, konfirmasi "Turn On".
 
-6. Kirim file WiredDisplay-0.5.6.ipa ke iPad (AirDrop, atau simpan di app Files).
+6. Kirim file WiredDisplay-0.5.7.ipa ke iPad (AirDrop, atau simpan di app Files).
    Buka AltStore › My Apps › tombol + di kiri atas → pilih file .ipa itu.
    Tunggu sampai WiredDisplay muncul di layar utama.
    (Alternatif: pasang lewat SideStore jika kamu memakai SideStore.)
@@ -52,7 +52,7 @@ Perpanjangan 7 hari (penting)
 
 BAGIAN B: Pasang app Mac (host)
 
-1. Buka WiredDisplay-0.5.6.dmg. Seret WiredDisplayHost ke folder Applications.
+1. Buka WiredDisplay-0.5.7.dmg. Seret WiredDisplayHost ke folder Applications.
 
 2. Buka WiredDisplayHost. Karena app ini tidak dinotarisasi Apple, macOS akan
    menolak saat pertama dibuka. Buka System Settings › Privacy & Security,
@@ -74,13 +74,17 @@ BAGIAN B: Pasang app Mac (host)
    admin Mac sekali:
    - Perangkat audio: "iPad Speaker" dan "iPad Microphone" muncul di
      System Settings › Sound.
-   - Buka Mac dengan Touch ID / Face ID di iPad (sudo, Lock Screen, dialog
-     admin). Sebelumnya ketuk Controls › More › Enroll di iPad saat tersambung.
-     Kata sandi Mac tetap berfungsi seperti biasa.
+   - Touch ID / Face ID di iPad untuk sudo, Lock Screen, Finder (operasi file
+     yang butuh izin admin) dan banyak dialog admin. Sebelumnya ketuk
+     Controls › More › Enroll di iPad saat tersambung. Kata sandi Mac tetap
+     berfungsi: batalkan di iPad, dan dialog admin atau Finder menampilkan
+     kolom kata sandi Mac.
+     Privacy & Security memakai kata sandi Mac. Users & Groups meminta kata
+     sandi Mac dulu, lalu bisa memunculkan satu Touch ID saat menyimpan.
    Untuk melepas keduanya: "Uninstall Extras.command".
-   Sudah memasang Touch ID / Face ID dari 0.5.6 build 15 atau lebih lama?
-   Jalankan "Install Extras.command" sekali lagi: build 16 memakai modul baru
-   (sudo dari SSH tetap memakai kata sandi, iPad menampilkan nama terminal).
+   Sudah memasang Touch ID / Face ID dari 0.5.6 atau lebih lama?
+   Perbarui app di Mac dan iPad, lalu jalankan "Install Extras.command" sekali
+   lagi: 0.5.7 memakai modul baru.
    Sudah pernah memasang driver dari versi 0.1.0? Pasang ulang driver ini:
    sejak versi 0.2.0 driver-nya baru.
    Di Google Meet/Zoom pilih Microphone: "iPad Microphone" dan
@@ -110,6 +114,10 @@ Panel di menu bar Mac (klik ikon WiredDisplay)
   (kualitas suara AirPods tetap penuh). Ada juga "Play on Mac speakers
   too" (Both Speakers) dengan slider sync delay dan Mac speaker balance
   bila ingin suara keluar serentak di Mac dan iPad.
+- Tab Camera: kamera depan iPad jadi webcam Mac, dengan Center Stage bila
+  iPad mendukungnya (default mati). Perlu OBS Studio: pasang, buka, klik
+  "Start Virtual Camera" sekali, lalu tutup OBS. Di app video call, pilih
+  kamera "OBS Virtual Camera". OBS tidak perlu tetap terbuka.
 - Tab Security (kode koneksi, iPad yang di-pair beserta nama dan
   modelnya), General (izin, Open at Login, dan dua pilihan selama iPad
   terhubung: "Keep the display on": layar Mac tidak mati sendiri, dan
@@ -144,8 +152,8 @@ Magic Keyboard & trackpad di iPad
 - Tombol Controls (ikon slider) bisa digeser ke tepi kiri atau kanan, di ketinggian
   mana saja, dan posisinya diingat. Saat streaming tombol meredup sendiri setelah
   4 detik, tapi tetap bisa diketuk di tempatnya.
-- Panel Controls iPad kini terdiri dari 4 tab (Display, Audio, Input, More):
-  atur Display Space, Quality, Brightness iPad, Mac Volume & Mute, Live Stats HUD,
+- Panel Controls iPad terdiri dari 5 tab (Display, Audio, Camera, Input, More):
+  atur Display Space, Quality, Brightness iPad, Mac Volume & Mute, kamera, Live Stats HUD,
   3×2 Quick Actions (Spotlight, Mission Control, Switch App, Screenshot, Show Dock,
   Lock Mac), Sleep Mac (dengan konfirmasi), dan On-Screen Soft Keyboard lengkap
   dengan tombol Esc, Tab, dan panah.

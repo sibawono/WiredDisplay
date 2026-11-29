@@ -43,8 +43,8 @@ echo
 echo "1. Audio: adds \"iPad Speaker\" and \"iPad Microphone\" to Sound settings."
 AUDIO=0; ask "   Install the audio devices? [Y/n]" y && AUDIO=1
 echo
-echo "2. Touch ID / Face ID: the iPad answers sudo, the Lock Screen and admin"
-echo "   dialogs. Your Mac password keeps working."
+echo "2. Touch ID / Face ID: the iPad answers sudo, the Lock Screen, Finder and many"
+echo "   admin dialogs. Your Mac password keeps working."
 TOUCH=0; ask "   Install Touch ID / Face ID unlock? [y/N]" n && TOUCH=1
 KEY="$HOME/Library/Caches/dev.wireddisplay.host/last_biometric_key.b64"
 if [[ $TOUCH -eq 1 && ! -f "$KEY" ]]; then
@@ -116,8 +116,9 @@ WiredDisplay $VERSION - use an iPad or Android device as a display for this Mac
 4. Optional: open "Install Extras.command". It asks whether to add the
    audio devices ("iPad Speaker" / "iPad Microphone") and iPad Touch ID /
    Face ID unlock, then asks for your password once. For Touch ID / Face ID,
-   first tap Controls > More > Enroll on the iPad. "Uninstall Extras.command"
-   removes both.
+   first tap Controls > More > Enroll on the iPad. If you installed Touch ID /
+   Face ID from 0.5.6 or earlier, run it again: the modules changed.
+   "Uninstall Extras.command" removes both.
 
 Not notarized: on first launch, approve it in System Settings >
 Privacy & Security > "Open Anyway".
@@ -135,8 +136,8 @@ Panduan Instalasi WiredDisplay $VERSION (Mac + Android / iPad)
    Face ID di iPad, lalu meminta password Mac sekali. Untuk Touch ID / Face ID,
    ketuk dulu Controls > More > Enroll di iPad. "Uninstall Extras.command"
    melepas keduanya.
-   Touch ID / Face ID dari build sebelumnya? Jalankan "Install Extras.command"
-   sekali lagi untuk memasang modul baru.
+   Sudah memasang Touch ID / Face ID dari 0.5.6 atau lebih lama? Jalankan
+   "Install Extras.command" sekali lagi untuk memasang modul baru.
 3. Buka WiredDisplayHost.app.
    Jika macOS menolak karena ad-hoc signed, klik Done lalu buka:
    System Settings > Privacy & Security > klik "Open Anyway".

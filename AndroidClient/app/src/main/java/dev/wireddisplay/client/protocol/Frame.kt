@@ -95,7 +95,7 @@ data class FrameHeader(
 
         internal fun validate(stream: StreamType, flags: Int, payloadLength: Long) {
             if ((flags and FrameFlags.KNOWN_MASK.inv()) != 0) throw FrameError.UnknownFlags(flags)
-            if ((flags and FrameFlags.KEYFRAME) != 0 && stream != StreamType.VIDEO) {
+            if ((flags and FrameFlags.KEYFRAME) != 0 && stream != StreamType.VIDEO && stream != StreamType.CAMERA) {
                 throw FrameError.UnknownFlags(flags)
             }
             if (payloadLength > stream.maxPayloadLength.toLong()) {

@@ -40,6 +40,7 @@ ADMIN_RIGHTS=(
     "system.preferences.network"
     "system.install.software"
     "system.privilege.admin"
+    "com.apple.desktopservices" # Finder: permissions, protected folders
     "authenticate-admin"
     "authenticate-admin-nonshared"
 )

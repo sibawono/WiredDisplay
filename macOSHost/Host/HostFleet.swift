@@ -1,5 +1,6 @@
 import Foundation
 import os
+import WDHostCore
 import WDSession
 import WDTransport
 import WDUsbmux
@@ -18,10 +19,10 @@ final class HostFleet: @unchecked Sendable {
     let cameraBridge = CameraBridge()
     private var pamBridge: PamBridgeServer?
     private let activeLockscreen = OSAllocatedUnfairLock<PamBridgeServer.LockscreenSession?>(initialState: nil)
-    /// Suppresses rapid re-arm loops (e.g. a stale `WiredDisplayAuth:admin` mechanism in `authorizationhost`
-    /// reconnecting every 500 ms and spamming Touch ID prompts on the iPad).
-    private let adminLoopGuard = OSAllocatedUnfairLock<(lastEndedAt: TimeInterval, suppressedUntil: TimeInterval)>(
-        initialState: (0, 0))
+    /// Pauses admin Touch ID when a stale `WiredDisplayAuth:admin` mechanism re-arms in a loop.
+    private let adminLoopGuard = OSAllocatedUnfairLock(initialState: AdminPromptGuard())
+    /// Uptime until which admin Touch ID is paused after a loop, for the Security tab.
+    var adminTouchIDPausedUntil: TimeInterval { adminLoopGuard.withLock { $0.pausedUntil } }
     private let confirmPairing: @Sendable (SecureChannel.Peer) -> Bool
     private let lock = OSAllocatedUnfairLock(initialState: (controllers: [HostController](), states: [ObjectIdentifier: HostController.State]()))
     private let stopping = OSAllocatedUnfairLock(initialState: false)
@@ -66,7 +67,8 @@ final class HostFleet: @unchecked Sendable {
             self?.changed()
         }
         cameraBridge.onNeedKeyframe = { [weak self] in
-            self?.focus?.requestCameraKeyframe()
+            // Only the controller that owns the camera sends the request.
+            self?.controllers.forEach { $0.requestCameraKeyframe() }
         }
         let bridge = PamBridgeServer(
             handler: { [weak self] request in
@@ -83,20 +85,24 @@ final class HostFleet: @unchecked Sendable {
                 guard let self else { return }
                 let now = ProcessInfo.processInfo.systemUptime
                 if session.service == "admin" {
-                    let suppressed: Bool = self.adminLoopGuard.withLock { guardState in
-                        if now < guardState.suppressedUntil { return true }
-                        if guardState.lastEndedAt > 0 && (now - guardState.lastEndedAt) < 5.0 {
-                            guardState.suppressedUntil = now + 30.0
-                            return true
-                        }
-                        return false
-                    }
+                    let suppressed = self.adminLoopGuard.withLock { $0.suppresses(at: now) }
                     if suppressed {
-                        Log.warn("pam: suppressed rapid repeated admin session #\(session.requestID) (cooldown active)")
+                        Log.warn("pam: suppressed rapid repeated admin session #\(session.requestID) (Touch ID paused for 30 s)")
+                        // Answer "no" now: otherwise the Mac password dialog waits for the plugin's timeout.
+                        session.resolve(PamBridgeServer.Response(status: 1, signature: []))
+                        self.changed()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 30.5) { [weak self] in self?.changed() }
                         return
                     }
                 }
-                self.activeLockscreen.withLock { $0 = session }
+                let replaced: PamBridgeServer.LockscreenSession? = self.activeLockscreen.withLock { current in
+                    defer { current = session }
+                    return current
+                }
+                // The iPad answers only the newest request, so an older admin one gets a "no".
+                if let replaced, replaced.service == "admin" {
+                    replaced.resolve(PamBridgeServer.Response(status: 1, signature: []))
+                }
                 let allowWiFi = self.pamAllowWiFi
                 for controller in self.controllers {
                     controller.pushLockscreenChallenge(
@@ -112,10 +118,6 @@ final class HostFleet: @unchecked Sendable {
                     let svc = current?.service
                     current = nil
                     return svc
-                }
-                if endedService == "admin" {
-                    let now = ProcessInfo.processInfo.systemUptime
-                    self.adminLoopGuard.withLock { $0.lastEndedAt = now }
                 }
                 if endedService != nil {
                     for controller in self.controllers {
@@ -225,10 +227,11 @@ final class HostFleet: @unchecked Sendable {
             )
         }
         controller.onLockscreenAuthResponse = { [weak self] requestID, status, signature in
-            guard let self, status == 0 else { return }
-            if let session = self.activeLockscreen.withLock({ $0 }), session.requestID == requestID {
-                session.resolve(PamBridgeServer.Response(status: status, signature: signature))
-            }
+            guard let self, let session = self.activeLockscreen.withLock({ $0 }), session.requestID == requestID else { return }
+            // Lock Screen keeps waiting after a cancel (the iPad offers Retry); an admin dialog
+            // gets the "no" so macOS falls back to its password dialog right away.
+            guard status == 0 || session.service == "admin" else { return }
+            session.resolve(PamBridgeServer.Response(status: status, signature: signature))
         }
         let appended: Bool = lock.withLock {
             guard !$0.controllers.contains(where: { $0.deviceSerial == serial }) else { return false }

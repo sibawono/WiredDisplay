@@ -77,6 +77,8 @@ struct StatusInfo: Equatable {
     var wifiConnected: Bool = false
     var wifiName: String? = nil
     var lastError: String?
+    /// The connected Mac's reason for sending no picture yet.
+    var hostNotice: String? = nil
 }
 
 struct StatusScreen: View {
@@ -250,6 +252,9 @@ struct StatusScreen: View {
         case .waitingForMac:
             return "Ready to Connect"
         case .connecting:
+            if info.hostNotice != nil {
+                return info.macName.isEmpty ? "Waiting for the Mac" : "Waiting for \(info.macName)"
+            }
             return info.macName.isEmpty ? "Connecting to Mac…" : "Connecting to \(info.macName)…"
         case .failed:
             return "Unable to Start"
@@ -263,6 +268,7 @@ struct StatusScreen: View {
         case .waitingForMac:
             return "Plug in a USB-C cable or stay on the same local Wi-Fi network as your Mac."
         case .connecting:
+            if let notice = info.hostNotice { return notice }
             if isConnectingWiFi {
                 if let ssid = info.wifiName, !ssid.isEmpty {
                     return "Establishing encrypted local Wi-Fi session on “\(ssid)”."
@@ -1053,14 +1059,15 @@ struct ControlsContent: View {
                 ToggleRow(symbol: "video.fill", title: "iPad camera to Mac",
                           detail: "Sends front camera (1080p) as a Mac webcam.", isOn: $camera)
                 if camera {
-                    Label("Live: choose “OBS Virtual Camera” on the Mac", systemImage: "camera.metering.center.weighted")
+                    // The iPad cannot see whether the Mac receives frames, so this is an instruction, not "Live" (audit 2026-11-29 #5).
+                    Label("Camera on: select “OBS Virtual Camera” in your Mac video app", systemImage: "camera.metering.center.weighted")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(.green)
+                        .foregroundStyle(Brand.secondaryText)
                         .padding(.leading, 34)
                     if cameraCenterStageSupported {
                         Divider().overlay(.white.opacity(0.08))
                         ToggleRow(symbol: "person.and.background.dotted", title: "Center Stage",
-                                  detail: "Automatically keeps you framed as you move.", isOn: $cameraCenterStage)
+                                  detail: "Keeps you centered in the frame as you move", isOn: $cameraCenterStage)
                     }
                 }
                 if let error = summary.lastError, !error.isEmpty {
@@ -1072,7 +1079,7 @@ struct ControlsContent: View {
                 }
             }
             card {
-                Label("Select “OBS Virtual Camera” in Google Meet, Zoom, Teams, or FaceTime on the Mac. OBS Studio does not need to stay open.",
+                Label("On the Mac, pick “OBS Virtual Camera” as the camera in your video app, such as Google Meet. OBS Studio does not need to stay open.",
                       systemImage: "video.badge.checkmark")
                     .font(.caption)
                     .foregroundStyle(Brand.secondaryText)

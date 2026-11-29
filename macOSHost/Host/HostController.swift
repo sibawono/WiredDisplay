@@ -72,6 +72,9 @@ final class HostController: @unchecked Sendable {
         /// Diagnostics (D-031): act as if the iPad reported a decode failure
         /// 8 s into each session, to exercise the automatic step-down.
         var testDecodeFallback = false
+        /// `--test-no-screen-recording`: act as if Screen Recording were missing for 40 s from the
+        /// first video start, to check that the session waits instead of looping (audit 2026-11-29 #1).
+        var testNoScreenRecording = false
         /// HEVC by default (D-019: user A/B test); used only when the client
         /// advertises it, with automatic H.264 fallback. `--codec h264` forces H.264.
         var codec: VideoCodec? = .hevc
@@ -380,6 +383,27 @@ final class HostController: @unchecked Sendable {
 
     private func releaseAudio() {
         Self.audioOwner.withLock { if $0 == ObjectIdentifier(self) { $0 = nil } }
+    }
+
+    /// The one iPad whose camera feeds the shared `CameraBridge` (audit 2026-11-29 #8).
+    private static let cameraOwner = OSAllocatedUnfairLock<ObjectIdentifier?>(initialState: nil)
+    private var ownsCamera: Bool { Self.cameraOwner.withLock { $0 == ObjectIdentifier(self) } }
+
+    private func claimCamera() -> Bool {
+        Self.cameraOwner.withLock { owner in
+            if owner == nil { owner = ObjectIdentifier(self) }
+            return owner == ObjectIdentifier(self)
+        }
+    }
+
+    /// Releases the camera; true if this controller owned it.
+    @discardableResult
+    private func releaseCamera() -> Bool {
+        Self.cameraOwner.withLock { owner in
+            guard owner == ObjectIdentifier(self) else { return false }
+            owner = nil
+            return true
+        }
     }
 
     // MARK: local cursor (D-038)
@@ -794,6 +818,53 @@ final class HostController: @unchecked Sendable {
 
     /// A capture stopped while the displays slept; restart it on wake.
     private var captureRestartPending = false
+
+    private func screenRecordingGranted() -> Bool {
+        if options.testNoScreenRecording && ProcessInfo.processInfo.systemUptime - Self.launchUptime < 40 { return false }
+        return CGPreflightScreenCaptureAccess()
+    }
+    private static let launchUptime = ProcessInfo.processInfo.systemUptime
+
+    /// The iPad's latest hello (a rotation updates it), from any queue but `queue`.
+    private func currentHello(fallback: Hello) -> Hello {
+        queue.sync { peerHello } ?? fallback
+    }
+
+    /// videoQueue: the session whose video waits for Screen Recording; cleared by `stopVideo`.
+    private var awaitingScreenRecording: ObjectIdentifier?
+
+    /// videoQueue: keeps the session (and the iPad's audio) up without a display or capture,
+    /// tells the iPad why, and starts the video once Screen Recording is granted.
+    private func waitForScreenRecording(hello: Hello, socket: any FramedTransport, retryAfter: TimeInterval) {
+        let id = ObjectIdentifier(socket)
+        if awaitingScreenRecording != id {
+            awaitingScreenRecording = id
+            Log.warn("Screen Recording not granted: the session stays up without video until it is")
+            onState(.paused("Screen Recording not granted"))
+            queue.async { [self] in
+                guard !socket.isClosed else { return }
+                send(.hostNotice("Allow Screen Recording for WiredDisplayHost on the Mac (System Settings › Privacy & Security). The picture starts by itself."),
+                     on: socket)
+            }
+        }
+        videoQueue.asyncAfter(deadline: .now() + retryAfter) { [weak self, weak socket] in
+            guard let self, let socket, !socket.isClosed, self.awaitingScreenRecording == id, self.video == nil else { return }
+            guard self.screenRecordingGranted() else {
+                self.waitForScreenRecording(hello: hello, socket: socket, retryAfter: 2)
+                return
+            }
+            Log.info("Screen Recording granted: starting the video")
+            self.awaitingScreenRecording = nil
+            self.queue.async { [self] in
+                guard !socket.isClosed else { return }
+                self.send(.hostNotice(""), on: socket)
+            }
+            do { try self.startVideo(hello: self.currentHello(fallback: hello), socket: socket) } catch {
+                Log.warn("video start after Screen Recording was granted failed: \(error)")
+                self.queue.async { socket.close("video start failed: \(error)") }
+            }
+        }
+    }
 
     /// ScreenCaptureKit stopped. The iPad gets a black frame at once (it must
     /// not keep showing the desktop while the Mac's displays are dark or
@@ -1411,14 +1482,12 @@ final class HostController: @unchecked Sendable {
                 self.pendingControl = []
                 if ownsAudio { audioRouter.iPadRoute(speaker: false, microphone: false) }
                 releaseAudio()
-                let hadCamera = sessionStatus.withLock { s -> Bool in
-                    let prev = s.camera
+                sessionStatus.withLock { s in
                     s.speaker = false
                     s.microphone = false
                     s.camera = false
-                    return prev
                 }
-                if hadCamera { cameraBridge.stop() }
+                if releaseCamera() { cameraBridge.stop() }
             }
             activeUSBSerialLock.withLock { $0 = nil }
             biometricKeyLock.withLock { $0 = nil }
@@ -1566,6 +1635,13 @@ final class HostController: @unchecked Sendable {
 
     private func startVideo(hello: Hello, socket: any FramedTransport) throws {
         guard video == nil, !socket.isClosed else { return }
+        // Without Screen Recording the capture fails seconds after the display is made;
+        // ending the session then loops every ~12 s (audit 2026-11-29 #1). Wait instead.
+        guard screenRecordingGranted() else {
+            waitForScreenRecording(hello: hello, socket: socket, retryAfter: 2)
+            return
+        }
+        awaitingScreenRecording = nil
         let pipeline = VideoPipeline()
         // ProMotion (D-036): follow the iPad (120 Hz on iPad Pro) unless the
         // user chose 60 Hz or the command line fixed a rate.
@@ -1609,6 +1685,11 @@ final class HostController: @unchecked Sendable {
         video = pipeline
         do {
             try startEncoding(pipeline)
+        } catch where CaptureEngine.isPermissionDenied(error) {
+            // Preflight said yes but ScreenCaptureKit said no: retry slowly, not in a loop.
+            stopVideo()
+            waitForScreenRecording(hello: hello, socket: socket, retryAfter: 30)
+            return
         } catch {
             stopVideo()
             throw error
@@ -1853,8 +1934,10 @@ final class HostController: @unchecked Sendable {
 
     /// Releases input first, then capture, encoder and display. Idempotent.
     private func stopVideo() {
+        awaitingScreenRecording = nil
         guard let pipeline = video else { return }
         video = nil
+        pipeline.endLatencyActivity()
         // Recovery state belongs to this session only.
         captureRestartPending = false
         captureFailures.reset()
@@ -1884,6 +1967,21 @@ final class HostController: @unchecked Sendable {
     private final class VideoPipeline {
         let display = VirtualDisplayController()
         let capture = CaptureEngine()
+        /// Keeps macOS from throttling this `LSUIElement` menu-bar host into App Nap / low-QoS
+        /// media-engine P-states while actively streaming video (BN-01, RES-004).
+        /// `AllowingIdleSystemSleep`: plain `.userInitiated` also disables idle sleep, which
+        /// would override the user's "Keep the Mac awake" choice while an iPad is connected (LIFE-003).
+        private var latencyActivity: NSObjectProtocol? = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+            reason: "WiredDisplay real-time display streaming"
+        )
+        func endLatencyActivity() {
+            if let token = latencyActivity {
+                latencyActivity = nil
+                ProcessInfo.processInfo.endActivity(token)
+            }
+        }
+        deinit { endLatencyActivity() }
         var encoder: VideoEncoder?
         var config = StreamConfig(pixelWidth: 1, pixelHeight: 1, pointWidth: 1, pointHeight: 1, refreshHz: 60, codec: .h264)
         var captureID: CGDirectDisplayID = 0
@@ -1932,7 +2030,7 @@ final class HostController: @unchecked Sendable {
                 let packet = try AudioPacket.decode(frame.payload, expectedChannels: SessionConstants.microphoneChannels)
                 audio?.pushMicrophone(packet)
             case .camera:
-                guard trusted, peerHello != nil else { return }
+                guard trusted, peerHello != nil, ownsCamera else { return }
                 cameraBridge.decodeAndPush(
                     payload: frame.payload,
                     isKeyframe: frame.header.flags.contains(.keyframe),
@@ -2076,19 +2174,25 @@ final class HostController: @unchecked Sendable {
         case .authChallenge:
             socket.close("protocol error: unexpected authChallenge from client")
         case .cameraState(let enabled, let centerStage):
+            if enabled {
+                guard claimCamera() else {
+                    Log.info("camera stays with the other iPad; ignoring this one's camera")
+                    return
+                }
+                cameraBridge.start()
+            } else if releaseCamera() {
+                cameraBridge.stop()
+            }
             sessionStatus.withLock {
                 $0.camera = enabled
                 $0.cameraCenterStage = centerStage
             }
             Log.info("camera state from iPad: enabled \(enabled), centerStage \(centerStage)")
-            if enabled {
-                cameraBridge.start()
-            } else {
-                cameraBridge.stop()
-            }
             onCameraStateChange?()
         case .cameraRequestKeyframe:
             break
+        case .hostNotice:
+            socket.close("protocol error: unexpected hostNotice from client")
         case .videoActive(let active):
             guard let hello = peerHello else { return }
             Log.info("iPad video \(active ? "resumed" : "paused (app in background)")")
@@ -2112,8 +2216,12 @@ final class HostController: @unchecked Sendable {
     func setCamera(enabled: Bool, centerStage: Bool) {
         queue.async { [self] in
             if enabled {
+                guard claimCamera() else {
+                    Log.info("camera stays with the other iPad")
+                    return
+                }
                 cameraBridge.start()
-            } else {
+            } else if releaseCamera() {
                 cameraBridge.stop()
             }
             sessionStatus.withLock {
@@ -2129,7 +2237,7 @@ final class HostController: @unchecked Sendable {
 
     func requestCameraKeyframe() {
         queue.async { [self] in
-            guard let socket, !socket.isClosed, trusted else { return }
+            guard ownsCamera, let socket, !socket.isClosed, trusted else { return }
             send(.cameraRequestKeyframe, on: socket)
         }
     }
