@@ -133,6 +133,8 @@ Ini daftar yang paling mungkin membuat klien Android gagal handshake atau diputu
 | 13 | Sequence | Per stream, mulai 0, naik ketat. Celah boleh, mundur atau sama menutup koneksi. |
 | 14 | Watchdog | Host ping setiap 2 s dan menutup koneksi setelah 6 s tanpa trafik. |
 | 15 | Validasi Hello | Nama maksimal 64 byte UTF-8, dipotong di batas karakter. Skala 1...4, refresh 1...240, ppi 0 atau 100...1000, panel 1...16384. |
+| 16 | Tag kontrol tak dikenal | Setelah lawan terverifikasi, pesan kontrol dengan tag yang tidak dikenal diabaikan (dari build yang lebih baru). Sebelum verifikasi, dan untuk tag input, tetap fatal. Klien Android belum memakai tag 23 `cameraState`, 24 `cameraRequestKeyframe`, dan 25 `hostNotice` (alasan host belum mengirim gambar, misalnya izin Screen Recording); vektornya ada di `protocol-v6.json`. |
+| 17 | Flag keyframe | Boleh pada stream 2 (video) dan stream 5 (kamera, klien ke host, H.264 Annex B). Di stream lain, tutup koneksi. |
 
 Ed25519 dan X25519 baru tersedia di API Java Android mulai API 33 (RISET). **Rekomendasi:** pakai Google Tink atau BouncyCastle agar bisa mendukung Android lama. Simpan seed Ed25519 terenkripsi dengan kunci AES dari Android Keystore. Dukungan Ed25519 di Keystore hardware tidak bisa diandalkan di semua perangkat.
 

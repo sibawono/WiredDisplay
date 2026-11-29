@@ -1683,3 +1683,455 @@ During scrolling, sampled medians were 0.05 ms capture-delivery-to-conversion, 4
 
 - Bumped `CFBundleVersion` to `17` in `scripts/build-host-app.sh` and `CURRENT_PROJECT_VERSION` to `17` in `WiredDisplayClient.xcodeproj` (keeping version `0.5.6` per owner request).
 - Includes P1-109 (iPad FaceTime / Center Stage camera as Mac webcam via OBS Virtual Camera CMIO sink, dedicated Camera tab on Mac and iPad, hardening fixes) and P1-110 (Touch ID admin prompt loop fix).
+
+## CHANGE ID: P1-112: Website "How it works" as one cable diagram with a lane carousel (antislop audit 002)
+
+**FILES CHANGED:** the separate website repository: `src/page.html`, `assets/site.css`, `assets/site.js`, `content.json`, `anti-slop/audit-002-2026-11-28.md` and its follow-up. Plus `docs/CHANGELOG.md`.
+
+**SUMMARY:**
+- **New layout.** The five identical lane cards are replaced by one SVG cable diagram: Mac and iPad, with five strands through one sheath. Static arrowheads show each lane's direction. Below it, a lane carousel: tabs on desktop, swipe on phones, kept in step. The selected strand lights up and runs one pulse in its real direction. Each lane has a short text, a link to its chapter, and an "Under the hood" list grouped by side (Mac / connection / iPad).
+- **Copy.** Title is now "One cable, five lanes."; the lead names USB‑C as the default and Wi‑Fi as available for already-paired iPads.
+- **Factual fix.** Touch ID/Face ID answers with an ECDSA P‑256 signature from the iPad's Secure Enclave (`BiometricAuthKey.swift`), not Ed25519.
+- **Real devices and moving packets (owner follow-up).** The diagram ends are now the Mac mini render and an iPad showing a real capture. Data packets flow continuously along every strand in its own direction and rhythm. A 44 px pause button stops them (WCAG 2.2.2), the block is exempt from the global loop limiter (`data-own-pause`), and reduced motion keeps the static arrowheads only.
+- **Comets, arrows and panel layout (owner follow-up 2).**
+  - Packets are thin comets: a halo, a lane-coloured tail and a white head. Strands are 2.5 units wide; the selected one is 3.5.
+  - The Mac-side strands are spread out and the arrowheads are 14 units, so they no longer overlap.
+  - Each lane panel is two columns at 1100 px and wider: the copy on the left, and on the right an always-visible "Under the hood" flow (Mac ↓ connection ↓ iPad in data order, one- or two-way arrows, technology chips).
+  - Chips that were split at a comma are fixed.
+  - Stages are named by an icon and one word (Mac, Connection, iPad). Chips never break mid-word. The two-way arrow is redrawn with more space between its lines.
+- **Colour.** The Touch ID lane colour changed from #64d2ff (1.45:1 against the video blue) to #e8ebf0.
+- **Other fixes.** 44 px targets for the hero connection switch, the speaker-mode buttons and the audio pause button. The audio pause button is named for what it pauses. `.soon-tag` is now 12 px.
+
+**VERIFIED:**
+- Website build passes; worker tests pass (2/2); `node --check` passes; 0 em dashes.
+- No horizontal overflow at 320, 375, 768 and 1280 px.
+- No text below WCAG AA and no target below 44 px at 375 px.
+- Tabs, arrow keys, swipe sync and chapter links checked in the browser.
+- Section height: 2,187 → 1,499 px at 1280 px; 2,710 → 1,318 px at 375 px.
+- NOT RUN: Safari or a real iPhone/iPad; reduced motion was checked in code only.
+- NOT DONE: the latency timeline (H8), which needs a fresh measurement on 0.5.6 build 17.
+
+**DELIVERY:** Local only. Not committed, not deployed.
+
+## CHANGE ID: P1-113: Website design tokens, clean "How it works", token check in the build (antislop audit 003)
+
+**FILES CHANGED:** the separate website repository: `assets/site.css`, `assets/site.js`, `src/page.html`, `content.json`, `build.py`, `anti-slop/audit-003-2026-11-28.md` and its follow-up. Plus `docs/CHANGELOG.md`.
+
+**SUMMARY:**
+- **Design tokens in `:root`:**
+  - surfaces, lines and text, three steps each;
+  - five radii;
+  - nine fixed and eleven fluid type steps (body text 16 px on phones);
+  - a 4 px spacing scale;
+  - five motion durations and two easings.
+  
+  The old variable names remain as aliases.
+- **Migration.** All of `site.css` moved to the tokens (72 font sizes, 64 radii and 54 transition durations; only choreography delays and device-shape percentages stay literal). A few sizes moved by 1–2 px (14 → 15, 18 → 19, 22 → 21, 26 → 24, 32 → 28).
+- **"How it works", cleaned up:**
+  - one card, and lane detail rows divided by hairlines instead of nested cards;
+  - plain lane icons and direction as text;
+  - a segmented tab control underlined in the lane colour;
+  - technology names as flat labels, not chips that look clickable;
+  - two-layer comets.
+- **New behaviour:**
+  - On entry every lane runs for three seconds, then only the selected lane flows.
+  - On phones the tab follows a swipe as soon as a panel passes halfway.
+  - On desktop the panels cross-fade (200 ms).
+  - Hovering or clicking a strand picks its lane.
+  - The pause choice is remembered.
+- **Build check.** `build.py` now fails when `site.css` uses a font size, a radius or a transition duration outside the tokens.
+
+**VERIFIED:**
+- The build passes, including the new check; a probe rule with raw values was rejected.
+- Worker tests pass (2/2); `node --check` passes; 0 em dashes.
+- At 1280, 768, 375 and 320 px: no horizontal overflow, no text below WCAG AA, no target below 44 px, and no element past the viewport.
+- How it works checked in the browser: swipe, tabs, keyboard, cross-fade, strand hover and click, and the remembered pause.
+- NOT RUN: Safari or a real iPhone/iPad; reduced motion checked in code only.
+
+**DELIVERY:** Deployed on the owner's "Deploy langsung" to Cloudflare Pages `wireddisplay` (branch `main`, working tree not committed, so `--commit-dirty`): https://702f3ba7.wireddisplay.pages.dev, live on the site's own domain (`/` and `/id/`). Includes P1-112. Before deploying: D1 overrides only `audio.lead` and the three `"<br>"` captions (revision 2), none of the changed keys, so D1 was not written; the identifier scan of `dist/` matched only the site's own domain and the public GitHub repository. After deploying: /, /id/ and /api/content return 200 and /en/ returns 301; the live HTML has the new How it works markup and the live CSS has the tokens. At 375 px on /id/: no horizontal overflow, no em dash, and the Input tab selects its lane.
+
+**FOLLOW-UP (owner: "the diagram is tiny on phones"):** At 734 px and below, How it works now shows the diagram upright (Mac mini on top, the five strands bundling through the cable, the iPad below) instead of the horizontal one shrunk to about 330 × 55 px. The upright diagram measures 283 × 380 px at 375 px and 228 × 307 px at 320 px, with no horizontal overflow. Same strands, arrowheads, comets and tap-to-select; desktop is unchanged. Local only; not deployed yet.
+
+**FOLLOW-UP 2 (owner: "the information ends up far down; an Apple-style pop-up?"):** On phones (734 px and below), How it works now shows:
+- **Diagram:** a shorter upright diagram, 314 px tall at 375 px.
+- **Lane list:** five rows (lane colour, name, direction, a "+"), so the diagram and list fit in about one screen.
+- **Pop-up:** tapping a row or a strand opens that lane in a bottom sheet, a native `<dialog>` opened with `showModal()`, so focus stays inside it and the page is inert. The lane carousel moves into the sheet and can still be swiped between lanes.
+- **Closing:** the close button, the backdrop, Escape, or dragging the top bar down more than 90 px; a shorter drag springs back. Focus returns to the row that opened it, and the page does not scroll while the sheet is open.
+- **Desktop:** unchanged (tabs and an inline panel).
+- **Label:** Touch ID's direction label is now "Both ways" / "Dua arah" so the row fits on one line.
+
+**Verified:**
+- Five 56 px rows and a 44 px close button.
+- No overflow inside the sheet or on the page at 375 or 320 px.
+- Every close path checked, including rapid open and close, and a tap that cancels a closing sheet.
+- The section is 1,271 px tall at 375 px (1,746 px before).
+- The sheet's slide was not watched on screen because the browser pane ran hidden; its final position (top at 161 px of 812) was measured.
+- Local only; not deployed yet.
+
+**FOLLOW-UP 3 (owner: "the Touch ID / Face ID text is messy; add an icon per lane"):** Each phone lane row now shows the lane icon in its colour (26 px) instead of a colour bar, with the name and the direction stacked, so the long "Touch ID / Face ID" no longer competes with the direction for one line. Checked at 375 and 320 px: all five rows are 64 px tall, each name and each direction fits on one line, and there is no horizontal overflow. Local only; not deployed yet.
+
+**DELIVERY (follow-ups 1–3):** Deployed on the owner's "Deploy" to Cloudflare Pages `wireddisplay` (branch `main`, working tree not committed): https://e3718148.wireddisplay.pages.dev, live on the site's own domain (`/` and `/id/`). Before deploying: D1 still overrides only `audio.lead` and the three captions; the identifier scan of `dist/` matched only the site's domain and the public GitHub repository; worker tests 2/2; 0 em dashes. After deploying: /, /id/ and /api/content return 200 and /en/ returns 301; the live /id/ page has the upright diagram, the five icon rows and the sheet. At 375 px the Touch ID row opened its sheet, labelled "Touch ID / Face ID", Escape closed it, and the carousel returned to its place. Not checked on Safari or a real iPhone.
+
+## CHANGE ID: P1-114: Without Screen Recording the session waits instead of looping (audit 2026-11-29 #1)
+
+**FILES CHANGED:** `macOSHost/Host/HostController.swift`, `macOSHost/Host/CaptureEngine.swift`, `macOSHost/Host/main.swift`, `Shared/Session/Messages.swift`, `iPadOSClient/WiredDisplayClient/Sources/ClientSession.swift`, `ClientApp.swift`, `ClientUI.swift`, `AGENTS.md`.
+
+**SUMMARY:**
+- **Before:** with Screen Recording missing, every USB session made the virtual display, started audio on the iPad, and failed about 3 s later with "The user declined TCCs". The iPad reconnected, so the cycle repeated about every 12 s: 11 cycles on 28 Nov from 20:16 to 20:18. Each cycle rearranged the displays and switched the Mac's default output.
+- **Session:** `startVideo` now checks `CGPreflightScreenCaptureAccess()` before it makes the display. When access is missing, the session stays up with audio and no display.
+- **Retry:** the host checks again every 2 s and starts the video by itself once access is granted.
+  - If ScreenCaptureKit still answers "user declined" (`CaptureEngine.Error.permissionDenied`, SCStreamError `-3801`), the host retries every 30 s instead of every 2 s.
+- **Panel:** shows "Paused: Screen Recording not granted".
+- **New control message `hostNotice(String)` (tag 25), host to iPad:** the iPad shows "Waiting for <Mac>" with the reason, and the next stream config clears it. Older iPads ignore the tag (P1-099).
+- **Test flag `--test-no-screen-recording`:** acts as if access were missing for 40 s from the first video start, so the wait can be checked without touching the owner's permission.
+
+**VERIFIED:**
+- Live on this Mac with `--test-no-screen-recording`, iPad Air 13-inch (M2) over USB-C:
+  - 10:40:20.95: the session waited without video for 42 s. No "session ended", no virtual display, one audio-route change.
+  - 10:41:03.04: "Screen Recording granted: starting the video". The display came online, then capture and streaming started with no replug.
+  - Then a normal restart: streaming at 10:42:56.
+- `swift build`: no warnings. `swift test`: 208 tests, 0 failures. The iPad Release build succeeds.
+- NOT RUN: a real revoked grant (`tccutil reset` would remove the owner's permission). The iPad's "Waiting for" text was not looked at on the screen.
+
+## CHANGE ID: P1-115: iPad camera follows the Mac session and the foreground (audit 2026-11-29 #3, #4, #5)
+
+**FILES CHANGED:** `iPadOSClient/WiredDisplayClient/Sources/ClientApp.swift`, `ClientSession.swift`, `ClientUI.swift`.
+
+**SUMMARY:**
+- **Disconnect:** the camera stops when the Mac session ends (`ClientSession.onMacSession(false)`). Before, it kept capturing and encoding 1080p H.264 with nobody receiving it.
+- **Remembered wish:** `AppModel.wantedCamera` keeps what the user or the Mac asked for, like `wantedAudio`. The camera comes back when a Mac session starts or the app returns to the foreground. It does not come back if camera permission is missing.
+- **Camera card:** "Live: choose OBS Virtual Camera on the Mac" (green) is now "Camera on: select “OBS Virtual Camera” in your Mac video app" in the secondary text colour. The iPad cannot see whether the Mac receives frames.
+
+**VERIFIED:** the iPad Release build succeeds and was installed; the session reconnected and streamed. NOT RUN on the device: unplug with the camera on, and background and back with the camera on.
+
+## CHANGE ID: P1-116: Camera bridge: one owner, CoreMediaIO probe off the main thread (audit 2026-11-29 #7, #8, #10)
+
+**FILES CHANGED:** `macOSHost/Host/CameraBridge.swift`, `macOSHost/Host/HostController.swift`, `macOSHost/Host/HostFleet.swift`.
+
+**SUMMARY:**
+- **One owner:** one controller owns the shared camera (`claimCamera`/`releaseCamera`, like audio). Another iPad's camera frames and state are ignored with one log line. Keyframe requests go only to the owner, not to the focused iPad.
+- **Probe off the main thread:** the CoreMediaIO availability probe runs on the bridge queue, at launch and on panel open.
+- **Decode note:** a comment states that the decode must stay synchronous so `pushPixelBuffer` stays on the bridge queue.
+- **No stop in `deinit`:** `deinit` no longer calls `stop()`, which could deadlock through `queue.sync`.
+
+**VERIFIED:** `swift build`: no warnings. `swift test`: 0 failures. The host was reinstalled and streams. NOT RUN: two iPads, camera on.
+
+## CHANGE ID: P1-117: Admin Touch ID loop guard lets one quick retry through (audit 2026-11-29 #9)
+
+**FILES CHANGED:** `Shared/HostCore/AdminPromptGuard.swift` (new), `Tests/Unit/WDHostCoreTests/HostCoreTests.swift`, `macOSHost/Host/HostFleet.swift`, `macOSHost/Host/StatusPanel.swift`, `macOSHost/Host/main.swift`.
+
+**SUMMARY:**
+- **Old rule:** an admin request within 5 s of the last one ending paused Touch ID for 30 s. That also blocked a person reopening a dialog.
+- **New rule (`AdminPromptGuard`):** only the third request within 10 s pauses it for 30 s. The 28 Nov loop (3 requests in 5 s) is still caught.
+- **Security tab:** shows "Touch ID paused for 30 s. Your Mac password still works." while the pause lasts.
+
+**VERIFIED:** `AdminPromptGuardTests` covers a quick retry, a loop, and spread-out requests: 3 tests pass. NOT RUN: a live admin dialog. The installed plugin on this Mac is still the build 16 one (owner: Install Extras).
+
+## CHANGE ID: P1-118: Camera tab copy and contrast (audit 2026-11-29 #2, #13)
+
+**FILES CHANGED:** `macOSHost/Host/StatusPanel.swift`, `macOSHost/Host/main.swift`, `iPadOSClient/WiredDisplayClient/Sources/ClientUI.swift`.
+
+**SUMMARY:**
+- **Error text:** the Mac Camera tab's error text was orange at 10.5 pt, 1.76:1 on the light panel. It is now `Color.caption` with an orange warning icon.
+- **Get OBS Studio:** a new button in the "OBS Virtual Camera needed" state opens obsproject.com/download.
+- **One Center Stage line** on both sides: "Keeps you centered in the frame as you move".
+- **No untested app names:** "Zoom, Teams, or FaceTime" is now "your video app, such as Google Meet". Only Meet was tested.
+
+**VERIFIED:** offscreen panel render (light and dark) shows the button and the new copy. `Color.caption` is the same colour the other captions use. 0 em dashes in the changed UI text.
+
+## CHANGE ID: P1-119: Protocol vectors and Android rule for the camera stream and hostNotice (audit 2026-11-29 #11)
+
+**FILES CHANGED:** `scripts/gen-protocol-vectors.py`, `Tests/Vectors/protocol-v6.json`, `Tests/Unit/WDSessionTests/ProtocolVectorTests.swift`, `AndroidClient/.../protocol/Frame.kt`, `docs/ANDROID_COMPATIBILITY.md`.
+
+**SUMMARY:**
+- **Vectors:** added for `cameraState` (23), `cameraRequestKeyframe` (24) and `hostNotice` (25), plus a note that stream 5 may carry the keyframe flag.
+- **Android:** accepts the keyframe flag on stream 5, like Swift.
+- **Compatibility doc:** lists both rules.
+
+**VERIFIED:** `gen-protocol-vectors.py --check` reports up to date. The Swift vector tests pass. `gradlew --offline testDebugUnitTest` passes.
+
+## CHANGE ID: P1-120: PRD 4.1 Milestone 0: specification set, baseline report, camera reference-chain fix
+
+**FILES CHANGED:**
+- Docs: `docs/PRD.md`, `docs/TECHNICAL_SPEC.md`, `docs/BENCHMARK_SPEC.md`, `docs/DEVELOPMENT_PROTOCOL.md`, `docs/ACCEPTANCE_MATRIX.md`, `docs/M0_BASELINE.md`.
+- Code: `Shared/Video/ReferenceChainGate.swift` (new), `macOSHost/Host/CameraBridge.swift`, `iPadOSClient/WiredDisplayClient/Sources/ClientSession.swift`.
+- Tests and benchmarks: `Tests/Unit/WDVideoTests/ReferenceChainGateTests.swift` (new), `scripts/bench/vtbench-444.swift` (new).
+
+**SUMMARY:**
+- **Specification:** PRD revision 4.1 is split into five documents, each with one authoritative definition per requirement. No revision 3.0 PRD exists in the repository; the reconciliation with `research/v3/` and `CAPABILITY_MATRIX.md` is in `M0_BASELINE.md` §2.
+- **Camera reference chain (CAM-AUDIT-004, confirmed):**
+  - The problem: the iPad dropped H.264 P-frames when the link was behind, and the Mac dropped them when more than 2 frames were pending. Neither side asked for a keyframe, so the webcam smeared until the next periodic keyframe (up to 2 s).
+  - The fix: after a drop, both sides now pass only a keyframe and request one. The iPad backs off from 250 ms to 2 s while no delta frame gets through, so a link that stays congested is not flooded with keyframes. The Mac requests at most every 1 s.
+- **Pixel-buffer ceiling (CAM-AUDIT-007, confirmed):** the camera transfer pool had a minimum count but no ceiling. It now stops at 8 buffers, and frames above that are dropped after decoding. The cap covers only the letterbox path (portrait or 720p); 1920x1080 decoder output passes through in the decoder's own buffers.
+- **`CameraBridge.stop()` (CAM-AUDIT-002):** runs inline when called on its own queue instead of deadlocking on `queue.sync`. No current caller does this; it is hardening only.
+- **Baseline finding BN-01:** on the Ultra 4:4:4 10-bit lane, encode p50 is ~8 ms with 60 fps content but ~25 ms with 30 fps content at the same frame size. An isolated benchmark of the same encoder shows ~8 ms at every cadence, so encoder clock-down is ruled out. The cause is still open; see `M0_BASELINE.md` §6.
+- **Provenance:** tag `v0.5.6` points to the build 15 source while its assets are build 17. Its release notes name Zoom, Teams and FaceTime, which have not been tested. Neither was changed; both are owner decisions.
+
+**REVIEW:** an independent subagent review of P1-120 found no blocking issue. It led to four follow-up fixes:
+- the iPad keyframe-request backoff;
+- the gate reset now runs after `active` is false, and a fresh start skips the request throttle;
+- the per-bridge queue key;
+- the restored `deinit { stop() }`, which is safe on its own queue thanks to the reentrancy guard.
+
+**VERIFIED:**
+- `swift build --product WiredDisplayHost` is clean, with no warnings.
+- `swift test` passes all 212 tests with 0 failures (208 plus 4 new).
+- The iPad build (`generic/platform=iOS`, Debug, unsigned) succeeds.
+- The protocol is unchanged, so any host and iPad versions stay compatible.
+
+**TEST FLAGS (new):**
+- `--test-camera-cycles N` turns the focused iPad's camera on for 4 s and off for 2 s, N times. Each cycle passes when the sink is active with fps above 0 while on, and inactive after off.
+- `--test-camera-drop N` treats every Nth camera delta frame as congested on the Mac and logs each recovery.
+
+**DEVICE TEST (2026-11-29, iPad Air 13-inch M2 on USB-C, the host and iPad Release builds of this change, OBS sink with no consumer):**
+- **Cycles:** `--test-camera-cycles 20 --test-camera-drop 90` passed **20/20** (29–30 fps while on, the sink stopped every time), with no hang on stop.
+- **Recoveries:** 24 injected drops. Recovery to a keyframe took p50 **34 ms** (1 frame held back) and at most **642 ms**. The slow ones came within 1 s of a camera start, while the Mac's 1 s keyframe throttle was still running from the start request.
+- **No side effects:** no camera errors in the log, and the display kept streaming. Afterwards the host was restarted without the flags and runs at 60 fps capture and encode.
+
+**NOT RUN:** real link congestion on the iPad side (sender gate and backoff) and a consumer-side check in an app; the owner's live tests of FaceTime, Zoom, Teams and WhatsApp were done before this change.
+
+
+## CHANGE ID: P1-121: PRD 4.1 Milestone 1 slice: BN-01/BN-04 instrumentation, CAM-003/004/005/AUDIT-003 hardening, SEC-002 audit
+
+**FILES CHANGED:** `macOSHost/Host/CameraBridge.swift`, `macOSHost/Host/VideoEncoder.swift`, `iPadOSClient/WiredDisplayClient/Sources/ClientApp.swift`, `iPadOSClient/WiredDisplayClient/Sources/ClientCamera.swift`, `iPadOSClient/WiredDisplayClient/Sources/ClientSession.swift`.
+
+**SUMMARY:**
+- **Stale camera/mic permission guard (CAM-003, AC-040, confirmed source defect fixed):** `ClientApp` now invalidates in-flight `requestCameraPermission()` / `requestMicrophonePermission()` completions with monotonic generation counters (`cameraRequestGeneration`, `micRequestGeneration`) whenever the user disables the peripheral, disconnects from the Mac, or backgrounds the app, preventing stale OS permission grants from reactivating capture.
+- **iPad camera encoder & runtime-error hardening (CAM-004, CAM-005, AC-042):** `ClientCamera.ensureEncoder` now inspects and logs every `VTSessionSetProperty` and `VTCompressionSessionPrepareToEncodeFrames` return status; added `AVCaptureSession.runtimeErrorNotification` observer.
+- **OBS CMIO sink matching & ownership check (CAM-AUDIT-003, AC-037, AC-044):** `CameraBridge.findOBSSink` now matches strictly by OBS Virtual Camera's verified device UID (`7626645E-4425-469E-9D8B-97E0FA59AC75`) instead of loose device-name fallback; `startOnQueue()` detects whether `com.obsproject.obs-studio` is running and surfaces an actionable error if OBS owns the sink.
+- **BN-01 & BN-04 sampled instrumentation (BENCHMARK_SPEC §29–31, SEC-006 compliant):**
+  - `VideoEncoder.swift`: split `frame host` sampled line into `convert`, `convert->submit` (D3->D4 queue wait), and `encode+pack` (D4->D6) to isolate BN-01 (Ultra low-cadence latency).
+  - `CameraBridge.swift` & `ClientCamera.swift`: added 1-in-150 (~5 s) sampled `camera client C0->C2` and `camera host C5->C9` (queue, decode, transfer+enq, fps) telemetry.
+  - `ClientSession.swift`: added `offset spread` (max minus min of `offsetSamples`) to `sent->enqueued` log to expose clock-offset uncertainty.
+- **SEC-002 biometric path re-review:** verified fresh 32-byte `SecRandomCopyBytes` nonces, root-only `getpeereid == 0` bridge enforcement, console-user + admin-group + SSH-skip gating, Secure Enclave `.biometryCurrentSet` with no passcode fallback, and `AdminPromptGuard` / 15 s cooldown loop protection. Open owner item: re-run `sudo scripts/install-pam.sh` (or Install Extras) to replace the installed build-16 `WiredDisplayAuth.bundle`.
+
+**VERIFIED:** `swift build --product WiredDisplayHost` (0 errors, 0 warnings); `swift test` (212/212 PASS); `xcodebuild -scheme WiredDisplayClient -destination generic/platform=iOS -configuration Release CODE_SIGNING_ALLOWED=NO build` (`BUILD SUCCEEDED`). **NOT RUN YET:** live `BENCH-M1-01` (Ultra 60 fps vs 30 fps A/B) and live OBS-running collision test on hardware.
+
+
+## CHANGE ID: P1-122: BN-01 investigation and mitigation (latencyCritical activity + 4:4:4 ExpectedFrameRate DVFS hint)
+
+**FILES CHANGED:** `macOSHost/Host/HostController.swift`, `macOSHost/Host/VideoEncoder.swift`.
+
+**ROOT CAUSE (BN-01, proven via 7 s isolated benchmark + live P1-121 instrumentation):**
+- Isolated `vtbench-444` (2732x2048 HEVC 4:4:4 10-bit) stayed at 7.6 ms over 1.5 s (`n=90`) but drifted to p50 9.1 / p95 15.0 / p99 18.3 ms over 7 s (`n=390`) as Apple Silicon Media Engine DVFS stepped down to a lower P-state matching the 60 fps (16.7 ms) budget.
+- Setting `ExpectedFrameRate = 120` on the same 7 s isolated run reduced p50 from 9.1 to **7.5 ms** and p95 from 15.0 to **11.7 ms**.
+- In addition, `WiredDisplayHost` (`LSUIElement = true`) held no `ProcessInfo.beginActivity([.userInitiated, .latencyCritical])` assertion while streaming, allowing `convert->submit` stalls of 6.8 to 8.8 ms (total `capture->sendQueue` 28.8 to 29.2 ms).
+
+**CHANGES:**
+- `HostController.VideoPipeline`: acquire `ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: ...)` while video is streaming and release deterministically in `stopVideo()` and `deinit` (idle efficiency preserved).
+- `VideoEncoder.makeLane`: hint `ExpectedFrameRate = max(c.fps, 120)` on the 4:4:4 lane while keeping `AverageBitRate` and `DataRateLimits` unchanged.
+
+**BEFORE / AFTER (live Mac mini Mac18,5 + iPad Air M2, Ultra 4:4:4 10-bit):**
+- `convert->submit` (D3->D4): `6.8–8.8 ms` -> **`0.02–0.38 ms`**.
+- `encode` p50 (5–10 s window): `14.8–17.1 ms` -> **`8.4–13.7 ms`** (`7.8 ms` p50 / `8.3 ms` p95 in 0–5 s).
+- `capture->sendQueue`: `23.5–29.2 ms` -> **`10.8–21.7 ms`**.
+- **Limitation documented:** Apple Silicon Media Engine firmware still steps down to ~16.8 ms during prolonged low-fps/low-bitrate windows; burning dummy work to fight firmware DVFS is rejected under `RES-003`/`RES-004`.
+
+**VERIFIED:** `scripts/build-host-app.sh` clean; `swift test` 212/212 PASS; live A/B measured on hardware.
+
+## CHANGE ID: P1-123: Streaming activity no longer blocks idle sleep (fixes P1-122, LIFE-003)
+
+**FILES CHANGED:** `macOSHost/Host/HostController.swift`.
+
+**PROBLEM:** P1-122 began a `ProcessInfo` activity with `[.userInitiated, .latencyCritical]` while video streams. `.userInitiated` includes `.idleSystemSleepDisabled`, so the host held a second `PreventUserIdleSystemSleep` assertion ("WiredDisplay real-time display streaming") for as long as an iPad streamed. With "Keep the Mac awake" off, the Mac could then never idle-sleep while an iPad was connected, overriding the user's choice.
+
+**FIX:** use `[.userInitiatedAllowingIdleSystemSleep, .latencyCritical]`. This keeps the App Nap and timer-throttling protection that P1-122 aimed for, without the sleep assertion.
+
+**VERIFIED:**
+- `swift build` is clean, and `swift test` passes 212/212.
+- The host was installed and restarted. While streaming, `pmset -g assertions` shows no "real-time display streaming" assertion; the only one left is "iPad is connected", from the owner's "Keep the Mac awake" setting.
+
+**REVIEW OF P1-122 (not changed here):** its latency gain does not show in the live log yet. capture→sendQueue p50 was 19.9 ms after the change and 20.2 ms before (about 5 min of "after" data). `ExpectedFrameRate = 120` on the Ultra lane may shrink the per-frame bit budget at 60 fps, so keeping it needs the BENCH-M1-01 quality A/B with matched content.
+
+## CHANGE ID: P1-124: Touch ID admin rules let root through again (no iPad prompt on every host restart)
+
+**FILES CHANGED:** `scripts/install-pam.sh`.
+
+**PROBLEM (found 2026-11-29):** every host restart asked for Touch ID on the iPad. The chain:
+1. `install-pam.sh` wraps `system.privilege.admin`, `system.preferences`, `system.preferences.security`, `system.preferences.network` and `system.install.software` as `k-of-n 1 [dev.wireddisplay.auth.admin, original]`.
+2. Apple's original rules have `allow-root`. With the wrapper, a root daemon now runs the iPad mechanism first. `/usr/libexec/mdmclient` asks for `system.privilege.admin` without any UI: `authd` log at 03:32:03 and 11:23:09.
+3. Its request waited forever: two `authorizationhost` processes were still pending.
+4. Each time the host restarted, the waiting plugin reconnected to the bridge, so two "admin session started" lines and an iPad Touch ID prompt appeared.
+
+**FIX:**
+- **Root bypass:** a right whose saved original rule has `allow-root` now gets Apple's `is-root` rule first, the same pattern Apple uses for `com.apple.ServiceManagement.daemons.modify`. `is-root` has `authenticate-user false`, so it never opens a dialog for other processes; normal admin dialogs still try the iPad first, then the password.
+- **Existing installs:** a reinstall now rewrites wrappers that are already in place, keeping their saved original.
+- **Admin rule `shared` is now false,** as in the original `system.privilege.admin`, so one iPad approval is not cached for the whole session.
+
+**VERIFIED:**
+- `bash -n` is clean.
+- **Dry run without sudo:** the admin loop ran against this Mac's real authorization database, with `security authorizationdb write` stubbed. All five rights came out as `[is-root, dev.wireddisplay.auth.admin, dev.wireddisplay.auth.orig.<right>]`, and `plutil -lint` accepts them.
+- `authenticate-admin` stays without `is-root`, because its original has `allow-root false`. On this Mac it is not wrapped at all: macOS keeps Apple's rule (created = modified), so the earlier wrapper write was evidently rejected.
+- `uninstall-pam.sh` is unchanged; it restores from the saved originals.
+
+**INSTALLED (owner ran `sudo scripts/install-pam.sh`, 2026-11-29 11:51):**
+- All five rights read back as `[is-root, dev.wireddisplay.auth.admin, orig]`, and `dev.wireddisplay.auth.admin` has `shared=false`. The plugin and the PAM module from this source replace the build 16 ones.
+- **The script stopped silently at `authenticate-admin`:** macOS refuses to rewrite that built-in rule, and `set -e` ended the run with no message. The earlier install on 2026-11-28 probably stopped there too, which explains why `authenticate-admin-nonshared` has no saved original. Fixed: a refused write of an original or a wrapper now prints a note and continues.
+- **Old requests:** the two pending `mdmclient` requests (old plugin, old rules) were cleared with `sudo killall authorizationhost`; one ended on its own.
+- **Result:** after a host restart at 11:54 there is no admin session in the host log and no pending `authorizationhost`.
+
+**STILL OPEN (new finding):**
+- Software Update's background install checks (`system_installd` and `installd`, rights `system.install.*`) run without `InteractionAllowed` (flags 4), on an authorization that a user process created. `is-root` fails for them, as it should.
+- Apple's original rule would fail at once without a dialog. The iPad mechanism still runs and pushes a Touch ID prompt: at 11:53:18 one waited 44 s.
+- A fix needs the plugin to know whether interaction is allowed. Apple's open-source `agent.c`, `agent.h` and `authitems.h` do not name such a hint (`engine.c` was unavailable), so it needs an empirical probe of the hints in the plugin.
+
+**CHECK (11:56:04):**
+- A non-interactive `security authorize system.preferences` (flags 2, no `InteractionAllowed`) ran the iPad mechanism and was granted 2 s later. The owner confirms approving it with Touch ID on the iPad.
+- So the grant came from a verified signature, not a bypass.
+- It also reproduces the open item: a request that allows no interaction still asks the iPad.
+
+**NOT RUN:** an interactive admin dialog with the iPad after this install. The DMG's `.extras/install-pam.sh` picks this up at the next DMG build.
+
+## CHANGE ID: P1-125: Admin dialogs fall back to the Mac password instead of hanging; no iPad prompt for non-interactive requests
+
+**FILES CHANGED:** `MacVirtualDevices/AuthPlugin/WiredDisplayAuth.c`, `scripts/install-pam.sh`, `macOSHost/Host/HostFleet.swift`, `iPadOSClient/WiredDisplayClient/Sources/ClientSession.swift`.
+
+**PROBLEM:** the admin wrappers evaluate their rules in order: `[is-root, dev.wireddisplay.auth.admin, original]`. Whenever the iPad mechanism could not finish, it waited passively for a deactivation that never came, so the Mac password dialog (the original rule) never ran:
+- the user was not enrolled;
+- the host was not running;
+- Touch ID was cancelled on the iPad;
+- no answer arrived.
+
+Evidence: `mdmclient` requests stayed pending from 03:32 to 11:23 (P1-124). Also, Software Update checks its install rights without `InteractionAllowed`, and they still pushed a Touch ID prompt to the iPad.
+
+**FIX:**
+- **Plugin, admin mechanism only (Lock Screen unchanged):**
+  - Reads the request's `flags` hint (logged to `dev.wireddisplay.auth` with the other hints, no secrets). When the request allows no interaction, the mechanism declines at once.
+  - Otherwise it declines (`kAuthorizationResultDeny`), so macOS's own rule decides, when: the user is not an enrolled admin console user; the host is unreachable for ~2 s; the iPad answers "cancelled or failed"; the signature does not verify; or there is no answer within 60 s.
+  - `MechanismInvoke` resets its state, so a retried invocation can answer.
+- **`install-pam.sh`:** the admin rule has `tries 1`. With 10000, authd re-invoked the declined mechanism instead of moving on to the original rule.
+- **iPad:** a cancelled or failed Touch ID for an **admin** request sends its status to the Mac right away. Lock Screen keeps its Retry pill.
+- **Host:** a non-zero answer is forwarded to the plugin for admin sessions; Lock Screen still ignores it.
+
+**VERIFIED** (owner installed the plugin with `sudo scripts/install-pam.sh`; host and iPad Release builds installed):
+- **Hints:** authd passes `flags` (8 bytes), `client-uid`, `client-pid`, `client-path`, `creator-pid`, `authorize-right`, `client-type` and `tries`.
+- **Non-interactive:** `security authorize system.preferences` returned `NO (-60007)` in 0 s. The log shows "declined (request allows no interaction)", and no iPad session started. Before the `tries` fix the same call hung for 15 s.
+- **Approve:** `security authorize -u system.preferences`, approved on the iPad, returned YES in 3 s.
+- **Timeout (iPad cancel before this fix):** declined after 60 s, then the password dialog (`builtin:authenticate`) ran.
+- **Cancel (after this fix):** declined 4 s after the start, when the owner cancelled. The password dialog appeared at once, the owner cancelled it, and the result was `NO (-60006)`.
+- **Builds:** `swift test` 212/212. The plugin builds with `-Wall -Wextra` and no warnings. `install-pam.sh` now runs to "Done!", noting that macOS keeps its own `authenticate-admin` rules.
+
+**NOT RUN:**
+- A real System Settings unlock and a `.pkg` install.
+- The Lock Screen path (unchanged code, but the plugin was rebuilt).
+- The DMG's `.extras` copy picks this up at the next DMG build.
+
+## CHANGE ID: P1-126: iPad Touch ID works again in System Settings (P1-125 regression), and now in Finder
+
+**FILES CHANGED:** `MacVirtualDevices/AuthPlugin/WiredDisplayAuth.c`, `scripts/install-pam.sh`, `scripts/uninstall-pam.sh`.
+
+**PROBLEM (owner report):** System Settings and Finder asked only for the Mac password.
+- **System Settings, regression from P1-125:** P1-125 took "no `InteractionAllowed`" to mean a background request. That was wrong. On a real click, `SecurityPrivacyExtension` asks with flags 2 (`ExtendRights` only) and shows its own password sheet when that first request fails. The plugin declined all three of the owner's clicks (12:08:39, 12:08:53 and 12:09:01). P1-125 was tested only with `security authorize`, not with System Settings.
+- **Finder, never covered:** it asks for `com.apple.desktopservices`, which the installer did not wrap.
+
+**FIX:**
+- **Plugin:** it now declines at once only when `ExtendRights` is missing. authd cannot grant anything then ("kAuthorizationFlagExtendRights not set"). Software Update's `system_installd` and `installd` checks use flags 4, so they still do not reach the iPad.
+- **Finder:** `com.apple.desktopservices` is in the rights list of both the installer and the uninstaller, so an uninstall restores Apple's rule. That rule has `allow-root false`, so it gets no `is-root`.
+
+**FINDER COVERAGE (owner: extend it to changes in Finder):** Apple's `authorization.plist` has two Finder rights.
+- `com.apple.desktopservices` ("privileged file operations from within the Finder") is the one Finder requested at 12:08:05. It is covered by this change.
+- `com.apple.desktopservices.scripted` (the same operations started by a script) is deliberately left out. It keeps the Mac password, so a script cannot raise an iPad prompt that looks like the user's own Finder action.
+
+**SIDE EFFECT:** `security authorize <right>` without `-u` (flags 2) asks the iPad again. Its flags are the same as System Settings' flags. A prompt grants nothing by itself: the Secure Enclave signature is still required.
+
+**VERIFIED:**
+- The plugin builds with no warnings, and both scripts pass `bash -n`.
+- Dry run with the authorization database writes stubbed: the Finder wrapper is valid, `[dev.wireddisplay.auth.admin, dev.wireddisplay.auth.orig.com.apple.desktopservices]`.
+- **Lock Screen with the P1-125 plugin:** Touch ID unlocked it at 12:07:39, and the owner confirms it.
+
+**RESULT AFTER THE OWNER'S INSTALL (12:13:40):** macOS accepted the Finder wrapper. Finder works: approved at 12:15:32, and after a cancel at 12:16:43 the password dialog opened at once. Privacy & Security did not work well; see P1-127.
+
+**NOT RUN when this entry was written:**
+- System Settings and Finder: approve on the iPad, and cancel followed by the password. After a typed password, check that no second Touch ID prompt appears.
+- Whether macOS accepts the Finder wrapper. It refused the `authenticate-admin` one.
+- A live Software Update check with this plugin.
+- Whether the admin rule's 300 s timeout matters for Finder, whose own rule has timeout 0.
+
+## CHANGE ID: P1-127: No more frozen admin dialogs while the iPad is in its Touch ID cooldown; Privacy & Security uses the Mac password
+
+**FILES CHANGED:** `MacVirtualDevices/AuthPlugin/WiredDisplayAuth.c`, `macOSHost/Host/HostFleet.swift`, `iPadOSClient/WiredDisplayClient/Sources/ClientSession.swift`.
+
+**PROBLEM (owner report, matched to the logs of 2026-11-29):**
+- **Privacy & Security asks for four rights at once:** `system.preferences.security`, `com.apple.DiskManagement.reserveKEK`, `system.services.directory.configure` and `system.preferences`. Only the first and last are wrapped. `reserveKEK` concerns disk encryption and needs the Mac password, so it is deliberately not wrapped.
+  - 12:14:29: Touch ID was approved, but the password sheet still opened.
+  - 12:15:48: after the sheet, System Settings asked again with flags 0x42, and Touch ID appeared a second time. The fourth right then waited 61 s, until 12:16:51. The password was accepted as soon as the plugin gave up.
+- **Silent cooldown on the iPad:** for 15 s after any admin prompt, even an approved one, the iPad showed only the Retry pill and sent no answer. The Mac dialog waits for that answer.
+  - System Settings froze from 12:14:37 to 12:15:38.
+  - In Finder, Touch ID was cancelled at 12:16:43 and the password dialog at 12:16:45. A retry at 12:16:48 showed the pill and no password dialog; its session ended at 12:17:02.
+- **Same gap on the host:** a request paused by `AdminPromptGuard`, or replaced by a newer one, got no answer either.
+
+**FIX:**
+- **Plugin:** declines at once when (a) the request carries flag 0x40, or (b) it asks for `system.preferences.security` without `InteractionAllowed`, which is how the Privacy & Security pane asks. Flag 0x40 is not in the public SDK. It was seen on both requests that followed a password sheet (12:15:48 and 12:21:28).
+- **iPad:** the 15 s cooldown starts only after a cancelled or failed prompt, not after an approval. During it, the iPad answers "no" at once, so the Mac password dialog opens. Touch ID is offered again after 15 s.
+- **Host:** answers "no" for a paused admin request, and for an older admin request when a new one replaces it.
+
+**VERIFIED:** the plugin and the host build with no warnings, `swift test` passes 212/212, and the iPad Release build succeeds. The host and the iPad app are installed and streaming.
+
+**DEVICE TEST (owner's install at 12:19:32, checked against the host and authd logs). The owner reported all four tests as expected; the logs agree on tests 1 and 2 only:**
+1. **Finder, retry right after a cancel: PASS.** The retry at 12:20:32 came 3 s after the Touch ID cancel. It was declined within 6 ms, and the password step started at 12:20:32.679.
+2. **Finder, Touch ID after the cooldown: PASS.** Approved at 12:22:14.
+3. **Privacy & Security: no freeze, but Touch ID still appears (FAIL against "no Touch ID").** The password typed at 12:21:28 was accepted at once for all four rights. The flag 0x40 check worked for both wrapped rights. Touch ID was still approved twice:
+   - 12:21:22: this time the pane listed `system.preferences` before `system.preferences.security`. The new check matches only the second right, so the first one still asked the iPad. The order changed after System Settings was reopened.
+   - 12:21:28: after the password, `writeconfig.xpc` asked for `system.preferences` with flags 2, on an authorization created by the same pane. The wrapper tries the iPad before Apple's rule, so a password that was just typed is not looked at first.
+4. **Another pane: NOT VERIFIED.** The log has no admin request from any other System Settings pane.
+
+**OPEN (addressed in P1-128):** both prompts have the same `client-path` hint (`SecurityPrivacyExtension.appex`), including the `writeconfig.xpc` one. Declining by that path should cover both. It needs another sudo install, and a check that the setting is still saved when Apple's rule alone answers `writeconfig.xpc`.
+
+**KNOWN LIMIT:** with the host running but no iPad able to answer (for example, none connected), an admin dialog still waits up to 60 s before the password dialog opens.
+
+## CHANGE ID: P1-128: Privacy & Security never asks the iPad, whatever order its rights come in
+
+**FILES CHANGED:** `MacVirtualDevices/AuthPlugin/WiredDisplayAuth.c`.
+
+**PROBLEM:** P1-127 recognised the Privacy & Security pane by one right, `system.preferences.security`. At 12:21 the pane asked for `system.preferences` first. After the password, its helper `writeconfig.xpc` asked for `system.preferences` again to save the change. Both requests reached the iPad.
+
+**FIX:** the plugin now declines when authd's `client-path` hint is exactly `/System/Library/ExtensionKit/Extensions/SecurityPrivacyExtension.appex`. The `writeconfig.xpc` request carried the same path, because the pane created that authorization. This replaces the check on the right's name. A decline only hands the request to Apple's own rule, so a wrong match could cost a Touch ID prompt but never grant anything.
+
+**VERIFIED:**
+- The plugin builds with no warnings.
+- **Fake-authd test (a local scratch program that includes the plugin source, run with AddressSanitizer): 10/10.**
+  - These five requests are declined: the pane with either right first, the request after the sheet (0x42), the `writeconfig.xpc` save, and a Software Update check (flags 4).
+  - The path check matches the pane only. It does not match Finder, a longer path that starts the same way, another pane's path or `/usr/bin/security`.
+
+**DEVICE TEST (owner's install at 12:24:16, checked against the host and authd logs):**
+1. **Privacy & Security: PASS.** One password and no iPad session on the host.
+   - 12:25:00: `system.preferences` came first again. It was declined at once, and the password sheet opened.
+   - 12:25:04: the typed password was accepted for all four rights within 0.2 s.
+2. **The change is saved: PASS.** The owner confirms it. At 12:25:04.334 the `writeconfig.xpc` request was declined, and Apple's rule accepted the typed password in the same millisecond.
+3. **Finder still uses Touch ID: PASS.** Approved at 12:25:31.
+4. **Users & Groups: the password is asked first, then Touch ID once (OPEN).**
+   - The pane asks for `system.preferences.accounts`, `system.services.directory.configure` and `system.csfde.requestpassword`. None of them is wrapped, so its password sheet opens first (12:25:44).
+   - After the password was accepted, `writeconfig.xpc` asked for `system.preferences`, with the client path of `UsersGroups.appex`. Touch ID appeared and was approved at 12:25:50.
+   - This is the same extra step that Privacy & Security had. It did not freeze, and it was not a bypass: the password and a Touch ID signature were both given.
+
+**NOT RUN:** other System Settings panes, a `.pkg` install, a live Software Update check, and the Lock Screen with this plugin build (it passed with the P1-125 build, and its code has not changed since).
+
+## CHANGE ID: P1-129: WiredDisplay 0.5.7 (build 18)
+
+**CONTENTS:** P1-114 to P1-128.
+
+**FILES CHANGED:**
+- **Version:** `scripts/build-host-app.sh` and the iPad `project.pbxproj` (0.5.7, build 18).
+- **User text:** `README.md`, `docs/share/PANDUAN-INSTALASI.txt`, and the installer, README and guide text in `scripts/build-dmg.sh`.
+- **Screenshots:** `docs/images/host-*.png`, rendered from this build, with the new Camera tab.
+- **Benchmark:** `scripts/bench/efr-444.swift` (new).
+- **State:** `AGENTS.md`.
+
+**README CORRECTIONS:** it still said the app is wired only, never uses Wi-Fi and opens no network port. That has been wrong since 0.5.4. It now describes USB-C as the default with optional encrypted Wi-Fi for paired iPads. It also covers the webcam, Touch ID / Face ID, Apple Pencil and Install Extras. The GitHub description had the same "Cable only" claim; it is updated with the release.
+
+**`ExpectedFrameRate = 120` (P1-122), measured in isolation:** P1-123 asked for a quality check before keeping it. `efr-444.swift` encodes the same scrolling frames with 60 and with 120, using HEVC 4:4:4 10-bit at 2732x2048 and an 80 Mbit/s cap.
+
+| | Expected 60 | Expected 120 |
+|---|---|---|
+| Average size per frame | 154 KB | 152 KB |
+| Encode p50 (two runs) | 18.4 and 19.2 ms | 10.3 and 10.0 ms |
+| Luma PSNR | 24.94 dB | 24.60 dB |
+| Chroma PSNR | 23.23 dB | 22.83 dB |
+
+- **Bit budget:** it is not halved. In three more runs each at 80 and 200 Mbit/s, without PSNR, the sizes were within about 2%. Encode p50 was 26 to 32 ms with 60, and 11 to 12 ms with 120.
+- **Decision:** kept. It costs 0.3 to 0.4 dB on this stress pattern and is much faster.
+- **Limits:** this is one synthetic pattern on one Mac, and encoder time only. It is not end-to-end latency, and BN-01 stays open until BENCH-M1-01.
+
+**VERIFIED:** `swift test` 212/212. The 0.5.7 host and iPad builds are installed and stream. The webcam passed 2/2 on/off cycles at 30 fps, its first run since P1-121 changed how OBS is found.
+
+**NOT RUN:** `gen-protocol-vectors.py --check` locally (the Python `cryptography` module is missing). The protocol files have not changed since P1-119, and CI runs the check.

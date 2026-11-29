@@ -169,6 +169,9 @@ public enum ControlMessage: Sendable, Equatable {
     case cameraState(enabled: Bool, centerStage: Bool)
     /// Host -> client: request an immediate IDR keyframe on the camera stream.
     case cameraRequestKeyframe
+    /// Host -> client: why the session has no picture yet (for example, Screen Recording
+    /// is not granted on the Mac). An empty string clears it.
+    case hostNotice(String)
 }
 
 /// Canonical message format signed by the iPad Secure Enclave and verified by `pam_wireddisplay.so`.
@@ -301,7 +304,7 @@ public enum InputEvent: Sendable, Equatable {
 
 public enum SessionCodec {
     private enum ControlTag: UInt8 {
-        case hello = 1, streamConfig, requestKeyframe, ping, pong, bye, audioRoute, videoActive, authHello, authProof, decodeFailed, brightness, cursor, cursorImage, panelSize, displaySpace, qualityPreset, volume, sleepMac, authChallenge, authResponse, biometricPublicKey, cameraState, cameraRequestKeyframe
+        case hello = 1, streamConfig, requestKeyframe, ping, pong, bye, audioRoute, videoActive, authHello, authProof, decodeFailed, brightness, cursor, cursorImage, panelSize, displaySpace, qualityPreset, volume, sleepMac, authChallenge, authResponse, biometricPublicKey, cameraState, cameraRequestKeyframe, hostNotice
     }
 
     private enum InputTag: UInt8 {
@@ -404,6 +407,9 @@ public enum SessionCodec {
             writer.u8((enabled ? 1 : 0) | (centerStage ? 2 : 0))
         case .cameraRequestKeyframe:
             writer.u8(ControlTag.cameraRequestKeyframe.rawValue)
+        case .hostNotice(let text):
+            writer.u8(ControlTag.hostNotice.rawValue)
+            writer.string(truncatedUTF8(text, maxBytes: SessionConstants.maxReasonBytes))
         case .cursorImage(let image):
             writer.u8(ControlTag.cursorImage.rawValue)
             writer.f32(image.width)
@@ -552,6 +558,8 @@ public enum SessionCodec {
             message = .cameraState(enabled: bits & 1 != 0, centerStage: bits & 2 != 0)
         case .cameraRequestKeyframe:
             message = .cameraRequestKeyframe
+        case .hostNotice:
+            message = .hostNotice(try reader.string(maxBytes: SessionConstants.maxReasonBytes))
         case .cursorImage:
             let width = try reader.f32(), height = try reader.f32()
             let hotX = try reader.f32(), hotY = try reader.f32()

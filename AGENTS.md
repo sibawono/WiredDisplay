@@ -17,6 +17,7 @@ WiredDisplay turns an iPad into a wired USB‑C display for a Mac (often a headl
 - `docs/`:
   - `CHANGELOG.md`: P1-0xx entries. Add one for every change; take the ID from `scripts/next-change-id.sh` (parallel sessions collided before).
   - `DECISIONS.md`: D-0xx entries.
+  - The v0.6.x specification (PRD revision 4.1): `PRD.md`, `TECHNICAL_SPEC.md`, `BENCHMARK_SPEC.md`, `DEVELOPMENT_PROTOCOL.md` and `ACCEPTANCE_MATRIX.md`. Milestone evidence is in `M0_BASELINE.md`.
   - `BUG_LOG.md`.
   - `share/PANDUAN-INSTALASI.txt`: the user guide.
 
@@ -31,7 +32,8 @@ scripts/build-ipa.sh; SIGN_IDENTITY=- scripts/build-dmg.sh   # release artifacts
 ```
 - CI: `.github/workflows/tests.yml` runs `swift build`, `swift test` and the protocol-vector check on GitHub's `macos-26` runner for every push to the public repo.
 - The host log is `~/Library/Logs/WiredDisplayHost.log` (it rotates at 5 MB). The iPad log is `Documents/client.log` in the app container. Pull it with `xcrun devicectl device copy from --domain-type appDataContainer …`.
-- Look at the panel with `open -n ~/Applications/WiredDisplayHost.app --args --render-panel-live <dir>`. This renders every tab live, because Liquid Glass does not render offscreen.
+- Look at the panel with `~/Applications/WiredDisplayHost.app/Contents/MacOS/WiredDisplayHost --render-panel-live <dir>`. This renders every tab live, because Liquid Glass does not render offscreen. Start it by binary path: `open -n` can start another installed copy with the same bundle ID (an old one in `/Applications`).
+- Check the Screen Recording wait without touching the owner's permission: start the host with `--test-no-screen-recording` (40 s without video, then the stream starts by itself).
 - Check the real panel with `--self-check-panel <dir>`: it opens the panel, captures each tab, and presses the slider. It moves the user's mouse for about 10 s, so warn the user first.
 - Local machine details (device IDs, the bundle ID override for the free-team App ID limit) are in `docs/evidence/LOCAL-HANDOVER.md`. That folder is never published.
 
@@ -54,7 +56,7 @@ C=$(GIT_AUTHOR_NAME=sibawono GIT_AUTHOR_EMAIL=341369459+sibawono@users.noreply.g
     git commit-tree $T -p public -m "WiredDisplay x.y.z: …")
 git update-ref refs/heads/public $C && git push github public:main
 ```
-To release: bump `CFBundleShortVersionString`/`CFBundleVersion` in `scripts/build-host-app.sh` and `MARKETING_VERSION`/`CURRENT_PROJECT_VERSION` in the iPad `project.pbxproj`, update the guide, build the IPA and DMG, scan their contents, publish, then run `gh release create vX.Y.Z --latest dist/*.dmg dist/*.ipa docs/share/PANDUAN-INSTALASI.txt`. Publishing the release also sends its IPA to SideStore Connect through `.github/workflows/sidestore.yml` (see `docs/SIDESTORE.md`). The IPA asset must be named `WiredDisplay-<version>.ipa`.
+To release: bump `CFBundleShortVersionString`/`CFBundleVersion` in `scripts/build-host-app.sh` and `MARKETING_VERSION`/`CURRENT_PROJECT_VERSION` in the iPad `project.pbxproj`, update the guide, build the IPA and DMG, scan their contents, publish, then run `gh release create vX.Y.Z --latest dist/*.dmg dist/*.ipa docs/share/PANDUAN-INSTALASI.txt`. Publishing the release also sends its IPA to SideStore Connect through `.github/workflows/sidestore.yml` (see `docs/SIDESTORE.md`). The IPA asset must be named `WiredDisplay-<version>.ipa`. Never replace assets under an existing tag or move a tag: a rebuilt release gets a new version and tag (D-045).
 
 With every release, update the website to that release in the same step (owner: "selalu sesuaikan juga build releasenya dan what's new in [build version]"). The site's source is a separate project. Follow "At each release" in its `README.md`:
 1. Set `VERSION` in its `build.py`.
@@ -64,8 +66,10 @@ With every release, update the website to that release in the same step (owner: 
 
 Unreleased work on `main` stays off the site. Deploy only on the owner's yes.
 
-## State (2026-11-28)
-- v0.5.6 (build 16) is released on GitHub (Latest): the v0.5.6 assets were replaced on 2026-11-28 with build 16, which adds the audit fixes P1-099 to P1-107 (`docs/AUDIT_2026-11-28.md`). The website shows 0.5.6. GitHub `main` (public) matches local `main` minus `docs/evidence`.
+## State (2026-11-29)
+- v0.5.7 (build 18) is the release built from this source, with its own tag (D-045). GitHub `main` (public) is local `main` minus `docs/evidence`. The `v0.5.6` tag still points to the build 15 source, while its assets are build 17.
+- 0.5.7 adds (P1-114 to P1-129): no session loop without Screen Recording; camera lifecycle fixes and keyframe recovery after dropped frames; Touch ID / Face ID in Finder; admin dialogs that fall back to the Mac password; root daemons no longer prompt the iPad; a faster Ultra encoder hint; the v0.6.x specification. Anyone with the older Touch ID modules must run Install Extras again.
+- Open after 0.5.7: one extra Touch ID prompt in Users & Groups after the password; an admin dialog can wait up to 60 s when the host runs but no iPad can answer; BN-01 (BENCH-M1-01).
 - Build 16 rules worth knowing: a new iPad, Mac or Android device pairs over USB-C only (Wi-Fi only for paired devices); the Touch ID bridge serves root only; Ultra encodes with speed priority on the 4:4:4 lane.
 - 0.5.6 adds (P1-096): one "Install Extras" / "Uninstall Extras" in the DMG for the audio driver and iPad Touch ID / Face ID, with prebuilt modules (`scripts/build-pam-modules.sh`); the PAM scripts need neither clang nor python3 (PlistBuddy). The website gained a Touch ID & Face ID section (P1-095).
 - 0.5.5 adds (P1-081 to P1-093): iPad Touch ID/Face ID for `sudo`, Lock Screen and admin dialogs (PAM + AuthorizationPlugin, opt-in via `scripts/install-pam.sh`); capture→send queue ~9.5 ms at 4:4:4 10-bit; Ultra 1-frame lookahead removed; Metal freeze fix; session-scoped decode limits with Reset; 19 stability fixes; oversized-frame recovery; Balanced 4:4:4 warm-up; iPad onboarding/home screens; Android client (not released as an APK).

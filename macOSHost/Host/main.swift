@@ -225,6 +225,7 @@ final class StatusMenu: NSObject {
             return
         }
         var snapshot = Self.snapshot(controller: controller, state: state)
+        snapshot.adminTouchIDPaused = (fleet?.adminTouchIDPausedUntil ?? 0) > ProcessInfo.processInfo.systemUptime
         snapshot.otherIPads = (fleet?.controllers ?? []).filter { $0 !== controller }.compactMap { $0.status.iPadName }
         model.snapshot = snapshot
     }
@@ -364,6 +365,9 @@ final class StatusMenu: NSObject {
         }
         a.openOBS = {
             NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/OBS.app"))
+        }
+        a.getOBS = {
+            if let url = URL(string: "https://obsproject.com/download") { NSWorkspace.shared.open(url) }
         }
         a.openDisplaySettings = { Self.open("x-apple.systempreferences:com.apple.Displays-Settings.extension") }
         a.openSoundSettings = { Self.open("x-apple.systempreferences:com.apple.Sound-Settings.extension") }
@@ -615,6 +619,11 @@ func parseOptions() -> HostController.Options {
         switch flag {
         case "--allow-input": options.allowInput = true
         case "--test-decode-fallback": options.testDecodeFallback = true
+        case "--test-no-screen-recording": options.testNoScreenRecording = true
+        case "--test-camera-drop": // drop every Nth camera delta frame on the Mac (CAM-AUDIT-004 test)
+            guard let n = Int(value()), n > 1 else { fail("--test-camera-drop needs a number above 1") }
+            CameraBridge.testDropEvery = n
+        case "--test-camera-cycles": _ = value() // read below, after the fleet starts
         case "--trace-keys": continue // read by BrightnessKeys
         case "--render-panel", "--render-panel-live", "--self-check-panel": _ = arguments.isEmpty ? "" : arguments.removeFirst()
         case "--power-efficient": VideoEncoder.powerEfficient = true
@@ -699,7 +708,7 @@ if let index = CommandLine.arguments.firstIndex(of: "--render-panel"), index + 1
 let options = parseOptions()
 Log.info("WiredDisplayHost starting; input \(options.allowInput ? "enabled" : "disabled"), codec \(options.codec.map { "\($0)" } ?? "h264"), \(options.bitrateMbps) Mbit/s, \(options.fpsOverride.map { "\($0) fps" } ?? "refresh follows the iPad (max 120)"), colour \(options.displayP3 ? "Display P3" : "sRGB")")
 if !CGPreflightScreenCaptureAccess() {
-    Log.warn("Screen Recording not granted; requesting (the stream will be black until granted)")
+    Log.warn("Screen Recording not granted; requesting (sessions wait without video until granted)")
     _ = CGRequestScreenCaptureAccess()
 }
 
@@ -736,6 +745,26 @@ MainActor.assumeIsolated {
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(6))
             await menu.selfCheck(to: directory)
+        }
+    }
+    // Camera on/off stress test (DEVELOPMENT_PROTOCOL §9): toggles the focused iPad's camera.
+    if let index = CommandLine.arguments.firstIndex(of: "--test-camera-cycles"), index + 1 < CommandLine.arguments.count,
+       let cycles = Int(CommandLine.arguments[index + 1]), cycles > 0 {
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(20)) // let the iPad connect and stream
+            var passed = 0
+            for cycle in 1...cycles {
+                fleet.setCamera(enabled: true, centerStage: true)
+                try? await Task.sleep(for: .seconds(4))
+                let on = fleet.cameraBridge.status
+                fleet.setCamera(enabled: false, centerStage: true)
+                try? await Task.sleep(for: .seconds(2))
+                let off = fleet.cameraBridge.status
+                let ok = on.active && on.fps > 0 && !off.active
+                if ok { passed += 1 }
+                Log.info("camera test cycle \(cycle)/\(cycles): on active \(on.active) fps \(on.fps), off active \(off.active) -> \(ok ? "PASS" : "FAIL")")
+            }
+            Log.info("camera test: \(passed)/\(cycles) cycles passed")
         }
     }
     // Keep both alive for the life of the process.

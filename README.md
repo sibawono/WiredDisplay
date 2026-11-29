@@ -5,27 +5,29 @@
 <h1 align="center">WiredDisplay</h1>
 
 <p align="center">
-  Turn an iPad into a wired USB‑C display for your Mac, with sound, touch, keyboard and trackpad.<br>
+  Turn an iPad into a USB‑C display for your Mac, with sound, touch, keyboard, trackpad, webcam and Touch ID / Face ID.<br>
   Adapts to any iPad on iPadOS 17 or later, and can even be the only screen of a headless Mac.
 </p>
 
 ---
 
 WiredDisplay is a macOS menu-bar app plus an iPadOS app. The Mac creates a
-real virtual display, streams it to the iPad over the USB‑C cable, and takes
-input back from the iPad. It works like Sidecar, but it runs only over the
-cable, has its own pairing, and can be the main display of a Mac with no
-monitor attached.
+real virtual display, streams it to the iPad, and takes input back from the
+iPad. It uses the USB‑C cable by default; a paired iPad can also use encrypted
+local Wi‑Fi. It works like Sidecar, but it has its own pairing and can be the
+main display of a Mac with no monitor attached.
 
 ## Screenshots
 
-**Mac:** the menu bar panel (Display, Input, Audio and General tabs).
+**Mac:** five of the menu bar panel's six tabs (Display, Input, Audio, Camera and
+General).
 
 <p align="center">
   <img src="docs/images/host-display.png" width="200" alt="Menu bar panel, Display tab: display size, encoding, iPad brightness and quality preset">
   <img src="docs/images/host-input.png" width="200" alt="Menu bar panel, Input tab: allow input from the iPad and keyboard shortcuts">
   <img src="docs/images/host-audio.png" width="200" alt="Menu bar panel, Audio tab: Mac sound on the iPad, the iPad microphone, automatic headphone switching">
-  <img src="docs/images/host-general.png" width="200" alt="Menu bar panel, General tab: permissions, keep the display on, keep the Mac awake, open at login">
+  <img src="docs/images/host-camera.png" width="200" alt="Menu bar panel, Camera tab: OBS Virtual Camera setup and how to use the iPad camera in video calls">
+  <img src="docs/images/host-general.png" width="200" alt="Menu bar panel, General tab: USB-C, Auto or Wi-Fi connection, permissions, keep the display on, keep the Mac awake, open at login">
 </p>
 
 **iPad:** the app while it waits for the Mac. Once connected, the whole
@@ -37,9 +39,10 @@ screen is the Mac display.
 
 ## Features
 
-- **Wired only.** Video, audio and input travel through `usbmuxd` over the
-  USB‑C cable. The app never falls back to Wi‑Fi, and the Mac opens no
-  network port.
+- **USB‑C first, Wi‑Fi if you choose it.** The default is **USB‑C**: video,
+  audio and input travel through `usbmuxd` over the cable, and the app does
+  not switch to Wi‑Fi. Choose **Auto** or **Wi‑Fi** in the General tab to use
+  encrypted local Wi‑Fi. A new iPad must pair over the cable once first.
 - **A real display.** A virtual display at the iPad's native resolution with
   HiDPI "looks like" sizes: **Default**, **More Space** and **Most Space**,
   chosen from the menu bar panel and remembered for each iPad. For the larger
@@ -68,6 +71,22 @@ screen is the Mac display.
 - **Audio both ways.** Mac sound plays on the iPad speakers, and the iPad
   microphone can be used on the Mac. Both are optional and use an included
   audio driver.
+- **iPad camera as a Mac webcam.** The front camera, with Center Stage where
+  the iPad supports it, appears in video-call apps as **OBS Virtual Camera**.
+  It needs OBS Studio installed and its virtual camera started once; OBS does
+  not have to stay open. Tried by the owner in FaceTime, Zoom, Microsoft Teams
+  and WhatsApp, and reported working in Google Meet in Chrome (2026‑11‑28,
+  on 0.5.6). It is off until you turn it on.
+- **Touch ID / Face ID on the iPad (optional).** Approve `sudo`, the Lock
+  Screen, Finder's admin operations and many admin dialogs on the iPad. The
+  Secure Enclave on the iPad signs each approval, and your Mac password keeps
+  working: cancel an admin or Finder request on the iPad, and the Mac asks for
+  the password.
+  Privacy & Security uses the Mac password, because one of its requests
+  concerns disk encryption. Users & Groups asks for the password first and may
+  then ask for Touch ID / Face ID once when it saves.
+- **Apple Pencil.** Direct click and drag, palm rejection, pressure, and
+  double-tap or squeeze actions.
 - **Sidecar-style touch.**
   - Tap: click.
   - Drag: scroll, with momentum.
@@ -111,9 +130,11 @@ screen is the Mac display.
   - Display: resolution, display size, brightness and quality.
   - Input
   - Audio
+  - Camera: the iPad webcam and Center Stage
   - Security: connection code, and the paired iPads with their names and
     models.
-  - General: permissions, staying awake while connected, and login.
+  - General: USB‑C, Auto or Wi‑Fi, permissions, staying awake while
+    connected, and login.
 - **Local cursor.** The pointer is drawn on the iPad from a separate position
   stream, about 1 ms behind the Mac, instead of travelling inside the video.
 - **Metal renderer.** The iPad decodes and shows each frame the moment it is
@@ -151,7 +172,8 @@ SIGN_IDENTITY=- scripts/build-dmg.sh
 ```
 
 This produces `dist/WiredDisplay-<version>.ipa` (the iPad app) and
-`dist/WiredDisplay-<version>.dmg` (the Mac app and audio driver). Sideload the
+`dist/WiredDisplay-<version>.dmg` (the Mac app, the audio driver and the
+Touch ID / Face ID modules). Sideload the
 IPA with [AltStore](https://altstore.io) or SideStore. AltStore re-signs it
 with your own Apple ID and renews it in the background.
 
@@ -195,17 +217,24 @@ streams 1:1 to the panel. Measured on an iPad Air 13″: encode went from 16 to
    iPad**.
 6. Optional: choose a **Quality** preset.
 
-For audio, run `Audio Driver/Install Audio Driver.command` from the DMG. It
-asks for your admin password. Then pick **iPad Speaker** or **iPad
-Microphone** in Sound settings.
+For audio and Touch ID / Face ID, open **Install Extras.command** from the DMG.
+It asks which of the two to install, then for your admin password once.
+
+- **Audio:** pick **iPad Speaker** or **iPad Microphone** in Sound settings.
+- **Touch ID / Face ID:** first tap **Controls › More › Enroll** on the
+  connected iPad. If you installed it from 0.5.6 or earlier, update the Mac
+  and iPad apps, then run **Install Extras.command** again.
+
+**Uninstall Extras.command** removes both and restores the macOS rules.
 
 ## How it works
 
 ```
 Mac (WiredDisplayHost)                              iPad (WiredDisplay)
 CGVirtualDisplay ─► ScreenCaptureKit ─► VideoToolbox HEVC ─┐
-CoreAudio loopback ───────────────────────────────────────┤  usbmuxd over USB‑C
-CGEvent injection ◄── touch · keys · trackpad · gestures ──┤  encrypted, framed
+CoreAudio loopback ───────────────────────────────────────┤  usbmuxd over USB‑C,
+CGEvent injection ◄── touch · keys · trackpad · gestures ──┤  or local Wi‑Fi;
+OBS Virtual Camera ◄── iPad camera (H.264) ────────────────┤  encrypted, framed
                                                            └─► VideoToolbox decode ─► Metal
 ```
 
@@ -215,7 +244,7 @@ CGEvent injection ◄── touch · keys · trackpad · gestures ──┤  enc
 | `macOSHost/Display/CVirtualDisplay` | Objective-C shim for the private `CGVirtualDisplay` API. It is resolved at runtime and fails closed. |
 | `iPadOSClient/WiredDisplayClient` | iPad app (SwiftUI and UIKit) |
 | `Shared/` | Swift packages for the protocol, session crypto, usbmux, transport, video, geometry and audio |
-| `MacVirtualDevices/` | The audio driver (AudioServerPlugIn) |
+| `MacVirtualDevices/` | The audio driver (AudioServerPlugIn), and the Touch ID / Face ID PAM module and authorization plug-in |
 | `Tests/Unit` | Unit tests. Run them with `swift test` or `scripts/verify.sh`. |
 | `docs/` | Decisions, change log, bug log, risks and the capability matrix |
 
@@ -224,6 +253,9 @@ CGEvent injection ◄── touch · keys · trackpad · gestures ──┤  enc
 - **Private and undocumented APIs.** `CGVirtualDisplay` and the trackpad
   gesture event layout are not public. A future macOS release may break
   them. The app is not sandboxed and not notarized.
+- **Admin dialogs can wait up to 60 seconds** for the password prompt when
+  Touch ID / Face ID is installed and the Mac app is running, but no iPad can
+  answer (for example, none is connected).
 - **Three- and four-finger trackpad swipes** stay with iPadOS and never reach
   the app.
 - **After a Mac reboot**, the iPad sometimes does not show up on USB until the

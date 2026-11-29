@@ -34,11 +34,20 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <os/log.h>
 
 #define WD_KEY_DIR "/Library/Application Support/WiredDisplay/pam_keys"
 #define WD_NONCE_LEN 32
 #define WD_PUBKEY_LEN 65
 #define WD_MAX_SIG_LEN 128
+/// Admin requests give up after this long without an iPad answer, so macOS can show its own dialog.
+#define WD_ADMIN_TIMEOUT_SEC 60
+/// Not in the public SDK. Observed on macOS 27: System Settings sets this bit on the request it
+/// sends after its own password sheet, so the password is already there for Apple's rule.
+#define WD_FLAG_AFTER_SHEET (1 << 6)
+/// The Privacy & Security pane, as authd's client-path hint names it. Its helper
+/// writeconfig.xpc carries the same path, because the pane created that authorization.
+#define WD_PRIVACY_PANE_PATH "/System/Library/ExtensionKit/Extensions/SecurityPrivacyExtension.appex"
 
 typedef struct {
     const AuthorizationCallbacks *callbacks;
@@ -53,7 +62,16 @@ typedef struct {
     _Atomic int finished;
     _Atomic int bridge_fd;
     _Atomic int refcount;
+    /// Admin only: set by the timeout thread; the worker then declines.
+    _Atomic int timed_out;
 } WDMechanism;
+
+static os_log_t wd_log(void) {
+    static os_log_t log;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ log = os_log_create("dev.wireddisplay.auth", "mechanism"); });
+    return log;
+}
 
 static void mech_release(WDMechanism *m) {
     if (atomic_fetch_sub(&m->refcount, 1) == 1) {
@@ -302,6 +320,77 @@ static int is_console_user(uid_t uid) {
     return stat("/dev/console", &cst) == 0 && cst.st_uid != 0 && cst.st_uid == uid;
 }
 
+/// Logs which hints authd passes (names, sizes, and small numeric or text values only: no secrets),
+/// and returns the request's AuthorizationFlags when a "flags" hint is present, else -1.
+static long long probe_hints(WDMechanism *m) {
+    static const char *keys[] = {
+        "flags", "client-uid", "client-pid", "client-path", "creator-pid", "creator-uid",
+        "authorize-right", "authorize-rule", "client-type", "tries", "reason", "process-name",
+    };
+    long long flags = -1;
+    const AuthorizationCallbacks *cb = m->plugin->callbacks;
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        for (int immutable = 0; immutable < 2; immutable++) {
+            const AuthorizationValue *val = NULL;
+            OSStatus st;
+            if (immutable) {
+                if (cb->version < 2 || !cb->GetImmutableHintValue) continue;
+                st = cb->GetImmutableHintValue(m->engine, keys[i], &val);
+            } else {
+                st = cb->GetHintValue(m->engine, keys[i], &val);
+            }
+            if (st != errAuthorizationSuccess || !val || !val->data) continue;
+            long long num = -1;
+            if (val->length == 4) num = *(const int32_t *)val->data;
+            else if (val->length == 8) num = *(const int64_t *)val->data;
+            char text[128] = {0};
+            if (val->length > 0 && val->length < sizeof(text)) {
+                memcpy(text, val->data, val->length);
+                for (size_t c = 0; c < val->length; c++) {
+                    if (text[c] && (text[c] < 0x20 || text[c] > 0x7e)) { text[0] = 0; break; }
+                }
+            }
+            os_log(wd_log(), "hint %{public}s%{public}s: len %zu num %lld text '%{public}s'",
+                   keys[i], immutable ? " (immutable)" : "", (size_t)val->length, num, text);
+            if (strcmp(keys[i], "flags") == 0 && num >= 0) flags = num;
+        }
+    }
+    return flags;
+}
+
+/// True when the text hint `key` is exactly `text`.
+static int hint_is(WDMechanism *m, const char *key, const char *text) {
+    const AuthorizationValue *val = NULL;
+    size_t len = strlen(text);
+    return m->plugin->callbacks->GetHintValue(m->engine, key, &val) == errAuthorizationSuccess &&
+           val && val->data && val->length >= len && memcmp(val->data, text, len) == 0 &&
+           (val->length == len || ((const char *)val->data)[len] == '\0');
+}
+
+/// Admin mechanism: give up so the next rule (Apple's original) decides. Waiting here instead
+/// would hold the whole request, since authd evaluates the wrapper's rules in order.
+static void admin_decline(WDMechanism *m, const char *why) {
+    int open_state = 0;
+    if (atomic_compare_exchange_strong(&m->finished, &open_state, 2)) {
+        os_log(wd_log(), "admin: declined (%{public}s); macOS's own rule decides", why);
+        m->plugin->callbacks->SetResult(m->engine, kAuthorizationResultDeny);
+    }
+}
+
+static void *admin_timeout_worker(void *arg) {
+    WDMechanism *m = (WDMechanism *)arg;
+    for (int i = 0; i < WD_ADMIN_TIMEOUT_SEC * 4 && !atomic_load(&m->deactivating) && atomic_load(&m->finished) == 0; i++) {
+        usleep(250000);
+    }
+    if (!atomic_load(&m->deactivating) && atomic_load(&m->finished) == 0) {
+        atomic_store(&m->timed_out, 1);
+        int fd = atomic_exchange(&m->bridge_fd, -1);
+        if (fd >= 0) shutdown(fd, SHUT_RDWR);
+    }
+    mech_release(m);
+    return NULL;
+}
+
 static void *unlock_worker(void *arg) {
     WDMechanism *m = (WDMechanism *)arg;
     char username[65] = {0};
@@ -310,15 +399,57 @@ static void *unlock_worker(void *arg) {
     gid_t gid = 0;
     uint8_t pubkey[WD_PUBKEY_LEN];
 
+    if (m->is_admin) {
+        long long flags = probe_hints(m);
+        // Without ExtendRights authd cannot grant anything, so do not ask the iPad (Software
+        // Update's background checks use flags 4). InteractionAllowed is no test for this:
+        // System Settings leaves it out (flags 2) on a real click, and shows its own
+        // password sheet only when this first request fails.
+        if (flags >= 0 && (flags & kAuthorizationFlagExtendRights) == 0) {
+            admin_decline(m, "request cannot extend rights");
+            mech_release(m);
+            return NULL;
+        }
+        if (flags >= 0 && (flags & WD_FLAG_AFTER_SHEET) != 0) {
+            admin_decline(m, "the Mac password sheet already answered");
+            mech_release(m);
+            return NULL;
+        }
+        // Privacy & Security asks for several rights at once, in no fixed order. One of them,
+        // com.apple.DiskManagement.reserveKEK (disk encryption), needs the Mac password, so
+        // Touch ID would only add steps around the password sheet.
+        if (hint_is(m, "client-path", WD_PRIVACY_PANE_PATH)) {
+            admin_decline(m, "Privacy & Security needs the Mac password");
+            mech_release(m);
+            return NULL;
+        }
+    }
+
     if (resolve_console_user(m, username, &uid, &gid, home_dir) != 0 ||
         (m->is_admin && !is_console_user(uid)) ||
         (m->is_admin && !is_user_in_admin_group(username, gid)) ||
         load_enrolled_pubkey(username, pubkey) != 0) {
-        // Not enrolled (or not admin for admin mechanism): stay passive until deactivated.
+        if (m->is_admin) {
+            admin_decline(m, "not an enrolled admin console user");
+            mech_release(m);
+            return NULL;
+        }
+        // Lock Screen: not enrolled, stay passive until deactivated.
         while (!atomic_load(&m->deactivating)) usleep(250000);
         mech_release(m);
         return NULL;
     }
+
+    if (m->is_admin) {
+        atomic_fetch_add(&m->refcount, 1);
+        pthread_t th;
+        if (pthread_create(&th, NULL, admin_timeout_worker, m) == 0) {
+            pthread_detach(th);
+        } else {
+            mech_release(m);
+        }
+    }
+    int connect_failures = 0;
 
     const char *service = m->is_admin ? "admin" : "lockscreen";
     size_t svc_len = strlen(service);
@@ -328,8 +459,17 @@ static void *unlock_worker(void *arg) {
     size_t rsn_len = strlen(reason);
 
     while (!atomic_load(&m->deactivating)) {
+        if (m->is_admin && atomic_load(&m->timed_out)) {
+            admin_decline(m, "no answer from the iPad in time");
+            break;
+        }
         int fd = connect_bridge(home_dir, uid);
         if (fd < 0) {
+            // Host not running or no bridge: after ~2 s let macOS ask for the password.
+            if (m->is_admin && ++connect_failures >= 4) {
+                admin_decline(m, "WiredDisplay host not reachable");
+                break;
+            }
             usleep(500000);
             continue;
         }
@@ -366,6 +506,10 @@ static void *unlock_worker(void *arg) {
         if (read_all_interruptible(fd, hdr, 3, &m->deactivating) != 0) {
             atomic_store(&m->bridge_fd, -1);
             close(fd);
+            if (m->is_admin && atomic_load(&m->timed_out)) {
+                admin_decline(m, "no answer from the iPad in time");
+                break;
+            }
             usleep(500000);
             continue;
         }
@@ -408,8 +552,13 @@ static void *unlock_worker(void *arg) {
                 return NULL;
             }
         }
-        // Cancelled or failed verification: do not spam Touch ID in a tight loop;
-        // stay passive until macOS deactivates this mechanism (Mac password still works).
+        if (m->is_admin) {
+            // Cancelled on the iPad or a bad signature: hand over to the Mac password dialog.
+            admin_decline(m, got_sig ? "signature did not verify" : "cancelled or failed on the iPad");
+            break;
+        }
+        // Lock Screen: do not spam Touch ID in a tight loop; stay passive until macOS
+        // deactivates this mechanism (Mac password still works).
         while (!atomic_load(&m->deactivating)) usleep(250000);
         break;
     }
@@ -436,12 +585,16 @@ static OSStatus MechanismCreate(AuthorizationPluginRef inPlugin,
     atomic_init(&m->finished, 0);
     atomic_init(&m->bridge_fd, -1);
     atomic_init(&m->refcount, 1);
+    atomic_init(&m->timed_out, 0);
     *outMechanism = m;
     return errAuthorizationSuccess;
 }
 
 static OSStatus MechanismInvoke(AuthorizationMechanismRef inMechanism) {
     WDMechanism *m = (WDMechanism *)inMechanism;
+    // authd may invoke the same mechanism again (a retry): each run must be able to answer.
+    atomic_store(&m->finished, 0);
+    atomic_store(&m->timed_out, 0);
     atomic_fetch_add(&m->refcount, 1);
     pthread_t th;
     pthread_attr_t attr;

@@ -13,12 +13,15 @@ final class CaptureEngine: @unchecked Sendable {
     enum Error: Swift.Error, CustomStringConvertible {
         case displayNotShareable(CGDirectDisplayID)
         case screenCapture(String)
+        /// Screen Recording is not granted to this build of the app.
+        case permissionDenied
 
         var description: String {
             switch self {
             case .displayNotShareable(let id):
                 return "display \(id) not offered by ScreenCaptureKit (Screen Recording permission missing?)"
             case .screenCapture(let reason): return "ScreenCaptureKit: \(reason)"
+            case .permissionDenied: return "ScreenCaptureKit: Screen Recording not granted"
             }
         }
     }
@@ -97,6 +100,7 @@ final class CaptureEngine: @unchecked Sendable {
                 throw Error.screenCapture("shareable content did not answer within 5 s")
             }
             if let display = box.displays.first(where: { $0.displayID == id }) { return display }
+            if let error = box.error, Self.isPermissionDenied(error) { throw Error.permissionDenied }
             if Date() >= deadline {
                 if let error = box.error { throw Error.screenCapture(error.localizedDescription) }
                 throw Error.displayNotShareable(id)
@@ -115,7 +119,15 @@ final class CaptureEngine: @unchecked Sendable {
             done.signal()
         }
         guard done.wait(timeout: .now() + 5) == .success else { throw Error.screenCapture("timed out") }
-        if let error = box.error { throw Error.screenCapture(error.localizedDescription) }
+        if let error = box.error {
+            throw Self.isPermissionDenied(error) ? Error.permissionDenied : Error.screenCapture(error.localizedDescription)
+        }
+    }
+
+    static func isPermissionDenied(_ error: Swift.Error) -> Bool {
+        if case Error.permissionDenied = error { return true }
+        let ns = error as NSError
+        return ns.domain == SCStreamErrorDomain && ns.code == SCStreamError.Code.userDeclined.rawValue
     }
 
     private final class Output: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {

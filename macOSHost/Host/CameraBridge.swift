@@ -1,3 +1,4 @@
+import AppKit
 import CoreMedia
 import CoreMediaIO
 import CoreVideo
@@ -34,6 +35,18 @@ final class CameraBridge: @unchecked Sendable {
     private let stateLock = NSLock()
     private var cachedStatus = Status(availability: .obsNotInstalled, active: false, fps: 0, lastError: nil)
     private var pendingFrames = 0
+    /// After a frame is dropped before decoding, only a keyframe may be decoded next
+    /// (CAM-AUDIT-004). Guarded by `stateLock`.
+    private var gate = ReferenceChainGate()
+    /// Caps the transfer pool so a consumer that holds buffers cannot grow it (CAM-AUDIT-007).
+    static let maxPooledBuffers = 8
+    /// Holds this bridge's identity on its own `queue`, so `stop()` can tell it is already there.
+    /// Test only (`--test-camera-drop N`): treat every Nth delta frame as congested.
+    nonisolated(unsafe) static var testDropEvery = 0
+    private var testDeltaCount = 0
+    private var testDropStart: TimeInterval?
+    private var testGated = 0
+    private static let queueKey = DispatchSpecificKey<ObjectIdentifier>()
 
     // Accessed only on `queue`.
     private var deviceID: CMIODeviceID = 0
@@ -52,11 +65,13 @@ final class CameraBridge: @unchecked Sendable {
     private var framesInWindow = 0
     private var windowStart: TimeInterval = 0
     private var currentFPS = 0
+    private var enqueuedFrames: UInt64 = 0
     private var lastError: String?
 
+    /// The CoreMediaIO probe runs on `queue`, never on the main thread (audit 2026-11-29 #10).
     init() {
-        let avail = Self.probeAvailability()
-        stateLock.withLock { cachedStatus.availability = avail }
+        queue.setSpecific(key: Self.queueKey, value: ObjectIdentifier(self))
+        refreshAvailability()
     }
 
     deinit {
@@ -67,19 +82,20 @@ final class CameraBridge: @unchecked Sendable {
         stateLock.withLock { cachedStatus }
     }
 
-    @discardableResult
-    func refreshAvailability() -> Availability {
-        let avail = Self.probeAvailability()
-        var changed = false
-        let snapshot: Status = stateLock.withLock {
-            if cachedStatus.availability != avail {
-                cachedStatus.availability = avail
-                changed = true
+    func refreshAvailability() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            let avail = Self.probeAvailability()
+            var changed = false
+            let snapshot: Status = self.stateLock.withLock {
+                if self.cachedStatus.availability != avail {
+                    self.cachedStatus.availability = avail
+                    changed = true
+                }
+                return self.cachedStatus
             }
-            return cachedStatus
+            if changed { self.onStatusChange?(snapshot) }
         }
-        if changed { onStatusChange?(snapshot) }
-        return avail
     }
 
     /// Starts the CoreMediaIO sink stream so decoded frames can be enqueued.
@@ -91,27 +107,51 @@ final class CameraBridge: @unchecked Sendable {
 
     /// Stops the sink stream and tears down the decoder.
     func stop() {
-        queue.sync {
+        // Run inline when already on `queue` so a call from a status callback cannot deadlock (CAM-AUDIT-002).
+        if DispatchQueue.getSpecific(key: Self.queueKey) == ObjectIdentifier(self) {
             stopOnQueue(clearError: true)
+        } else {
+            queue.sync { stopOnQueue(clearError: true) }
         }
     }
 
     /// Feeds an H.264 Annex-B access unit from the iPad `.camera` stream.
     func decodeAndPush(payload: [UInt8], isKeyframe: Bool, timestampNanos: UInt64) {
-        let accepted: Bool = stateLock.withLock {
-            guard cachedStatus.active else { return false }
+        let decision: ReferenceChainGate.Decision? = stateLock.withLock {
+            guard cachedStatus.active else { return nil }
             let limit = isKeyframe ? 6 : 2
-            guard pendingFrames < limit else { return false }
-            pendingFrames += 1
-            return true
+            var injected = false
+            if Self.testDropEvery > 0, !isKeyframe {
+                testDeltaCount += 1
+                injected = testDeltaCount % Self.testDropEvery == 0
+            }
+            let wasWaiting = gate.awaitingKeyframe
+            let decision = gate.admit(isKeyframe: isKeyframe, congested: pendingFrames >= limit || injected)
+            if decision == .pass { pendingFrames += 1 }
+            if Self.testDropEvery > 0 {
+                let now = ProcessInfo.processInfo.systemUptime
+                if !wasWaiting && gate.awaitingKeyframe { testDropStart = now; testGated = 0 }
+                if decision != .pass { testGated += 1 }
+                if wasWaiting && decision == .pass, let start = testDropStart {
+                    Log.info(String(format: "camera test: recovered with a keyframe %.0f ms after the drop (%d frames held back)",
+                                    (now - start) * 1000, testGated))
+                    testDropStart = nil
+                }
+            }
+            return decision
         }
-        guard accepted else { return }
+        guard let decision else { return }
+        guard decision == .pass else {
+            queue.async { [weak self] in self?.requestKeyframeThrottled() }
+            return
+        }
+        let c5Nanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         queue.async { [weak self] in
             guard let self else { return }
             defer {
                 self.stateLock.withLock { self.pendingFrames = max(0, self.pendingFrames - 1) }
             }
-            self.decodeOnQueue(payload: payload, isKeyframe: isKeyframe, timestampNanos: timestampNanos)
+            self.decodeOnQueue(payload: payload, isKeyframe: isKeyframe, timestampNanos: timestampNanos, c5Nanos: c5Nanos)
         }
     }
 
@@ -145,8 +185,8 @@ final class CameraBridge: @unchecked Sendable {
 
         for dev in devices {
             let uid = stringProperty(dev, CMIOObjectPropertySelector(kCMIODevicePropertyDeviceUID))
-            let name = stringProperty(dev, CMIOObjectPropertySelector(kCMIOObjectPropertyName))
-            guard uid == obsDeviceUID || name == "OBS Virtual Camera" else { continue }
+            // Match strictly by OBS Virtual Camera's verified device UID (CAM-AUDIT-003).
+            guard uid == obsDeviceUID else { continue }
 
             let streamSize = propertyDataSize(dev, CMIOObjectPropertySelector(kCMIODevicePropertyStreams))
             guard streamSize > 0 else { continue }
@@ -226,10 +266,17 @@ final class CameraBridge: @unchecked Sendable {
             return
         }
 
+        let obsRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.obsproject.obs-studio").isEmpty
+        if obsRunning {
+            Log.warn("camera: OBS Studio is currently running; if OBS Virtual Camera is active in OBS, frames may contend on the same sink")
+        }
+
         let startStatus = CMIODeviceStartStream(found.device, found.sink)
         guard startStatus == noErr else {
-            lastError = "OBS Virtual Camera rejected sink stream (\(startStatus))."
-            Log.error("camera: CMIODeviceStartStream failed (\(startStatus))")
+            lastError = obsRunning
+                ? "OBS Studio is running and may own OBS Virtual Camera. Quit OBS Studio to use the iPad camera."
+                : "OBS Virtual Camera rejected sink stream (\(startStatus))."
+            Log.error("camera: CMIODeviceStartStream failed (\(startStatus), obsRunning=\(obsRunning))")
             publishStatus(availability: .ready(deviceName: "OBS Virtual Camera"))
             return
         }
@@ -239,10 +286,12 @@ final class CameraBridge: @unchecked Sendable {
         sinkQueue = q
         sinkStarted = true
         framesInWindow = 0
+        enqueuedFrames = 0
         windowStart = ProcessInfo.processInfo.systemUptime
         currentFPS = 0
         Log.info("camera: started OBS Virtual Camera sink (device=\(found.device), stream=\(found.sink))")
         publishStatus(availability: .ready(deviceName: "OBS Virtual Camera"))
+        lastKeyframeRequestAt = 0 // a fresh start always asks, whatever a drop asked just before
         requestKeyframeThrottled()
     }
 
@@ -263,6 +312,8 @@ final class CameraBridge: @unchecked Sendable {
         currentFPS = 0
         if clearError { lastError = nil }
         publishStatus(availability: Self.probeAvailability())
+        // After `active` is false, so a frame arriving during stop cannot re-arm the gate.
+        stateLock.withLock { gate.reset() }
     }
 
     private func teardownDecoder() {
@@ -282,9 +333,10 @@ final class CameraBridge: @unchecked Sendable {
 
     // MARK: - Decode & push (on `queue`)
 
-    private func decodeOnQueue(payload: [UInt8], isKeyframe: Bool, timestampNanos: UInt64) {
+    private func decodeOnQueue(payload: [UInt8], isKeyframe: Bool, timestampNanos: UInt64, c5Nanos: UInt64) {
         // Never auto-start from trailing in-flight frames after stop() (BUG-CAM-1).
         guard sinkStarted else { return }
+        let c6Nanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
 
         let parsed = SampleBuffers.scanAnnexB(payload, codec: .h264)
         if parsed.isKeyframe && !parsed.parameterSets.isEmpty {
@@ -319,6 +371,8 @@ final class CameraBridge: @unchecked Sendable {
             return
         }
 
+        // Keep this decode synchronous (no `_EnableAsynchronousDecompression`): the handler
+        // then runs before this returns, so `pushPixelBuffer` stays on `queue` (audit 2026-11-29 #7).
         let status = VTDecompressionSessionDecodeFrame(
             decoder,
             sampleBuffer: encodedSample,
@@ -331,7 +385,8 @@ final class CameraBridge: @unchecked Sendable {
                 self.requestKeyframeThrottled()
                 return
             }
-            self.pushPixelBuffer(pb)
+            let c7Nanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            self.pushPixelBuffer(pb, c5Nanos: c5Nanos, c6Nanos: c6Nanos, c7Nanos: c7Nanos)
         }
         if status != noErr {
             Log.error("camera: decode failed (\(status))")
@@ -391,7 +446,7 @@ final class CameraBridge: @unchecked Sendable {
         return true
     }
 
-    private func pushPixelBuffer(_ source: CVPixelBuffer) {
+    private func pushPixelBuffer(_ source: CVPixelBuffer, c5Nanos: UInt64, c6Nanos: UInt64, c7Nanos: UInt64) {
         guard sinkStarted, let sinkQueue else { return }
 
         // Drop cleanly if the consumer queue is already full (avoids memory growth when idle).
@@ -409,7 +464,9 @@ final class CameraBridge: @unchecked Sendable {
         } else {
             guard ensureTransferPipeline(), let pool = outputPool, let transfer = transferSession else { return }
             var pooled: CVPixelBuffer?
-            guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pooled) == kCVReturnSuccess,
+            let aux = [kCVPixelBufferPoolAllocationThresholdKey: Self.maxPooledBuffers] as CFDictionary
+            // kCVReturnWouldExceedAllocationThreshold: the consumer still holds every buffer; drop this frame.
+            guard CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(kCFAllocatorDefault, pool, aux, &pooled) == kCVReturnSuccess,
                   let dst = pooled else { return }
             guard VTPixelTransferSessionTransferImage(transfer, from: source, to: dst) == noErr else { return }
             target = dst
@@ -448,6 +505,17 @@ final class CameraBridge: @unchecked Sendable {
             // Queue did not accept ownership; release our retained reference.
             Unmanaged<CMSampleBuffer>.fromOpaque(retained).release()
             return
+        }
+
+        let c9Nanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        enqueuedFrames &+= 1
+        if enqueuedFrames == 1 || enqueuedFrames % 150 == 0 {
+            let totalMs = Double(c9Nanos &- c5Nanos) / 1e6
+            let queueMs = Double(c6Nanos &- c5Nanos) / 1e6
+            let decodeMs = Double(c7Nanos &- c6Nanos) / 1e6
+            let pubMs = Double(c9Nanos &- c7Nanos) / 1e6
+            Log.info(String(format: "camera host C5->C9: %.2f ms (queue %.2f, decode %.2f, transfer+enq %.2f), %d fps (#%llu)",
+                            totalMs, queueMs, decodeMs, pubMs, currentFPS, enqueuedFrames))
         }
 
         framesInWindow += 1

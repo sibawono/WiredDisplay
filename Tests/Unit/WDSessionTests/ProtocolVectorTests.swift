@@ -84,6 +84,9 @@ final class ProtocolVectorTests: XCTestCase {
         "cursorImage": .cursorImage(CursorImage(png: [0x89, 0x50, 0x4E, 0x47], width: 0.015625, height: 0.03125,
                                                 hotX: 0.125, hotY: 0)),
         "panelSize": .panelSize(width: 1600, height: 2560),
+        "cameraState_on_centerStage": .cameraState(enabled: true, centerStage: true),
+        "cameraRequestKeyframe": .cameraRequestKeyframe,
+        "hostNotice": .hostNotice("Allow Screen Recording"),
     ]
 
     private static let inputEvents: [String: InputEvent] = [
