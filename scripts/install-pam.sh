@@ -212,8 +212,10 @@ if [[ "${WITH_SCREENSAVER}" -eq 1 ]]; then
     <array>
         <string>WiredDisplayAuth:unlock,privileged</string>
     </array>
+    <key>shared</key>
+    <false/>
     <key>tries</key>
-    <integer>10000</integer>
+    <integer>1</integer>
 </dict>
 </plist>
 EOF
@@ -230,7 +232,7 @@ EOF
     rule_index "${SS_UPDATED}" "${AUTH_RULE_NAME}" >/dev/null || "${PB}" -c "Add :rule:0 string ${AUTH_RULE_NAME}" "${SS_UPDATED}"
     "${PB}" -c "Print :k-of-n" "${SS_UPDATED}" >/dev/null 2>&1 || "${PB}" -c "Add :k-of-n integer 1" "${SS_UPDATED}"
     security authorizationdb write system.login.screensaver < "${SS_UPDATED}" 2>/dev/null
-    echo "Registered ${AUTH_RULE_NAME} in system.login.screensaver (parallel k-of-n: 1)"
+    echo "Registered ${AUTH_RULE_NAME} in system.login.screensaver (k-of-n: 1, fast-fail to Mac password)"
 
     ADMIN_RULE_PLIST="${TMP_BUILD_DIR}/admin_rule.plist"
     cat > "${ADMIN_RULE_PLIST}" <<'EOF'

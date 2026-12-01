@@ -2281,3 +2281,50 @@ Evidence: `mdmclient` requests stayed pending from 03:32 to 11:23 (P1-124). Also
 - Opt-in **Touch ID `ssh-agent`**: approves `ssh`, `git push`, and `git commit -S` with iPad Touch ID / Face ID.
 - Process caller classification (AI Agent vs Terminal) + `AUDIT auth:` logs for `sudo` and `ssh-agent`.
 - Capability-negotiated 2-way **Shared Clipboard** over USB-C / Wi-Fi `SecureChannel` (skips password-manager concealed entries) and **1-Tap "Unlock Mac"** on iPad.
+
+
+## CHANGE ID: P1-138 — Fix Lock Screen AuthorizationPlugin deadlock and Touch ID status refresh
+
+**OBJECTIVE:** Eliminate every deadlock path in `WiredDisplayAuth:unlock` when macOS evaluates `system.login.screensaver` (`k-of-n: 1` sequentially), and keep the host Touch ID status accurate when keys change or `Install Extras` runs.
+
+**FILES CHANGED:** `MacVirtualDevices/AuthPlugin/WiredDisplayAuth.c`; `scripts/install-pam.sh`; `macOSHost/Host/PamBridgeServer.swift`; `macOSHost/Host/HostFleet.swift`; `macOSHost/Host/HostController.swift`; `macOSHost/Host/main.swift`; `macOSHost/Host/StatusPanel.swift`; `iPadOSClient/WiredDisplayClient/Sources/ClientSession.swift`.
+
+**IMPLEMENTATION SUMMARY:**
+- `WiredDisplayAuth.c`: removed all passive `while (!deactivating) usleep(250000)` loops on Lock Screen; every non-approved path (Mac password already entered in `kAuthorizationEnvironmentPassword`, unenrolled user, unreachable `pam.sock`, bridge error/timeout, iPad cancel/unavailable, or signature mismatch) now calls `SetResult(kAuthorizationResultDeny)` via `decline_mechanism` so `authd` immediately hands off to `use-login-window-ui`. Added a 20 s hard timeout for Lock Screen alongside the 60 s admin timeout, and a final safety-net decline before thread exit.
+- `scripts/install-pam.sh`: changed `dev.wireddisplay.auth.unlock` `tries` from `10000` to `1` and added `shared = false` so a single `Deny` advances directly to `use-login-window-ui`.
+- `PamBridgeServer.swift`: added server-side hard deadlines (25 s lockscreen, 65 s admin) in `handleLockscreenClient`.
+- `HostFleet.swift` & `HostController.swift`: applied immediate fast-fail (no iPad connected, last iPad disconnected mid-prompt, iPad cancel/unenrolled reply, or installed root key mismatch) to Lock Screen sessions as well as admin sessions; refresh UI immediately on `.biometricPublicKey` receipt; suppress false health warnings when no Touch ID binaries are installed.
+- `ClientSession.swift`: reply immediately with `.authResponse(status: 3)` when unenrolled and `.authResponse(status: status)` on Lock Screen cancel/failure (restoring `macLocked = true`) so `WiredDisplayAuth:unlock` never waits until timeout.
+- `main.swift` & `StatusPanel.swift`: refresh Touch ID health whenever the menu-bar popover opens and show a clear orange warning banner for `.keyChanged` and `.partial` states with a "Re-check Status" button.
+
+**VERIFICATION:**
+- `scripts/build-pam-modules.sh`: 0 errors, 0 warnings.
+- `swift build --product WiredDisplayHost` & `swift test`: all suites pass, 0 failures.
+- C mock `AuthorizationCallbacks` harness against `WiredDisplayAuth.bundle`: `lockscreen_with_mac_password` -> `SetResult(Deny)` in 10 ms; `lockscreen_unenrolled_user` -> `SetResult(Deny)` in 12 ms; `lockscreen_empty_password_host_running_no_matching_ipad` -> `SetResult(Deny)` in 10 ms.
+
+
+## CHANGE ID: P1-139 — Release 0.5.9 (build 20), bundled Touch ID Install/Uninstall UI, and SignRelay DMG bundling
+
+**OBJECTIVE:** Let users install, repair, or uninstall Touch ID / Face ID integration directly from the host panel, optionally bundle `SignRelay.app` (debug-stripped & ad-hoc signed) into the release DMG so users can install the iPad IPA without extra tools, and bump versions for hotfix release 0.5.9 (build 20).
+
+**FILES CHANGED:** `scripts/build-host-app.sh`; `scripts/build-dmg.sh`; `macOSHost/Host/StatusPanel.swift`; `macOSHost/Host/main.swift`; `iPadOSClient/WiredDisplayClient/WiredDisplayClient.xcodeproj/project.pbxproj`; `docs/share/PANDUAN-INSTALASI.txt`; `AGENTS.md`; `docs/CHANGELOG.md`.
+
+**IMPLEMENTATION SUMMARY:**
+- `scripts/build-host-app.sh`: bundles prebuilt `pam_wireddisplay.so`, `WiredDisplayAuth.bundle`, `install-pam.sh`, `uninstall-pam.sh`, `InstallTouchID.command`, and `UninstallTouchID.command` under `Contents/Resources/TouchID/`; bumped to `0.5.9` (build `20`).
+- `StatusPanel.swift` & `main.swift`: added contextual **Install Touch ID…**, **Install / Repair…**, **Uninstall…**, and **Re-check** buttons in the Touch ID & Face ID tab that launch the bundled `.command` scripts directly in Terminal.
+- `scripts/build-dmg.sh`: supports optional `SIGN_RELAY_APP` env var to bundle a `strip -S` + `xattr -cr` + ad-hoc-signed `SignRelay.app` into the DMG root.
+- `docs/share/PANDUAN-INSTALASI.txt`: updated to `0.5.9` with SignRelay.app instructions for installing `WiredDisplay-0.5.9.ipa`.
+
+
+## CHANGE ID: P1-140 — Auto-synced AltStore / SideStore / SignRelay `source.json` workflow
+
+**OBJECTIVE:** Publish an automatically updated AltStore-compatible `source.json` feed for SignRelay, AltStore, and SideStore on every GitHub Release without conflicting with `scripts/publish-public.sh` pushes to `main`.
+
+**FILES CHANGED:** `scripts/generate-source-json.py`; `.github/workflows/source-json.yml`; `docs/CHANGELOG.md`.
+
+**IMPLEMENTATION SUMMARY:**
+- `scripts/generate-source-json.py`: queries GitHub Releases (or a local JSON fixture), skips drafts and pre-releases, selects each release's `.ipa` asset, strips `## Downloads` from release notes, detects `minOSVersion` from `project.pbxproj`, sorts versions newest-first, and emits an AltStore/SignRelay-compatible `source.json`.
+- `.github/workflows/source-json.yml`: runs on `release` (`published`, `edited`, `deleted`, `prereleased`, `released`) and `workflow_dispatch`, generates `source.json`, and commits it to a dedicated `source` branch (`https://raw.githubusercontent.com/sibawono/WiredDisplay/source/source.json`) so GitHub's `main` branch stays untouched.
+
+**VERIFICATION:**
+- Local unit check against synthetic multi-version GitHub Releases JSON (including drafts, pre-releases, `.dmg` + `.ipa` assets, and `## Downloads` stripping): all assertions passed.

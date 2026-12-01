@@ -277,9 +277,18 @@ final class PamBridgeServer: @unchecked Sendable {
             Log.info("pam: \(service) session #\(reqID) ended")
         }
 
+        // Hard server-side deadline slightly above WiredDisplayAuth's own timeout so a session
+        // can never leak or stall indefinitely.
+        let deadline = ProcessInfo.processInfo.systemUptime + (service == "admin" ? 65.0 : 25.0)
+
         while !stopping.withLock({ $0 }) {
             if let response = session.currentResponse() {
                 writeResponse(fd, response)
+                return
+            }
+            if ProcessInfo.processInfo.systemUptime >= deadline {
+                Log.info("pam: \(service) session #\(reqID) timed out on host")
+                writeResponse(fd, Response(status: 2, signature: []))
                 return
             }
             var pfds = [

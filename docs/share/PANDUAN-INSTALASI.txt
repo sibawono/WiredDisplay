@@ -1,9 +1,9 @@
-WiredDisplay 0.5.8: Panduan Instalasi
+WiredDisplay 0.5.9: Panduan Instalasi
 iPad jadi layar Mac lewat kabel USB-C atau Wi-Fi lokal terenkripsi (dengan suara dan input sentuh)
 
 Isi paket
-- WiredDisplay-0.5.8.dmg   → app untuk Mac (host)
-- WiredDisplay-0.5.8.ipa   → app untuk iPad (dipasang lewat AltStore atau SideStore)
+- WiredDisplay-0.5.9.dmg   → app untuk Mac (host), sudah menyertakan SignRelay.app untuk memasang app iPad langsung dari Mac
+- WiredDisplay-0.5.9.ipa   → app untuk iPad (dipasang langsung lewat SignRelay.app, atau lewat AltStore / SideStore)
 - PANDUAN-INSTALASI.txt    → file ini
 
 Yang dibutuhkan
@@ -11,10 +11,30 @@ Yang dibutuhkan
   disarankan.
 - iPad dengan iPadOS 17 atau lebih baru, dan kabel USB-C yang mendukung data
   (bukan kabel khusus charging).
-- Apple ID gratis (milik kamu sendiri) untuk AltStore atau SideStore.
+- Apple ID gratis (milik kamu sendiri) untuk menandatangani app iPad lewat SignRelay, AltStore, atau SideStore.
 
 
-BAGIAN A: Pasang app iPad lewat AltStore atau SideStore
+BAGIAN A: Pasang app iPad lewat SignRelay (paling mudah, sudah ada di dalam DMG)
+
+1. Buka WiredDisplay-0.5.9.dmg lalu seret WiredDisplayHost.app dan SignRelay.app
+   ke folder Applications.
+
+2. Colokkan iPad ke Mac dengan kabel USB-C. Di iPad, ketuk "Trust / Percayai"
+   bila muncul, lalu masukkan kode sandi iPad.
+
+3. Buka SignRelay.app di Mac (jika macOS menahan karena ad-hoc signed, buka
+   System Settings › Privacy & Security › klik "Open Anyway").
+
+4. Pilih iPad kamu di SignRelay, pilih file WiredDisplay-0.5.9.ipa, lalu masuk
+   dengan Apple ID kamu untuk memasang WiredDisplay langsung ke iPad.
+
+5. Di iPad, buka Settings › General › VPN & Device Management, pilih Apple ID
+   kamu, lalu ketuk Trust.
+
+6. Nyalakan Developer Mode: Settings › Privacy & Security › Developer Mode → On.
+   iPad akan restart; setelah menyala, konfirmasi "Turn On".
+
+Alternatif: Pasang app iPad lewat AltStore atau SideStore
 
 1. Di Mac, unduh AltServer dari situs resminya: https://altstore.io
    Pasang dan jalankan. AltServer muncul sebagai ikon di menu bar.
@@ -33,26 +53,22 @@ BAGIAN A: Pasang app iPad lewat AltStore atau SideStore
 5. Nyalakan Developer Mode: Settings › Privacy & Security › Developer Mode → On.
    iPad akan restart; setelah menyala, konfirmasi "Turn On".
 
-6. Kirim file WiredDisplay-0.5.8.ipa ke iPad (AirDrop, atau simpan di app Files).
+6. Kirim file WiredDisplay-0.5.9.ipa ke iPad (AirDrop, atau simpan di app Files).
    Buka AltStore › My Apps › tombol + di kiri atas → pilih file .ipa itu.
    Tunggu sampai WiredDisplay muncul di layar utama.
    (Alternatif: pasang lewat SideStore jika kamu memakai SideStore.)
 
 Perpanjangan 7 hari (penting)
-- App dari Apple ID gratis berlaku 7 hari. AltStore memperpanjangnya sendiri di
-  latar belakang selama AltServer berjalan di Mac dan iPad bisa menjangkaunya
-  (Wi-Fi yang sama, atau tercolok kabel ke Mac itu).
-- Karena iPad memang tercolok ke Mac untuk WiredDisplay, cukup pastikan
-  AltServer ikut terbuka saat login (menu AltServer › Launch at Login).
-- Pastikan Settings › General › Background App Refresh menyala untuk AltStore.
-- Sesekali buka AltStore › My Apps dan cek sisa harinya. Bila sudah lewat dan
-  app tidak mau terbuka, ketuk "Refresh All". Data app tidak hilang.
-- Batas Apple ID gratis: maksimal 3 app sideload aktif (AltStore memakai 1).
+- App dari Apple ID gratis berlaku 7 hari. Jika memakai SignRelay, cukup buka
+  SignRelay dan pasang ulang / refresh saat mendekati 7 hari (data app tidak
+  hilang). Jika memakai AltStore, AltStore memperpanjangnya sendiri di latar
+  belakang selama AltServer berjalan di Mac dan iPad bisa menjangkaunya.
+- Batas Apple ID gratis: maksimal 3 app sideload aktif.
 
 
 BAGIAN B: Pasang app Mac (host)
 
-1. Buka WiredDisplay-0.5.8.dmg. Seret WiredDisplayHost ke folder Applications.
+1. Buka WiredDisplay-0.5.9.dmg. Seret WiredDisplayHost ke folder Applications.
 
 2. Buka WiredDisplayHost. Karena app ini tidak dinotarisasi Apple, macOS akan
    menolak saat pertama dibuka. Buka System Settings › Privacy & Security,
@@ -81,10 +97,13 @@ BAGIAN B: Pasang app Mac (host)
      kolom kata sandi Mac.
      Privacy & Security memakai kata sandi Mac. Users & Groups meminta kata
      sandi Mac dulu, lalu bisa memunculkan satu Touch ID saat menyimpan.
-   Untuk melepas keduanya: "Uninstall Extras.command".
-   Sudah memasang Touch ID / Face ID dari 0.5.6 atau lebih lama?
-   Perbarui app di Mac dan iPad, lalu jalankan "Install Extras.command" sekali
-   lagi: 0.5.8 memakai modul baru.
+   Untuk melepas keduanya: "Uninstall Extras.command" (khusus Touch ID / Face ID
+   juga bisa dipasang, diperbaiki, atau dilepas langsung lewat tombol di tab
+   Touch ID & Face ID pada menu bar WiredDisplay).
+   Sudah memasang Touch ID / Face ID dari 0.5.8 atau lebih lama?
+   Perbarui app di Mac dan iPad, lalu jalankan "Install / Repair…" di tab
+   Touch ID & Face ID atau "Install Extras.command" sekali lagi: 0.5.9
+   memakai modul Lock Screen baru yang lebih aman.
    Sudah pernah memasang driver dari versi 0.1.0? Pasang ulang driver ini:
    sejak versi 0.2.0 driver-nya baru.
    Di Google Meet/Zoom pilih Microphone: "iPad Microphone" dan

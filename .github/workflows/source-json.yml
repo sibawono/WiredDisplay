@@ -1,0 +1,63 @@
+name: Update App Source (source.json)
+
+# Generates an AltStore / SideStore / SignRelay compatible source.json from
+# GitHub Releases and pushes it to the dedicated `source` branch so it never
+# conflicts with scripts/publish-public.sh pushing to `main`.
+#
+# Feed URL:
+#   https://raw.githubusercontent.com/sibawono/WiredDisplay/source/source.json
+
+on:
+  release:
+    types: [published, edited, deleted, prereleased, released]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: source-json
+  cancel-in-progress: false
+
+jobs:
+  update-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Generate source.json from GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/generate-source-json.py \
+            --repo "${{ github.repository }}" \
+            --output /tmp/source.json
+
+      - name: Publish source.json to the source branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+
+          git -C "$WORK" init -b source
+          git -C "$WORK" remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+
+          if git -C "$WORK" fetch --depth=1 origin source 2>/dev/null; then
+            git -C "$WORK" checkout -B source FETCH_HEAD
+          fi
+
+          cp /tmp/source.json "$WORK/source.json"
+          git -C "$WORK" add source.json
+
+          if git -C "$WORK" diff --cached --quiet; then
+            echo "source.json is already up to date."
+            exit 0
+          fi
+
+          LATEST="$(python3 -c 'import json; d=json.load(open("/tmp/source.json")); print(d["apps"][0]["versions"][0]["version"])')"
+          git -C "$WORK" config user.name "github-actions[bot]"
+          git -C "$WORK" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$WORK" commit -m "Update source.json (v${LATEST})"
+          git -C "$WORK" push origin source
