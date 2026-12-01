@@ -18,5 +18,6 @@ cp "${REPO_ROOT}/MacVirtualDevices/AuthPlugin/Info.plist" "${BUNDLE}/Contents/In
 clang -bundle -fPIC -O2 -Wall -Wextra -arch arm64 \
     -framework Security -framework CoreFoundation \
     "${REPO_ROOT}/MacVirtualDevices/AuthPlugin/WiredDisplayAuth.c" -o "${BUNDLE}/Contents/MacOS/WiredDisplayAuth"
+xattr -cr "${BUNDLE}"
 codesign --force --sign - "${BUNDLE}"
 echo "built ${OUT}/pam_wireddisplay.so and ${BUNDLE}"

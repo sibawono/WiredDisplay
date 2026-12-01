@@ -8,6 +8,8 @@ public enum SessionConstants {
     public static let clientPort: UInt16 = 9100
     public static let maxNameBytes = 64
     public static let maxReasonBytes = 256
+    /// Maximum UTF-8 clipboard text payload synced over SecureChannel (64 KiB).
+    public static let maxClipboardBytes = 65_536
     /// Fixed PCM format for both audio directions (D-017).
     public static let audioSampleRate: Double = 48_000
     /// Speaker (Mac -> iPad) is stereo, microphone (iPad -> Mac) mono.
@@ -36,6 +38,10 @@ public struct CodecSet: OptionSet, Sendable, Hashable {
     public static let no444 = CodecSet(rawValue: 1 << 2)
     /// Client cannot decode 10-bit HEVC (Main10); host uses 8-bit 4:2:0.
     public static let no10Bit = CodecSet(rawValue: 1 << 3)
+    /// Peer supports bidirectional UTF-8 clipboard sync (`clipboardText` control message).
+    public static let clipboardSync = CodecSet(rawValue: 1 << 4)
+    /// Peer supports 1-tap Lock Screen unlock (`macLockState` / `requestUnlock` control messages).
+    public static let remoteUnlock = CodecSet(rawValue: 1 << 5)
 
     public func contains(_ codec: VideoCodec) -> Bool {
         // Explicit type: a bare `.h264` resolves to VideoCodec and recursed forever.
@@ -172,6 +178,14 @@ public enum ControlMessage: Sendable, Equatable {
     /// Host -> client: why the session has no picture yet (for example, Screen Recording
     /// is not granted on the Mac). An empty string clears it.
     case hostNotice(String)
+    /// Bidirectional: UTF-8 plain text copied on one device, synced over SecureChannel.
+    /// Only sent when both peers advertised `CodecSet.clipboardSync`.
+    case clipboardText(String)
+    /// Host -> client: whether the Mac's Lock Screen is currently active.
+    /// Only sent when client advertised `CodecSet.remoteUnlock`.
+    case macLockState(Bool)
+    /// Client -> host: user tapped "Unlock Mac" on the iPad while the Mac is locked.
+    case requestUnlock
 }
 
 /// Canonical message format signed by the iPad Secure Enclave and verified by `pam_wireddisplay.so`.
@@ -304,7 +318,7 @@ public enum InputEvent: Sendable, Equatable {
 
 public enum SessionCodec {
     private enum ControlTag: UInt8 {
-        case hello = 1, streamConfig, requestKeyframe, ping, pong, bye, audioRoute, videoActive, authHello, authProof, decodeFailed, brightness, cursor, cursorImage, panelSize, displaySpace, qualityPreset, volume, sleepMac, authChallenge, authResponse, biometricPublicKey, cameraState, cameraRequestKeyframe, hostNotice
+        case hello = 1, streamConfig, requestKeyframe, ping, pong, bye, audioRoute, videoActive, authHello, authProof, decodeFailed, brightness, cursor, cursorImage, panelSize, displaySpace, qualityPreset, volume, sleepMac, authChallenge, authResponse, biometricPublicKey, cameraState, cameraRequestKeyframe, hostNotice, clipboardText, macLockState, requestUnlock
     }
 
     private enum InputTag: UInt8 {
@@ -410,6 +424,14 @@ public enum SessionCodec {
         case .hostNotice(let text):
             writer.u8(ControlTag.hostNotice.rawValue)
             writer.string(truncatedUTF8(text, maxBytes: SessionConstants.maxReasonBytes))
+        case .clipboardText(let text):
+            writer.u8(ControlTag.clipboardText.rawValue)
+            writer.string(truncatedUTF8(text, maxBytes: SessionConstants.maxClipboardBytes))
+        case .macLockState(let locked):
+            writer.u8(ControlTag.macLockState.rawValue)
+            writer.u8(locked ? 1 : 0)
+        case .requestUnlock:
+            writer.u8(ControlTag.requestUnlock.rawValue)
         case .cursorImage(let image):
             writer.u8(ControlTag.cursorImage.rawValue)
             writer.f32(image.width)
@@ -560,6 +582,12 @@ public enum SessionCodec {
             message = .cameraRequestKeyframe
         case .hostNotice:
             message = .hostNotice(try reader.string(maxBytes: SessionConstants.maxReasonBytes))
+        case .clipboardText:
+            message = .clipboardText(try reader.string(maxBytes: SessionConstants.maxClipboardBytes))
+        case .macLockState:
+            message = .macLockState(try reader.u8() != 0)
+        case .requestUnlock:
+            message = .requestUnlock
         case .cursorImage:
             let width = try reader.f32(), height = try reader.f32()
             let hotX = try reader.f32(), hotY = try reader.f32()

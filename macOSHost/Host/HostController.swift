@@ -174,20 +174,78 @@ final class HostController: @unchecked Sendable {
     var activeUSBSerial: String? { activeUSBSerialLock.withLock { $0 } }
     /// Connected iPad's Secure Enclave P-256 public key (65 bytes X9.63), if enrolled for PAM.
     private let biometricKeyLock = OSAllocatedUnfairLock<[UInt8]?>(initialState: nil)
+    /// Transport kind of the currently trusted session, or nil when no trusted session is live.
+    private let biometricTransportLock = OSAllocatedUnfairLock<ActiveTransportKind?>(initialState: nil)
     var biometricPublicKey: [UInt8]? { biometricKeyLock.withLock { $0 } }
     private let pamPendingLock = OSAllocatedUnfairLock<(nextID: UInt32, waiters: [UInt32: (sem: DispatchSemaphore, response: PamBridgeServer.Response?)])>(initialState: (1, [:]))
     /// Called when a trusted session completes its Hello handshake (for pushing any active lockscreen challenge).
     var onSessionReady: (@Sendable (HostController) -> Void)?
+    /// Called when a session tears down (so an active admin prompt can fall back immediately if no iPad remains).
+    var onSessionEnded: (@Sendable (HostController) -> Void)?
     /// Called when the iPad responds to a long-lived Lock Screen biometric challenge (`requestID >= 0x8000_0001`).
     var onLockscreenAuthResponse: (@Sendable (UInt32, UInt8, [UInt8]) -> Void)?
+    /// Called when the iPad sends UTF-8 clipboard text (only when client negotiated `.clipboardSync`).
+    var onClipboardTextReceived: (@Sendable (String) -> Void)?
+    /// Called when the user taps 1-tap "Unlock Mac" on the iPad while the Mac is locked.
+    var onRemoteUnlockRequested: (@Sendable (HostController) -> Void)?
+
+    /// True when the connected iPad advertised `CodecSet.clipboardSync` in its Hello.
+    var supportsClipboardSync: Bool {
+        peerCapabilitiesLock.withLock { $0.contains(.clipboardSync) }
+    }
+
+    var isScreenLocked: Bool {
+        currentPowerState.withLock { $0.locked }
+    }
+
+    private let peerCapabilitiesLock = OSAllocatedUnfairLock<CodecSet>(initialState: [])
+
+    /// Sends UTF-8 clipboard text to this iPad if it is trusted and advertised `.clipboardSync`.
+    func sendClipboardText(_ text: String) {
+        queue.async { [self] in
+            guard trusted, let socket, !socket.isClosed,
+                  peerHello?.codecs.contains(.clipboardSync) == true else { return }
+            send(.clipboardText(text), on: socket)
+        }
+    }
+
+    /// Sends current Mac Lock Screen state to this iPad if it advertised `.remoteUnlock`.
+    func sendMacLockState(_ locked: Bool) {
+        queue.async { [self] in
+            guard trusted, let socket, !socket.isClosed,
+                  peerHello?.codecs.contains(.remoteUnlock) == true else { return }
+            send(.macLockState(locked), on: socket)
+        }
+    }
+
+    /// True when this controller currently has a trusted session eligible to answer a biometric prompt.
+    func canAnswerBiometric(allowWiFi: Bool) -> Bool {
+        guard let transport = biometricTransportLock.withLock({ $0 }) else { return false }
+        return transport != .wifi || allowWiFi
+    }
 
     /// Sends a Lock Screen or Admin Touch ID / Face ID challenge to this iPad.
-    func pushLockscreenChallenge(requestID: UInt32, service: String, username: String, reason: String, nonce: [UInt8], allowWiFi: Bool) {
+    func pushLockscreenChallenge(
+        requestID: UInt32,
+        service: String,
+        username: String,
+        reason: String,
+        nonce: [UInt8],
+        allowWiFi: Bool,
+        onDispatched: (@Sendable (Bool) -> Void)? = nil
+    ) {
         queue.async { [self] in
-            guard trusted, let socket, !socket.isClosed else { return }
-            if socket.transportKind == .wifi && !allowWiFi { return }
+            guard trusted, let socket, !socket.isClosed else {
+                onDispatched?(false)
+                return
+            }
+            if socket.transportKind == .wifi && !allowWiFi {
+                onDispatched?(false)
+                return
+            }
             send(.authChallenge(requestID: requestID, service: service, username: username,
                                 reason: reason, nonce: nonce), on: socket)
+            onDispatched?(true)
         }
     }
 
@@ -208,7 +266,7 @@ final class HostController: @unchecked Sendable {
         let reqID = pamPendingLock.withLock { state -> UInt32 in
             let id = state.nextID
             state.nextID &+= 1
-            if state.nextID == 0 { state.nextID = 1 }
+            if state.nextID == 0 || state.nextID >= 0x8000_0001 { state.nextID = 1 }
             state.waiters[id] = (sem, nil)
             return id
         }
@@ -796,6 +854,9 @@ final class HostController: @unchecked Sendable {
                     }
                 }
             }
+        }
+        if old.locked != new.locked {
+            sendMacLockState(new.locked)
         }
         if (old.displaysAsleep && !new.displaysAsleep) || (old.systemAsleep && !new.systemAsleep) {
             videoQueue.async { [self] in
@@ -1491,6 +1552,8 @@ final class HostController: @unchecked Sendable {
             }
             activeUSBSerialLock.withLock { $0 = nil }
             biometricKeyLock.withLock { $0 = nil }
+            biometricTransportLock.withLock { $0 = nil }
+            peerCapabilitiesLock.withLock { $0 = [] }
             let pendingWaiters = pamPendingLock.withLock { state -> [DispatchSemaphore] in
                 let sems = state.waiters.values.map(\.sem)
                 for key in state.waiters.keys {
@@ -1499,6 +1562,7 @@ final class HostController: @unchecked Sendable {
                 return sems
             }
             pendingWaiters.forEach { $0.signal() }
+            onSessionEnded?(self)
             iPadBrightness.withLock { $0 = nil }
             let notifyEnd = onBrightnessChange
             DispatchQueue.main.async { notifyEnd?(nil) }
@@ -1554,6 +1618,7 @@ final class HostController: @unchecked Sendable {
         if socket.isClosed { throw SessionError.closedDuringSetup }
         queue.sync {
             trusted = true
+            biometricTransportLock.withLock { $0 = socket.transportKind }
             let pending = pendingControl
             pendingControl = []
             for message in pending { try? handleControl(message, socket: socket) }
@@ -2049,6 +2114,7 @@ final class HostController: @unchecked Sendable {
         case .hello(let hello):
             guard peerHello == nil else { return socket.close("duplicate hello") }
             peerHello = hello
+            peerCapabilitiesLock.withLock { $0 = hello.codecs }
             helloArrived.signal()
         case .requestKeyframe:
             encoder?.requestKeyframe()
@@ -2193,6 +2259,18 @@ final class HostController: @unchecked Sendable {
             break
         case .hostNotice:
             socket.close("protocol error: unexpected hostNotice from client")
+        case .clipboardText(let text):
+            guard peerHello?.codecs.contains(.clipboardSync) == true else { return }
+            onClipboardTextReceived?(text)
+        case .macLockState:
+            socket.close("protocol error: unexpected macLockState from client")
+        case .requestUnlock:
+            guard currentPowerState.withLock({ $0.locked }) else {
+                Log.info("remote unlock ignored: Mac is not locked")
+                return
+            }
+            Log.info("remote unlock requested from iPad")
+            onRemoteUnlockRequested?(self)
         case .videoActive(let active):
             guard let hello = peerHello else { return }
             Log.info("iPad video \(active ? "resumed" : "paused (app in background)")")

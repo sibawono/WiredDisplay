@@ -322,7 +322,9 @@ final class AppModel {
         let scale = UInt8(clamping: Int((screen?.nativeScale ?? 2).rounded()))
         let refresh = UInt16(clamping: screen?.maximumFramesPerSecond ?? 60)
         // HEVC only where it is decoded in hardware (D-031); H.264 always.
-        let codecs: CodecSet = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) ? [.h264, .hevc] : [.h264]
+        var codecs: CodecSet = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) ? [.h264, .hevc] : [.h264]
+        codecs.insert(.clipboardSync)
+        codecs.insert(.remoteUnlock)
         return Hello(role: .client, deviceName: UIDevice.current.name, pixelWidth: width, pixelHeight: height,
                      scale: max(scale, 1), maxRefreshHz: max(refresh, 1), codecs: codecs,
                      pixelsPerInch: Self.pixelsPerInch())
@@ -485,6 +487,34 @@ struct RootView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .padding(.top, 24)
                 .transition(.move(edge: .top).combined(with: .opacity))
+            } else if connection.phase == .streaming, connection.macLocked, BiometricAuthKey.isEnrolled {
+                let kind = BiometricAuthKey.biometryKind
+                Button {
+                    app.session?.requestRemoteUnlock()
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: kind.symbol)
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundStyle(.tint)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Unlock Mac with \(kind.label)")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.white)
+                            Text("WiredDisplay · 1-Tap Unlock")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.7))
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.45), radius: 16, y: 6)
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .padding(.top, 24)
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
 
             GeometryReader { space in
@@ -492,6 +522,11 @@ struct RootView: View {
             }
         }
         .animation(reduceMotion ? nil : .spring(duration: 0.32, bounce: 0.2), value: connection.pendingUnlock)
+        .animation(reduceMotion ? nil : .spring(duration: 0.32, bounce: 0.2), value: connection.macLocked)
+        .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
+            guard connection.phase == .streaming, let text = UIPasteboard.general.string, !text.isEmpty else { return }
+            app.session?.sendLocalClipboardText(text)
+        }
         .background(.black)
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)

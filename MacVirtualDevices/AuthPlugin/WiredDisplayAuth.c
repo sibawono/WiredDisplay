@@ -15,31 +15,19 @@
 //      "WiredDisplay PAM v1\0lockscreen\0<username>\0<nonce(32)>"
 //    via Security.framework and calls SetResult(kAuthorizationResultAllow).
 
-#include <CoreFoundation/CoreFoundation.h>
 #include <Security/AuthorizationPlugin.h>
 #include <Security/AuthorizationTags.h>
-#include <Security/Security.h>
-#include <errno.h>
-#include <fcntl.h>
 #include <grp.h>
 #include <poll.h>
 #include <pthread.h>
 #include <pwd.h>
 #include <stdatomic.h>
-#include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
 #include <sys/un.h>
-#include <unistd.h>
 #include <os/log.h>
+#include "../PamModule/wd_auth_common.h"
 
-#define WD_KEY_DIR "/Library/Application Support/WiredDisplay/pam_keys"
-#define WD_NONCE_LEN 32
-#define WD_PUBKEY_LEN 65
-#define WD_MAX_SIG_LEN 128
 /// Admin requests give up after this long without an iPad answer, so macOS can show its own dialog.
 #define WD_ADMIN_TIMEOUT_SEC 60
 /// Not in the public SDK. Observed on macOS 27: System Settings sets this bit on the request it
@@ -48,6 +36,9 @@
 /// The Privacy & Security pane, as authd's client-path hint names it. Its helper
 /// writeconfig.xpc carries the same path, because the pane created that authorization.
 #define WD_PRIVACY_PANE_PATH "/System/Library/ExtensionKit/Extensions/SecurityPrivacyExtension.appex"
+/// Users & Groups asks for unwrapped password-only rights first (accounts, directory, csfde),
+/// then writeconfig.xpc asks for system.preferences carrying this client-path.
+#define WD_USERS_PANE_PATH "/System/Library/ExtensionKit/Extensions/UsersGroups.appex"
 
 typedef struct {
     const AuthorizationCallbacks *callbacks;
@@ -77,74 +68,6 @@ static void mech_release(WDMechanism *m) {
     if (atomic_fetch_sub(&m->refcount, 1) == 1) {
         free(m);
     }
-}
-
-static int is_safe_username(const char *user) {
-    if (!user || user[0] == '\0') return 0;
-    for (const unsigned char *p = (const unsigned char *)user; *p; p++) {
-        if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
-            (*p >= '0' && *p <= '9') || *p == '_' || *p == '-' || *p == '.') {
-            continue;
-        }
-        return 0;
-    }
-    if (strcmp(user, ".") == 0 || strcmp(user, "..") == 0) return 0;
-    return 1;
-}
-
-static int b64_val(unsigned char c) {
-    if (c >= 'A' && c <= 'Z') return c - 'A';
-    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-    if (c >= '0' && c <= '9') return c - '0' + 52;
-    if (c == '+') return 62;
-    if (c == '/') return 63;
-    return -1;
-}
-
-static int decode_base64(const char *src, uint8_t *dst, size_t max_out, size_t *out_len) {
-    uint32_t acc = 0;
-    int bits = 0;
-    size_t written = 0;
-    for (const unsigned char *p = (const unsigned char *)src; *p; p++) {
-        if (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') continue;
-        if (*p == '=') break;
-        int v = b64_val(*p);
-        if (v < 0) return -1;
-        acc = (acc << 6) | (uint32_t)v;
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            if (written >= max_out) return -1;
-            dst[written++] = (uint8_t)((acc >> bits) & 0xFF);
-        }
-    }
-    *out_len = written;
-    return 0;
-}
-
-static int load_enrolled_pubkey(const char *username, uint8_t out_key[WD_PUBKEY_LEN]) {
-    if (!is_safe_username(username)) return -1;
-    char path[512];
-    int n = snprintf(path, sizeof(path), "%s/%s.pub", WD_KEY_DIR, username);
-    if (n <= 0 || (size_t)n >= sizeof(path)) return -1;
-
-    struct stat st;
-    if (lstat(path, &st) != 0) return -1;
-    if (!S_ISREG(st.st_mode) || st.st_uid != 0 || (st.st_mode & 0022) != 0) return -1;
-    if (st.st_size <= 0 || st.st_size > 512) return -1;
-
-    int fd = open(path, O_RDONLY | O_NOFOLLOW);
-    if (fd < 0) return -1;
-    char buf[513];
-    ssize_t r = read(fd, buf, sizeof(buf) - 1);
-    close(fd);
-    if (r <= 0) return -1;
-    buf[r] = '\0';
-
-    size_t decoded_len = 0;
-    if (decode_base64(buf, out_key, WD_PUBKEY_LEN, &decoded_len) != 0) return -1;
-    if (decoded_len != WD_PUBKEY_LEN || out_key[0] != 0x04) return -1;
-    return 0;
 }
 
 static int write_all_interruptible(int fd, const uint8_t *buf, size_t len, _Atomic int *deactivating) {
@@ -227,43 +150,6 @@ static int connect_bridge(const char *home_dir, uid_t expected_uid) {
         return -1;
     }
     return fd;
-}
-
-static int verify_p256_signature(const uint8_t pubkey_bytes[WD_PUBKEY_LEN],
-                                 const uint8_t *msg, size_t msg_len,
-                                 const uint8_t *sig, size_t sig_len) {
-    CFDataRef keyData = CFDataCreate(kCFAllocatorDefault, pubkey_bytes, WD_PUBKEY_LEN);
-    if (!keyData) return 0;
-
-    int keySize = 256;
-    CFNumberRef sizeNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &keySize);
-    const void *keys[] = {kSecAttrKeyType, kSecAttrKeyClass, kSecAttrKeySizeInBits};
-    const void *vals[] = {kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeyClassPublic, sizeNum};
-    CFDictionaryRef attrs = CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 3,
-                                               &kCFTypeDictionaryKeyCallBacks,
-                                               &kCFTypeDictionaryValueCallBacks);
-    CFRelease(sizeNum);
-    if (!attrs) {
-        CFRelease(keyData);
-        return 0;
-    }
-
-    SecKeyRef pubKey = SecKeyCreateWithData(keyData, attrs, NULL);
-    CFRelease(attrs);
-    CFRelease(keyData);
-    if (!pubKey) return 0;
-
-    CFDataRef msgData = CFDataCreate(kCFAllocatorDefault, msg, (CFIndex)msg_len);
-    CFDataRef sigData = CFDataCreate(kCFAllocatorDefault, sig, (CFIndex)sig_len);
-    Boolean ok = false;
-    if (msgData && sigData) {
-        ok = SecKeyVerifySignature(pubKey, kSecKeyAlgorithmECDSASignatureMessageX962SHA256,
-                                   msgData, sigData, NULL);
-    }
-    if (msgData) CFRelease(msgData);
-    if (sigData) CFRelease(sigData);
-    CFRelease(pubKey);
-    return ok ? 1 : 0;
 }
 
 static int resolve_console_user(WDMechanism *m, char out_user[65], uid_t *out_uid, gid_t *out_gid, char out_home[256]) {
@@ -423,12 +309,17 @@ static void *unlock_worker(void *arg) {
             mech_release(m);
             return NULL;
         }
+        if (hint_is(m, "client-path", WD_USERS_PANE_PATH)) {
+            admin_decline(m, "Users & Groups already prompted for the Mac password");
+            mech_release(m);
+            return NULL;
+        }
     }
 
     if (resolve_console_user(m, username, &uid, &gid, home_dir) != 0 ||
         (m->is_admin && !is_console_user(uid)) ||
         (m->is_admin && !is_user_in_admin_group(username, gid)) ||
-        load_enrolled_pubkey(username, pubkey) != 0) {
+        wd_load_enrolled_pubkey(username, pubkey) != 0) {
         if (m->is_admin) {
             admin_decline(m, "not an enrolled admin console user");
             mech_release(m);
@@ -540,7 +431,7 @@ static void *unlock_worker(void *arg) {
             memcpy(msg + moff, nonce, WD_NONCE_LEN); moff += WD_NONCE_LEN;
 
             int open_state = 0;
-            if (verify_p256_signature(pubkey, msg, moff, sig, sig_len) &&
+            if (wd_verify_p256_signature(pubkey, msg, moff, sig, sig_len) &&
                 atomic_compare_exchange_strong(&m->finished, &open_state, 2)) {
                 if (m->is_admin) {
                     AuthorizationValue userVal = { usr_len + 1, username };

@@ -55,6 +55,7 @@ struct PanelSnapshot {
     var autoSwitchAudio = true
     var matchRefresh = true
     var localCursor = true
+    var clipboardSyncEnabled = true
     var autoSwitchMicrophone = true
     var bothSpeakers = false
     var bothSpeakersDelayMs: Double = 45
@@ -66,6 +67,12 @@ struct PanelSnapshot {
     var adminTouchIDPaused = false
     var pamAllowWiFi = false
     var pamEnrolledKeyFingerprint: String?
+    var localAuthAutofillEnabled = false
+    var localAuthAutofillStatus: LocalAuthAutofill.Status = .disabled
+    var localAuthHasPassword = false
+    var sshAgentEnabled = false
+    var sshAgentListening = false
+    var sshAgentFingerprint: String?
     var openAtLogin = false
     var keepDisplayAwake = true
     var keepMacAwake = false
@@ -89,6 +96,7 @@ struct PanelActions {
     var setTransportMode: (TransportMode) -> Void = { _ in }
     var setAndroidAoaApproved: (String, Bool) -> Void = { _, _ in }
     var setLocalCursor: (Bool) -> Void = { _ in }
+    var setClipboardSync: (Bool) -> Void = { _ in }
     var setAutoSwitchMicrophone: (Bool) -> Void = { _ in }
     var setBothSpeakers: (Bool) -> Void = { _ in }
     var setBothSpeakersDelayMs: (Double) -> Void = { _ in }
@@ -102,6 +110,13 @@ struct PanelActions {
     var openScreenRecording: () -> Void = {}
     var forgetPaired: () -> Void = {}
     var setPamAllowWiFi: (Bool) -> Void = { _ in }
+    var setLocalAuthAutofill: (Bool) -> Void = { _ in }
+    var setLocalAuthPassword: () -> Void = {}
+    var clearLocalAuthPassword: () -> Void = {}
+    var setSSHAgent: (Bool) -> Void = { _ in }
+    var copySSHPublicKey: () -> Void = {}
+    var copySSHAuthSock: () -> Void = {}
+    var recheckTouchIDHealth: () -> Void = {}
     var showLog: () -> Void = {}
     var quit: () -> Void = {}
 }
@@ -109,7 +124,7 @@ struct PanelActions {
 @MainActor
 final class PanelModel: ObservableObject {
     enum Tab: String, CaseIterable, Identifiable {
-        case display, input, audio, camera, security, general
+        case display, input, audio, camera, touchID, security, general
         var id: String { rawValue }
         var symbol: String {
             switch self {
@@ -117,6 +132,7 @@ final class PanelModel: ObservableObject {
             case .input: return "keyboard"
             case .audio: return "speaker.wave.2"
             case .camera: return "video"
+            case .touchID: return "touchid"
             case .security: return "lock.shield"
             case .general: return "gearshape"
             }
@@ -127,6 +143,7 @@ final class PanelModel: ObservableObject {
             case .input: return "Input"
             case .audio: return "Audio"
             case .camera: return "Camera"
+            case .touchID: return "Touch ID & Face ID"
             case .security: return "Security"
             case .general: return "General"
             }
@@ -203,9 +220,9 @@ struct StatusPanelView: View {
                 let selected = model.tab == tab
                 Button { model.tab = tab } label: {
                     Image(systemName: tab.symbol)
-                        .font(.system(size: 15))
+                        .font(.system(size: 14.5))
                         .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.7))
-                        .frame(width: 44, height: 30)
+                        .frame(width: 40, height: 30)
                         .background { if selected { GlassPlate() } }
                         // Even spacing across the panel width (user request: balanced layout).
                         .frame(maxWidth: .infinity)
@@ -227,6 +244,7 @@ struct StatusPanelView: View {
         case .input: inputTab
         case .audio: audioTab
         case .camera: cameraTab
+        case .touchID: touchIDTab
         case .security: securityTab
         case .general: generalTab
         }
@@ -344,6 +362,11 @@ struct StatusPanelView: View {
                     WarningLine(text: "Accessibility permission is needed for input.",
                                 button: "Grant…", action: model.actions.openAccessibility)
                 }
+                CardDivider()
+                ToggleLine(title: "Shared Clipboard",
+                           detail: "Sync plain text between Mac and iPad over WiredDisplay (skips password managers)",
+                           isOn: Binding(get: { s.clipboardSyncEnabled },
+                                         set: { model.snapshot.clipboardSyncEnabled = $0; model.actions.setClipboardSync($0) }))
             }
             Card {
                 Text("Shortcuts on the iPad keyboard").font(.system(size: 11, weight: .semibold))
@@ -560,14 +583,33 @@ struct StatusPanelView: View {
                 .foregroundStyle(s.paired.isEmpty ? Color.secondary : Color.red)
                 .disabled(s.paired.isEmpty)
             }
+        }
+    }
+
+    private var touchIDTab: some View {
+        VStack(spacing: 8) {
             Card {
-                Text("iPad Touch ID / Face ID for Mac").font(.system(size: 11, weight: .semibold))
+                Text("sudo, Lock Screen & Admin Dialogs").font(.system(size: 11, weight: .semibold))
                 StatusLine(symbol: s.touchID.status == .installed ? "touchid" : "lock.shield",
                            title: Self.touchIDTitle(s.touchID.status),
                            detail: s.pamEnrolledKeyFingerprint.map {
                                "iPad key \($0) · \(s.pamAllowWiFi ? "USB-C + Wi-Fi" : "USB-C only")"
-                           } ?? "Approve sudo, the Lock Screen and admin dialogs with the iPad",
+                           } ?? "Uses your iPad's Secure Enclave only (never stores your Mac password)",
                            on: s.touchID.status == .installed)
+                if case .partial(let missing) = s.touchID.status,
+                   missing.contains(.sudoConfig) || missing.contains(.screensaverRule) {
+                    Label {
+                        Text("A macOS update may have reset your Touch ID configuration. Run Install Extras again.")
+                            .foregroundStyle(Color.caption)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                    .font(.system(size: 11))
+                    .fixedSize(horizontal: false, vertical: true)
+                    Button("Re-check Status", action: model.actions.recheckTouchIDHealth)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
                 if s.adminTouchIDPaused {
                     Label {
                         Text("Admin dialogs asked again and again: Touch ID paused for 30 s. Your Mac password still works.")
@@ -582,7 +624,7 @@ struct StatusPanelView: View {
                 ToggleLine(title: "Allow over encrypted Wi-Fi",
                            detail: s.pamAllowWiFi
                                ? "Approvals work over USB-C and encrypted local Wi-Fi"
-                               : "USB-C cable required for sudo and Lock Screen approval",
+                               : "USB-C cable required for sudo, Lock Screen and admin approval",
                            isOn: Binding(get: { s.pamAllowWiFi },
                                          set: { model.snapshot.pamAllowWiFi = $0; model.actions.setPamAllowWiFi($0) }))
                 CardDivider()
@@ -592,6 +634,100 @@ struct StatusPanelView: View {
                     .font(.system(size: 10.5)).foregroundStyle(Color.caption)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            Card {
+                Text("Privacy, Settings & Passwords (Opt-In)").font(.system(size: 11, weight: .semibold))
+                ToggleLine(
+                    title: "Auto-fill Apple password sheets",
+                    detail: Self.localAuthDetail(s.localAuthAutofillStatus),
+                    isOn: Binding(
+                        get: { s.localAuthAutofillEnabled },
+                        set: { model.snapshot.localAuthAutofillEnabled = $0; model.actions.setLocalAuthAutofill($0) }
+                    )
+                )
+                if s.localAuthAutofillEnabled {
+                    if s.localAuthAutofillStatus == .passwordExpired {
+                        Label {
+                            Text("Your Mac login password changed. Autofill is paused until you update it.")
+                                .foregroundStyle(Color.caption)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        }
+                        .font(.system(size: 11))
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    CardDivider()
+                    if s.localAuthAutofillStatus == .needsAccessibility {
+                        Button("Open Accessibility Settings", action: model.actions.openAccessibility)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    } else {
+                        HStack(spacing: 8) {
+                            let pwLabel = s.localAuthAutofillStatus == .passwordExpired
+                                ? "Update Mac Password…"
+                                : (s.localAuthHasPassword ? "Change Mac Password…" : "Set Mac Password…")
+                            Button(pwLabel, action: model.actions.setLocalAuthPassword)
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            if s.localAuthHasPassword {
+                                Button("Remove", role: .destructive, action: model.actions.clearLocalAuthPassword)
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                            }
+                        }
+                    }
+                }
+                CardDivider()
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Why opt-in?")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text("System Settings (Privacy & Security, Users & Groups), Apple Passwords, and Safari Passwords sheets bypass PAM and AuthorizationPlugin.")
+                        .font(.system(size: 10.5)).foregroundStyle(Color.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("How it works:")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .padding(.top, 2)
+                    Text("• Stores your verified Mac login password in this Mac's Keychain (this device only, removable anytime).\n• Requires Accessibility and targets only Apple-signed sheets (never web pages).\n• Prompts your iPad first; fills only after a valid Secure Enclave ECDSA P-256 signature.")
+                        .font(.system(size: 10.5)).foregroundStyle(Color.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Card {
+                Text("SSH & Git Signing (Opt-In)").font(.system(size: 11, weight: .semibold))
+                ToggleLine(
+                    title: "Touch ID ssh-agent",
+                    detail: s.sshAgentEnabled
+                        ? (s.sshAgentListening ? (s.sshAgentFingerprint ?? "Listening for ssh / git sign") : "Starting ssh-agent socket…")
+                        : "Approve ssh, git push, and git commit -S with iPad Touch ID / Face ID",
+                    isOn: Binding(
+                        get: { s.sshAgentEnabled },
+                        set: { model.snapshot.sshAgentEnabled = $0; model.actions.setSSHAgent($0) }
+                    )
+                )
+                if s.sshAgentEnabled {
+                    CardDivider()
+                    HStack(spacing: 8) {
+                        Button("Copy Public Key", action: model.actions.copySSHPublicKey)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        Button("Copy SSH_AUTH_SOCK", action: model.actions.copySSHAuthSock)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                    Text("Uses a dedicated Ed25519 key in this Mac's Keychain; every sign request requires live iPad Touch ID / Face ID approval.")
+                        .font(.system(size: 10.5)).foregroundStyle(Color.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private static func localAuthDetail(_ status: LocalAuthAutofill.Status) -> String {
+        switch status {
+        case .disabled: return "Off by default: keep zero-password mode for PAM & Lock Screen only"
+        case .needsAccessibility: return "Accessibility permission required to fill Apple password sheets"
+        case .needsPassword: return "Set your Mac login password in Keychain to activate"
+        case .passwordExpired: return "Paused: stored Keychain password no longer matches your Mac password"
+        case .ready: return "Active: verifies iPad Secure Enclave before filling coreautha"
         }
     }
 

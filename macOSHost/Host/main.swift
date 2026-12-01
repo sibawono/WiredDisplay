@@ -202,6 +202,7 @@ final class StatusMenu: NSObject {
             waiting.inputEnabled = opts?.allowInput ?? defaults.bool(forKey: HostController.allowInputKey)
             waiting.matchRefresh = defaults.object(forKey: HostController.refreshKey) as? Bool ?? true
             waiting.localCursor = defaults.object(forKey: HostController.localCursorKey) as? Bool ?? true
+            waiting.clipboardSyncEnabled = fleet?.clipboardSync.isEnabled ?? true
             waiting.paired = TrustStore(keychainService: "dev.wireddisplay.host").peers
                 .map { .init(name: $0.name, model: $0.model, key: String($0.fingerprint.prefix(8))) }
             waiting.accessibility = AXIsProcessTrusted()
@@ -221,16 +222,43 @@ final class StatusMenu: NSObject {
                 waiting.cameraError = camStatus.lastError
             }
             waiting.version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+            let health = fleet?.touchIDHealth ?? (sudoConfigActive: true, screensaverRuleActive: true)
+            waiting.touchID = TouchIDSetup(
+                sudoModule: FileManager.default.fileExists(atPath: "/usr/local/lib/pam/pam_wireddisplay.so"),
+                lockScreenPlugin: FileManager.default.fileExists(atPath: "/Library/Security/SecurityAgentPlugins/WiredDisplayAuth.bundle"),
+                installedKey: try? String(contentsOfFile: "/Library/Application Support/WiredDisplay/pam_keys/\(NSUserName()).pub", encoding: .utf8),
+                iPadKey: nil,
+                sudoConfigActive: health.sudoConfigActive,
+                screensaverRuleActive: health.screensaverRuleActive
+            )
+            waiting.pamAllowWiFi = UserDefaults.standard.bool(forKey: HostFleet.pamAllowWiFiKey)
+            waiting.localAuthAutofillEnabled = fleet?.localAuthAutofill.isEnabled ?? false
+            waiting.localAuthAutofillStatus = fleet?.localAuthAutofill.status ?? .disabled
+            waiting.localAuthHasPassword = fleet?.localAuthAutofill.hasPassword ?? false
+            waiting.sshAgentEnabled = fleet?.sshAgent.isEnabled ?? false
+            waiting.sshAgentListening = fleet?.sshAgent.isListening ?? false
+            waiting.sshAgentFingerprint = fleet?.sshAgent.shortFingerprint
             model.snapshot = waiting
             return
         }
-        var snapshot = Self.snapshot(controller: controller, state: state)
+        var snapshot = Self.snapshot(controller: controller, state: state, touchIDHealth: fleet?.touchIDHealth ?? (true, true))
         snapshot.adminTouchIDPaused = (fleet?.adminTouchIDPausedUntil ?? 0) > ProcessInfo.processInfo.systemUptime
+        snapshot.localAuthAutofillEnabled = fleet?.localAuthAutofill.isEnabled ?? false
+        snapshot.localAuthAutofillStatus = fleet?.localAuthAutofill.status ?? .disabled
+        snapshot.localAuthHasPassword = fleet?.localAuthAutofill.hasPassword ?? false
+        snapshot.sshAgentEnabled = fleet?.sshAgent.isEnabled ?? false
+        snapshot.sshAgentListening = fleet?.sshAgent.isListening ?? false
+        snapshot.sshAgentFingerprint = fleet?.sshAgent.shortFingerprint
+        snapshot.clipboardSyncEnabled = fleet?.clipboardSync.isEnabled ?? true
         snapshot.otherIPads = (fleet?.controllers ?? []).filter { $0 !== controller }.compactMap { $0.status.iPadName }
         model.snapshot = snapshot
     }
 
-    static func snapshot(controller: HostController, state: HostController.State) -> PanelSnapshot {
+    static func snapshot(
+        controller: HostController,
+        state: HostController.State,
+        touchIDHealth: (sudoConfigActive: Bool, screensaverRuleActive: Bool) = (true, true)
+    ) -> PanelSnapshot {
         let status = controller.status
         var s = PanelSnapshot()
         switch state {
@@ -287,7 +315,10 @@ final class StatusMenu: NSObject {
             sudoModule: FileManager.default.fileExists(atPath: "/usr/local/lib/pam/pam_wireddisplay.so"),
             lockScreenPlugin: FileManager.default.fileExists(atPath: "/Library/Security/SecurityAgentPlugins/WiredDisplayAuth.bundle"),
             installedKey: try? String(contentsOfFile: "/Library/Application Support/WiredDisplay/pam_keys/\(NSUserName()).pub", encoding: .utf8),
-            iPadKey: bioKey.map { Data($0).base64EncodedString() })
+            iPadKey: bioKey.map { Data($0).base64EncodedString() },
+            sudoConfigActive: touchIDHealth.sudoConfigActive,
+            screensaverRuleActive: touchIDHealth.screensaverRuleActive
+        )
         s.pamAllowWiFi = UserDefaults.standard.bool(forKey: HostFleet.pamAllowWiFiKey)
         if let bioKey {
             s.pamEnrolledKeyFingerprint = String(SecureChannel.fingerprint(bioKey).prefix(8))
@@ -355,6 +386,10 @@ final class StatusMenu: NSObject {
             self?.refresh()
         }
         a.setLocalCursor = { fleet.setLocalCursor($0) }
+        a.setClipboardSync = { [weak self] on in
+            fleet.clipboardSync.setEnabled(on)
+            self?.refresh()
+        }
         a.setAutoSwitchMicrophone = { fleet.audioRouter.usesHeadsetMicrophone = $0 }
         a.setBothSpeakers = { fleet.setBothSpeakers($0) }
         a.setBothSpeakersDelayMs = { fleet.setBothSpeakersDelayMs($0) }
@@ -376,6 +411,37 @@ final class StatusMenu: NSObject {
         a.forgetPaired = { [weak self] in self?.forgetPaired() }
         a.setPamAllowWiFi = { [weak self] allow in
             fleet.setPamAllowWiFi(allow)
+            self?.refresh()
+        }
+        a.setLocalAuthAutofill = { [weak self] enabled in
+            fleet.localAuthAutofill.setEnabled(enabled)
+            self?.refresh()
+            if enabled && !fleet.localAuthAutofill.hasPassword && AXIsProcessTrusted() {
+                self?.promptLocalAuthPassword()
+            }
+        }
+        a.setLocalAuthPassword = { [weak self] in self?.promptLocalAuthPassword() }
+        a.clearLocalAuthPassword = { [weak self] in
+            fleet.localAuthAutofill.clearPassword()
+            self?.refresh()
+        }
+        a.setSSHAgent = { [weak self] enabled in
+            fleet.sshAgent.setEnabled(enabled)
+            self?.refresh()
+        }
+        a.copySSHPublicKey = {
+            if let key = fleet.sshAgent.authorizedKeyLine {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(key, forType: .string)
+            }
+        }
+        a.copySSHAuthSock = {
+            let line = "export SSH_AUTH_SOCK=\"\(SSHAgentServer.socketPath)\""
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(line, forType: .string)
+        }
+        a.recheckTouchIDHealth = { [weak self] in
+            fleet.refreshTouchIDHealth()
             self?.refresh()
         }
         a.showLog = {
@@ -403,6 +469,43 @@ final class StatusMenu: NSObject {
         (controller?.trust ?? TrustStore(keychainService: "dev.wireddisplay.host")).forgetAllPeers()
         fleet?.forgetDecodeLimits()
         Log.info("paired iPads forgotten by the user")
+        refresh()
+    }
+
+    private func promptLocalAuthPassword() {
+        popover.performClose()
+        let alert = NSAlert()
+        alert.messageText = "Set Mac Login Password"
+        alert.informativeText = "Enter your macOS login password for \(NSUserName()). WiredDisplay verifies it locally, stores it in Keychain, and uses it only to fill Apple-signed LocalAuthentication sheets after live iPad Touch ID / Face ID verification."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.placeholderString = "Mac login password"
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let password = field.stringValue
+        guard LocalAuthAutofill.verifyLoginPassword(password) else {
+            let err = NSAlert()
+            err.alertStyle = .warning
+            err.messageText = "Incorrect Password"
+            err.informativeText = "That password does not match your macOS login account (\(NSUserName())). Nothing was saved."
+            err.addButton(withTitle: "OK")
+            err.runModal()
+            return
+        }
+        guard let autofill = fleet?.localAuthAutofill, autofill.savePassword(password) else {
+            let err = NSAlert()
+            err.alertStyle = .warning
+            err.messageText = "Could Not Save to Keychain"
+            err.informativeText = "macOS Keychain refused to store the password. Check that your login keychain is unlocked and try again."
+            err.addButton(withTitle: "OK")
+            err.runModal()
+            return
+        }
         refresh()
     }
 

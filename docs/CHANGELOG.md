@@ -2135,3 +2135,149 @@ Evidence: `mdmclient` requests stayed pending from 03:32 to 11:23 (P1-124). Also
 **VERIFIED:** `swift test` 212/212. The 0.5.7 host and iPad builds are installed and stream. The webcam passed 2/2 on/off cycles at 30 fps, its first run since P1-121 changed how OBS is found.
 
 **NOT RUN:** `gen-protocol-vectors.py --check` locally (the Python `cryptography` module is missing). The protocol files have not changed since P1-119, and CI runs the check.
+
+
+## CHANGE ID: P1-130: Touch ID / Face ID zero-password hardening (fast-fail admin, anti-TOCTOU key load, Users & Groups double-prompt fix, kqueue SIGINT, TCC rollback)
+
+**OBJECTIVE:** Close the two open Touch ID / Face ID issues from 0.5.7 (60 s admin wait when no iPad can answer; redundant Touch ID prompt in Users & Groups) and adopt security/reliability improvements identified from `UnTouchID` and `immurok`.
+
+**FILES CHANGED:**
+- `macOSHost/Host/HostController.swift`: track live trusted transport kind (`canAnswerBiometric(allowWiFi:)`); add `onDispatched` callback to `pushLockscreenChallenge` and `onSessionEnded` callback on teardown.
+- `macOSHost/Host/HostFleet.swift`: decline `admin` sessions immediately (`status = 2`) when no eligible iPad is connected or when the last eligible iPad disconnects mid-prompt, so macOS shows its password dialog right away instead of waiting 60 s.
+- `MacVirtualDevices/AuthPlugin/WiredDisplayAuth.c`: harden `load_enrolled_pubkey` with segment-by-segment `openat(..., O_NOFOLLOW | O_CLOEXEC)`, `fstat` root/mode checks, extended-ACL rejection on WiredDisplay paths, and before/after `fstat` stability check; decline `UsersGroups.appex` (`WD_USERS_PANE_PATH`) to avoid the extra Touch ID prompt after the password sheet.
+- `MacVirtualDevices/PamModule/pam_wireddisplay.c`: apply the same hardened `load_enrolled_pubkey`; watch `SIGINT` via `kqueue(EVFILT_SIGNAL)` during the socket read loop so `Ctrl+C` in `sudo` cleanly abandons the iPad prompt without installing a `sigaction` handler.
+- `scripts/install-pam.sh`: stage and atomically write `/etc/pam.d/sudo_local` (and legacy `/etc/pam.d/screensaver` cleanup) with backup and rollback if macOS 27+ TCC denies the write.
+- `scripts/build-pam-modules.sh`: strip extended attributes (`xattr -cr`) before ad-hoc signing `WiredDisplayAuth.bundle`.
+
+**VERIFIED:**
+- `scripts/build-pam-modules.sh`: 0 errors, 0 warnings (`-Wall -Wextra`).
+- `bash -n scripts/install-pam.sh`: syntax OK.
+- `swift build --product WiredDisplayHost`: Build complete, 0 errors.
+- `swift test`: all unit test suites passed (0 failures).
+
+**NOT RUN:** live `sudo scripts/install-pam.sh` reinstall on the host (requires user `sudo`), live admin prompt without iPad, live Users & Groups pane test, and `Ctrl+C` during `sudo`.
+
+
+## CHANGE ID: P1-131: Opt-in LocalAuthentication (`coreautha`) autofill gated by iPad Secure Enclave
+
+**OBJECTIVE:** Allow iPad Touch ID / Face ID to approve macOS LocalAuthentication (`coreautha`) password sheets such as Privacy & Security, which bypass both PAM and `AuthorizationPlugin`, as an opt-in feature (off by default).
+
+**FILES CHANGED:**
+- `macOSHost/Host/LocalAuthAutofill.swift` (new): detects `com.apple.LocalAuthentication.UIAgent` (`AXIdentifier == "authentication_ui"`), verifies Apple Platform code signing (`anchor apple and identifier "com.apple.LocalAuthentication.UIAgent"` via `SecCodeCheckValidity`), requests a live 32-byte nonce challenge from the connected iPad (`service = "localauth"`), verifies the ECDSA P-256 signature against the enrolled public key, and only then loads the Keychain-stored Mac login password (verified against OpenDirectory when saved) and fills `kAXValueAttribute` + `AXDefaultButton` (or clicks `Use Password...` first when on the Touch ID page).
+- `macOSHost/Host/HostFleet.swift`: owns and starts/stops `localAuthAutofill`, bridging biometric availability and challenge dispatch.
+- `macOSHost/Host/StatusPanel.swift`: adds the opt-in "Privacy & Security Sheets (Opt-In)" card to the Security tab with status states (`disabled`, `needsAccessibility`, `needsPassword`, `ready`), Set/Change/Remove Mac Password controls, and Open Accessibility shortcut.
+- `macOSHost/Host/main.swift`: wires snapshot fields, toggle/password actions, and a native `NSAlert` + `NSSecureTextField` prompt verified via OpenDirectory before saving to Keychain.
+
+**VERIFIED:**
+- `swift build --product WiredDisplayHost`: Build complete, 0 errors.
+- `swift test`: all unit test suites passed (0 failures).
+
+**NOT RUN:** live `Privacy & Security` sheet autofill on the host (requires building and installing the updated host app with `scripts/build-host-app.sh`, granting Accessibility, enabling the toggle, and testing with a connected iPad).
+
+
+## CHANGE ID: P1-132: Dedicated Touch ID & Face ID tab in host panel + detailed Opt-In explanation
+
+**OBJECTIVE:** Separate iPad Touch ID & Face ID controls from the Security tab (pairing/connection code) into a dedicated tab in the menu-bar host panel, and explain the Privacy & Security (`coreautha`) opt-in mechanism in detail before the user enables it.
+
+**FILES CHANGED:**
+- `macOSHost/Host/StatusPanel.swift`: added `PanelModel.Tab.touchID` (`touchid` SF Symbol, title "Touch ID & Face ID"), adjusted tab plate width from `44` to `40` pt so 7 tabs sit cleanly within the 320 pt panel, kept `Security` focused on Connection code and Paired iPads, and expanded the "Privacy & Security Sheets (Opt-In)" card with explicit "Why opt-in?" and "How it works:" sections visible even when toggled off.
+
+**VERIFIED:**
+- `swift build --product WiredDisplayHost`: Build complete, 0 errors.
+- `swift test`: all unit test suites passed (0 failures).
+
+**NOT RUN:** `--render-panel-live` visual capture of the rebuilt app bundle (requires `scripts/build-host-app.sh`).
+
+
+## CHANGE ID: P1-133: End-to-end Touch ID / Face ID audit fixes (fail-closed root key, stale password lockout guard, unenrolled iPad admin fast-fail, shared C auth header, TCC-safe uninstall, unit tests)
+
+**OBJECTIVE:** Close every security, reliability, and consistency finding from the end-to-end audit of `P1-130` to `P1-132` without introducing regressions.
+
+**FILES CHANGED:**
+- `MacVirtualDevices/PamModule/wd_auth_common.h` (new): single shared C implementation of root-pinned `openat(..., O_NOFOLLOW | O_CLOEXEC)` key loading, extended-ACL rejection, `fstat` stability checks, base64 decoding, and ECDSA P-256 verification.
+- `MacVirtualDevices/AuthPlugin/WiredDisplayAuth.c` & `MacVirtualDevices/PamModule/pam_wireddisplay.c`: include `wd_auth_common.h` (removes ~180 lines of duplicated security-critical C code).
+- `iPadOSClient/WiredDisplayClient/Sources/ClientSession.swift`: immediately reply `.authResponse(status: 3)` on `service == "admin"` when the connected iPad has no enrolled `BiometricAuthKey`, preventing a 60 s admin dialog hang.
+- `Shared/HostCore/LocalAuthPolicy.swift` (new): pure, unit-tested `LocalAuthAutofillStatus`, `RootKeyLoadResult` (`.loaded` / `.absent` / `.untrusted`), fail-closed `selectVerificationKey`, and `sanitizePromptReason`.
+- `macOSHost/Host/LocalAuthAutofill.swift`: fail-closed hardened `openat` + ACL root key loading; timer runs only when enabled (zero idle wakeups when off); cached Keychain presence (no 400 ms `SecItemCopyMatching` polling); screen-lock (`CGSSessionScreenIsLocked`), active-system-auth, and `coreautha` PID-binding guards; real `AXStaticText` prompt reason forwarded to iPad; non-Cancel button fallback; post-injection OpenDirectory check that suspends autofill (`.passwordExpired`) if the Mac password changed; zeros temporary password `Data` buffers.
+- `macOSHost/Host/HostController.swift`: wrap `pamPendingLock.nextID` below `0x8000_0001`.
+- `macOSHost/Host/HostFleet.swift`: wire `onHasActiveSystemAuth` to prevent concurrent Lock Screen/Admin and `coreautha` prompts.
+- `macOSHost/Host/StatusPanel.swift` & `macOSHost/Host/main.swift`: render `.passwordExpired` warning banner + "Update Mac Password…" button; report Keychain `savePassword` failures via `NSAlert`.
+- `scripts/install-pam.sh` & `scripts/uninstall-pam.sh`: symmetric TCC-safe atomic backup/rollback on `/etc/pam.d/*` and explicit `PAM_TCC_DENIED` summary warnings.
+- `Tests/Unit/WDHostCoreTests/LocalAuthPolicyTests.swift` (new): 4 unit tests covering fail-closed root key policy, all status states including `.passwordExpired`, prompt sanitization, and ECDSA P-256 `BiometricAuthMessage.canonical` sign/verify round-trip + tamper rejection.
+
+**VERIFIED:**
+- `scripts/build-pam-modules.sh`: 0 errors, 0 warnings (`-Wall -Wextra`).
+- `bash -n scripts/install-pam.sh scripts/uninstall-pam.sh`: syntax OK.
+- `swift build --product WiredDisplayHost`: Build complete, 0 errors.
+- `swift test`: all test suites passed (including 4/4 `LocalAuthPolicyTests`, 23/23 `WDHostCoreTests`).
+
+**NOT RUN:** live iOS `xcodebuild` / device install for `ClientSession.swift` (1-branch early return for unenrolled iPad on `admin`), live `sudo scripts/install-pam.sh`, and live `coreautha` Privacy & Security sheet test on host.
+
+
+## CHANGE ID: P1-134: Detect macOS 27 `LocalAuthenticationRemoteService` & `SecurityAgent` in `LocalAuthAutofill`
+
+**OBJECTIVE:** Fix live test finding on macOS 27 where System Settings > Privacy & Security embeds `com.apple.LocalAuthenticationRemoteService` (an XPC remote view service with no top-level `NSRunningApplication` windows) instead of standalone `coreautha`.
+
+- **FILES CHANGED:**
+- `macOSHost/Host/LocalAuthAutofill.swift`: added Path 1 detection via `AXUIElementCreateSystemWide()` `kAXFocusedUIElementAttribute` (`AXSecureTextField`) verified by `SecCodeCheckValidity` (`anchor apple and identifier "..."`) for `com.apple.LocalAuthentication.UIAgent`, `com.apple.LocalAuthenticationRemoteService`, `com.apple.SecurityAgent`, `com.apple.systempreferences`, and Apple-signed System Settings ExtensionKit panes under `/System/Library/ExtensionKit/Extensions/` (hardened to `AXSheet` with exactly one `AXSecureTextField`), plus bounded recursive prompt-text and button lookup.
+
+**VERIFIED:**
+- `scripts/build-host-app.sh` (Release): Build complete, 0 errors, installed to `~/Applications/WiredDisplayHost.app` and restarted.
+- Live tests confirmed by owner: `sudo` PASS, Users & Groups PASS, admin dialog without iPad fast-fail PASS, Privacy & Security opt-in autofill via iPad Touch ID / Face ID PASS.
+
+
+## CHANGE ID: P1-135: Touch ID `ssh-agent`, post-macOS-update Touch ID health check, and Apple/Safari Passwords autofill
+
+**OBJECTIVE:** Add three high-impact daily Touch ID / Face ID capabilities to `WiredDisplayHost`: an OpenSSH `ssh-agent` gated by iPad Secure Enclave, automatic detection of macOS-update resets to `/etc/pam.d/sudo_local` or `authorizationdb`, and opt-in autofill for Apple Passwords and Safari native Passwords sheets.
+
+**FILES CHANGED:**
+- `Shared/HostCore/SSHAgentProtocol.swift` (new): pure OpenSSH `PROTOCOL.agent` wire codec (`REQUEST_IDENTITIES`, `IDENTITIES_ANSWER`, `SIGN_REQUEST`, `SIGN_RESPONSE`, `FAILURE`, Ed25519 key/signature blobs, `authorized_keys` formatting).
+- `macOSHost/Host/SSHAgentServer.swift` (new): opt-in (`wd.sshAgentEnabled`, default off) Unix socket `ssh-agent` at `~/Library/Caches/dev.wireddisplay.host/ssh-agent.sock` (mode `0600`, same-UID peer check), dedicated Ed25519 key in Keychain (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`), every `SIGN_REQUEST` gated by live iPad Touch ID / Face ID ECDSA P-256 signature verified fail-closed.
+- `Shared/HostCore/TouchIDSetup.swift`: added `sudoConfigActive` and `screensaverRuleActive` checks (`hasActiveSudoEntry(in:)`, `hasScreensaverRule(in:)`) so macOS updates that wipe `/etc/pam.d/sudo_local` or `system.login.screensaver` are surfaced as `.partial`.
+- `macOSHost/Host/LocalAuthAutofill.swift`: extended Apple Platform (`anchor apple`) autofill targets to cover Apple Passwords (`com.apple.Passwords`, single secure field) and Safari native Passwords sheets (`com.apple.Safari*`, strictly `AXSheet` that never crosses `AXWebArea` and has exactly one secure field); excluded window traffic-light controls (`AXCloseButton`, `AXMinimizeButton`, `AXFullScreenButton`, `AXZoomButton`) from submit-button fallback so Apple Passwords submits cleanly via `kAXConfirmAction`; shared `loadRootEnrolledPublicKey` and `verifyP256Signature` with `SSHAgentServer`.
+- `macOSHost/Host/HostFleet.swift`, `StatusPanel.swift`, `main.swift`: wired `sshAgent`, background `refreshTouchIDHealth()`, macOS-update reset warning + Re-check button, and the new "SSH & Git Signing (Opt-In)" card with Copy Public Key and Copy `SSH_AUTH_SOCK` actions in the Touch ID & Face ID tab.
+- `Tests/Unit/WDHostCoreTests/SSHAgentProtocolTests.swift` (new): 4 unit tests covering Ed25519 key/signature blobs, `IDENTITIES_ANSWER` / `SIGN_REQUEST` round-trip, truncated input rejection, and `TouchIDSetup` macOS-update reset parsers.
+
+**VERIFIED:**
+- `swift test`: all unit test suites passed (0 failures, including 4/4 `SSHAgentProtocolTests`, 27/27 `WDHostCoreTests`).
+- `scripts/build-host-app.sh` (Release): Build complete, 0 errors, installed to `~/Applications/WiredDisplayHost.app` and restarted.
+- Live tests confirmed: Touch ID `ssh-agent` (`ssh-add -L`, `ssh-keygen -Y sign` approved via iPad Touch ID, verified with `ssh-keygen -Y verify` -> `Good "test" signature`), and Apple Passwords unlock via iPad Touch ID PASS.
+
+
+## CHANGE ID: P1-136: Caller classification & audit log (`sudo` / `ssh-agent`), 2-way Shared Clipboard, and 1-Tap "Unlock Mac" (capability-negotiated)
+
+**OBJECTIVE:** Add process-chain caller identification (AI Agent vs Terminal) + structured `AUDIT auth:` logs for `sudo` and `ssh-agent`, plus backward-compatible capability-negotiated 2-way Shared Clipboard and 1-Tap "Unlock Mac" between macOS host and iPad client. (Confirmed via code inspection that GPU/encode async overlap in `VideoEncoder.swift` and display-sleep speaker pause PLW-06 in `HostController.swift` were already implemented.)
+
+**FILES CHANGED:**
+- `Shared/HostCore/AuthCallerClassifier.swift` (new): pure ancestor-path classifier (`.aiAgent`, `.terminal`, `.app`, `.unknown`) + `LOCAL_PEERPID` / `sysctl` / `proc_pidpath` process-chain walker + bounded `formatReason`.
+- `macOSHost/Host/PamBridgeServer.swift` & `macOSHost/Host/SSHAgentServer.swift`: classify calling process, enrich iPad Touch ID / Face ID prompt reason with caller identity, and emit structured `AUDIT auth:` log lines (never logging nonces, signatures, or passwords).
+- `Shared/Session/Messages.swift`: added `CodecSet.clipboardSync` (bit 4) and `CodecSet.remoteUnlock` (bit 5) capability flags plus `ControlMessage.clipboardText(String)` (64 KiB cap), `.macLockState(Bool)`, and `.requestUnlock` (tags 26–28; `protocolVersion` stays 6 and all existing `protocol-v6.json` vectors remain unchanged; host never sends new tags to older iPad clients).
+- `macOSHost/Host/ClipboardSync.swift` (new): 2-way plain-text clipboard sync with anti-loop `changeCount` + SHA-256 hash tracking, screen-lock guard, and automatic skipping of password-manager concealed/transient types (`org.nspasteboard.ConcealedType`, `TransientType`, `AutoGeneratedType`); timer runs only when enabled and a capable peer is connected.
+- `macOSHost/Host/HostController.swift`, `HostFleet.swift`, `StatusPanel.swift`, `main.swift`: negotiated capability gating, `ClipboardSync` wiring + toggle in Input tab, `macLockState` push on lock/unlock, and `handleRemoteUnlock` (display wake + re-push active lockscreen session or post single Return key when Accessibility is granted).
+- `iPadOSClient/WiredDisplayClient/Sources/ClientApp.swift` & `ClientSession.swift`: advertise `.clipboardSync` & `.remoteUnlock` in `Hello`, sync `UIPasteboard.general` with anti-loop hash tracking on `UIPasteboard.changedNotification`, and render the 1-tap "Unlock Mac with Touch ID / Face ID" capsule pill when `macLocked == true`.
+- `Tests/Unit/WDHostCoreTests/AuthCallerClassifierTests.swift` (new): 3 unit tests covering AI agent / terminal / app classification, bounded reason formatting, and wire round-trip of `.clipboardText`, `.macLockState`, `.requestUnlock`, and `CodecSet` capability flags.
+
+**VERIFIED:**
+- `swift test`: all unit test suites passed (0 failures, including `ProtocolVectorTests` and 3/3 `AuthCallerClassifierTests`).
+- `scripts/build-host-app.sh` (Release): Build complete, 0 errors, installed to `~/Applications/WiredDisplayHost.app` and restarted.
+- `xcodebuild ... -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build`: BUILD SUCCEEDED.
+
+**NOT RUN:** live device test of Shared Clipboard and 1-Tap "Unlock Mac" on the physical iPad (requires installing the updated iPad build once a Free Developer Profile slot is freed or via SideStore).
+
+
+## CHANGE ID: P1-137: WiredDisplay 0.5.8 (build 19)
+
+**CONTENTS:** P1-130 to P1-136.
+
+**FILES CHANGED:**
+- **Version:** `scripts/build-host-app.sh` and `iPadOSClient/WiredDisplayClient/WiredDisplayClient.xcodeproj/project.pbxproj` (`0.5.8`, build `19`).
+- **User guide & state:** `docs/share/PANDUAN-INSTALASI.txt`, `AGENTS.md`.
+- **Release artifacts:** `dist/WiredDisplay-0.5.8.dmg` (ad-hoc signed, `SIGN_IDENTITY=-`), `dist/WiredDisplay-0.5.8.ipa`.
+
+**SUMMARY OF 0.5.8:**
+- Dedicated **Touch ID & Face ID** tab in the macOS menu-bar host panel.
+- Zero-password Touch ID / Face ID hardening: immediate fallback on admin dialogs when no eligible iPad is connected (no 60 s hang); Users & Groups double-prompt fixed; shared `wd_auth_common.h` with `openat`/`O_NOFOLLOW`/ACL/`fstat` verification; `kqueue(EVFILT_SIGNAL)` `Ctrl+C` in `pam_wireddisplay.so`; macOS 27 TCC-safe rollback in `install-pam.sh` and `uninstall-pam.sh`; post-macOS-update Touch ID health check.
+- Opt-in **Privacy, Settings & Passwords** autofill (`LocalAuthAutofill`): approves Apple-signed System Settings (Privacy & Security, Users & Groups), Apple Passwords, and Safari Passwords sheets after live iPad Secure Enclave ECDSA P-256 verification, with stale-password lockout guard.
+- Opt-in **Touch ID `ssh-agent`**: approves `ssh`, `git push`, and `git commit -S` with iPad Touch ID / Face ID.
+- Process caller classification (AI Agent vs Terminal) + `AUDIT auth:` logs for `sudo` and `ssh-agent`.
+- Capability-negotiated 2-way **Shared Clipboard** over USB-C / Wi-Fi `SecureChannel` (skips password-manager concealed entries) and **1-Tap "Unlock Mac"** on iPad.
