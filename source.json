@@ -22,6 +22,14 @@
       ],
       "versions": [
         {
+          "version": "0.5.9",
+          "date": "2026-12-01T14:14:02Z",
+          "downloadURL": "https://github.com/sibawono/WiredDisplay/releases/download/v0.5.9/WiredDisplay-0.5.9.ipa",
+          "minOSVersion": "17.0",
+          "localizedDescription": "### What's New in 0.5.9 (build 20)\n\n- **Critical Lock Screen Fix (`WiredDisplayAuth:unlock`)**: Fixed a deadlock where typing the Mac password on the Lock Screen could spin indefinitely when `authd` evaluated `system.login.screensaver` (`k-of-n: 1`) sequentially and the iPad was disconnected, cancelled, or had a mismatched key.\n  - Typing your Mac password now hands off to `use-login-window-ui` in <1 ms without touching the iPad.\n  - All non-approved paths (disconnected iPad, cancel, unenrolled user, key mismatch, unreachable host, or 20 s hard timeout) decline cleanly to the Mac password.\n  - Updated `dev.wireddisplay.auth.unlock` rule to `tries = 1` and `shared = false`, plus fast-fail on both host and iPad.\n- **One-Click Touch ID Install / Repair / Uninstall in Menu Bar**: Prebuilt PAM and Lock Screen modules are now bundled directly inside `WiredDisplayHost.app`, with **Install Touch ID…**, **Install / Repair…**, **Uninstall…**, and **Re-check** buttons right in the **Touch ID & Face ID** tab (plus automatic health refresh when opening the panel).\n- **Bundled `SignRelay.app` in the DMG**: `WiredDisplay-0.5.9.dmg` now includes `SignRelay.app` alongside `WiredDisplayHost.app` so you can sign and install `WiredDisplay-0.5.9.ipa` directly onto your iPad from your Mac without searching for third-party sideloading tools.\n\n> **Upgrading Touch ID from 0.5.8 or earlier:** Open the WiredDisplay menu bar -> **Touch ID & Face ID** tab -> click **Install / Repair…** (or run `Install Extras.command` from the DMG) to install the updated Lock Screen module.",
+          "size": 898879
+        },
+        {
           "version": "0.5.8",
           "date": "2026-12-01T10:17:10Z",
           "downloadURL": "https://github.com/sibawono/WiredDisplay/releases/download/v0.5.8/WiredDisplay-0.5.8.ipa",
