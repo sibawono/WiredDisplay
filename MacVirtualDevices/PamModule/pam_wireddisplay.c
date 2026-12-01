@@ -12,97 +12,18 @@
 //    or the user cancels/times out, returns PAM_IGNORE so macOS falls back to password auth.
 
 #define PAM_SM_AUTH
-#include <CoreFoundation/CoreFoundation.h>
-#include <Security/Security.h>
-#include <errno.h>
-#include <fcntl.h>
 #include <poll.h>
 #include <pwd.h>
 #include <security/pam_appl.h>
 #include <security/pam_modules.h>
-#include <stdint.h>
-#include <stdio.h>
+#include <signal.h>
 #include <stdlib.h>
-#include <string.h>
+#include <sys/event.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
-#include <unistd.h>
-
-#define WD_KEY_DIR "/Library/Application Support/WiredDisplay/pam_keys"
-#define WD_NONCE_LEN 32
-#define WD_PUBKEY_LEN 65
-#define WD_MAX_SIG_LEN 128
-
-static int is_safe_username(const char *user) {
-    if (!user || user[0] == '\0') return 0;
-    for (const unsigned char *p = (const unsigned char *)user; *p; p++) {
-        if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
-            (*p >= '0' && *p <= '9') || *p == '_' || *p == '-' || *p == '.') {
-            continue;
-        }
-        return 0;
-    }
-    if (strcmp(user, ".") == 0 || strcmp(user, "..") == 0) return 0;
-    return 1;
-}
-
-static int b64_val(unsigned char c) {
-    if (c >= 'A' && c <= 'Z') return c - 'A';
-    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-    if (c >= '0' && c <= '9') return c - '0' + 52;
-    if (c == '+') return 62;
-    if (c == '/') return 63;
-    return -1;
-}
-
-static int decode_base64(const char *src, uint8_t *dst, size_t max_out, size_t *out_len) {
-    uint32_t acc = 0;
-    int bits = 0;
-    size_t written = 0;
-    for (const unsigned char *p = (const unsigned char *)src; *p; p++) {
-        if (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') continue;
-        if (*p == '=') break;
-        int v = b64_val(*p);
-        if (v < 0) return -1;
-        acc = (acc << 6) | (uint32_t)v;
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            if (written >= max_out) return -1;
-            dst[written++] = (uint8_t)((acc >> bits) & 0xFF);
-        }
-    }
-    *out_len = written;
-    return 0;
-}
-
-static int load_enrolled_pubkey(const char *username, uint8_t out_key[WD_PUBKEY_LEN]) {
-    if (!is_safe_username(username)) return -1;
-    char path[512];
-    int n = snprintf(path, sizeof(path), "%s/%s.pub", WD_KEY_DIR, username);
-    if (n <= 0 || (size_t)n >= sizeof(path)) return -1;
-
-    struct stat st;
-    if (lstat(path, &st) != 0) return -1;
-    // Must be a regular file owned by root and not writable by group or others.
-    if (!S_ISREG(st.st_mode) || st.st_uid != 0 || (st.st_mode & 0022) != 0) return -1;
-    if (st.st_size <= 0 || st.st_size > 512) return -1;
-
-    int fd = open(path, O_RDONLY | O_NOFOLLOW);
-    if (fd < 0) return -1;
-    char buf[513];
-    ssize_t r = read(fd, buf, sizeof(buf) - 1);
-    close(fd);
-    if (r <= 0) return -1;
-    buf[r] = '\0';
-
-    size_t decoded_len = 0;
-    if (decode_base64(buf, out_key, WD_PUBKEY_LEN, &decoded_len) != 0) return -1;
-    if (decoded_len != WD_PUBKEY_LEN || out_key[0] != 0x04) return -1;
-    return 0;
-}
+#include <time.h>
+#include "wd_auth_common.h"
 
 static int write_all(int fd, const uint8_t *buf, size_t len) {
     size_t sent = 0;
@@ -115,13 +36,52 @@ static int write_all(int fd, const uint8_t *buf, size_t len) {
     return 0;
 }
 
-static int read_all(int fd, uint8_t *buf, size_t len) {
+static uint64_t monotonic_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+}
+
+// Reads `len` bytes from `fd` up to `deadline_ms` while watching SIGINT via kqueue/EVFILT_SIGNAL
+// (never installs a sigaction handler that could dangle after libpam dlclose()).
+static int read_all_cancelable(int fd, int kq, uint8_t *buf, size_t len, uint64_t deadline_ms) {
     size_t got = 0;
     while (got < len) {
-        ssize_t n = read(fd, buf + got, len - got);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return -1;
-        got += (size_t)n;
+        uint64_t now = monotonic_ms();
+        if (now >= deadline_ms) return -1;
+        int wait_ms = (int)((deadline_ms - now) > 250 ? 250 : (deadline_ms - now));
+
+        struct pollfd pfds[2];
+        nfds_t nfds = 1;
+        pfds[0].fd = fd;
+        pfds[0].events = POLLIN;
+        pfds[0].revents = 0;
+        if (kq >= 0) {
+            pfds[1].fd = kq;
+            pfds[1].events = POLLIN;
+            pfds[1].revents = 0;
+            nfds = 2;
+        }
+
+        int pr = poll(pfds, nfds, wait_ms);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (pr == 0) continue;
+
+        if (kq >= 0 && (pfds[1].revents & POLLIN)) {
+            struct kevent kev;
+            struct timespec zero = {0, 0};
+            (void)kevent(kq, NULL, 0, &kev, 1, &zero);
+            return -1; // Ctrl+C: abandon wait and fall back to password.
+        }
+        if (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+            ssize_t n = read(fd, buf + got, len - got);
+            if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+            if (n <= 0) return -1;
+            got += (size_t)n;
+        }
     }
     return 0;
 }
@@ -184,43 +144,6 @@ static int connect_bridge(const char *home_dir, uid_t expected_uid, int timeout_
     return fd;
 }
 
-static int verify_p256_signature(const uint8_t pubkey_bytes[WD_PUBKEY_LEN],
-                                 const uint8_t *msg, size_t msg_len,
-                                 const uint8_t *sig, size_t sig_len) {
-    CFDataRef keyData = CFDataCreate(kCFAllocatorDefault, pubkey_bytes, WD_PUBKEY_LEN);
-    if (!keyData) return 0;
-
-    int keySize = 256;
-    CFNumberRef sizeNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &keySize);
-    const void *keys[] = {kSecAttrKeyType, kSecAttrKeyClass, kSecAttrKeySizeInBits};
-    const void *vals[] = {kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeyClassPublic, sizeNum};
-    CFDictionaryRef attrs = CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 3,
-                                               &kCFTypeDictionaryKeyCallBacks,
-                                               &kCFTypeDictionaryValueCallBacks);
-    CFRelease(sizeNum);
-    if (!attrs) {
-        CFRelease(keyData);
-        return 0;
-    }
-
-    SecKeyRef pubKey = SecKeyCreateWithData(keyData, attrs, NULL);
-    CFRelease(attrs);
-    CFRelease(keyData);
-    if (!pubKey) return 0;
-
-    CFDataRef msgData = CFDataCreate(kCFAllocatorDefault, msg, (CFIndex)msg_len);
-    CFDataRef sigData = CFDataCreate(kCFAllocatorDefault, sig, (CFIndex)sig_len);
-    Boolean ok = false;
-    if (msgData && sigData) {
-        ok = SecKeyVerifySignature(pubKey, kSecKeyAlgorithmECDSASignatureMessageX962SHA256,
-                                   msgData, sigData, NULL);
-    }
-    if (msgData) CFRelease(msgData);
-    if (sigData) CFRelease(sigData);
-    CFRelease(pubKey);
-    return ok ? 1 : 0;
-}
-
 PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, const char **argv) {
     (void)flags; (void)argc; (void)argv;
 
@@ -230,7 +153,7 @@ PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, cons
     }
 
     uint8_t pubkey[WD_PUBKEY_LEN];
-    if (load_enrolled_pubkey(username, pubkey) != 0) {
+    if (wd_load_enrolled_pubkey(username, pubkey) != 0) {
         return PAM_IGNORE;
     }
 
@@ -258,7 +181,8 @@ PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, cons
     if (strncmp(tty, "/dev/", 5) == 0) tty += 5;
 
     int is_screensaver = (strcmp(service, "screensaver") == 0);
-    int fd = connect_bridge(pw->pw_dir, pw->pw_uid, is_screensaver ? 11 : 16);
+    int timeout_sec = is_screensaver ? 11 : 16;
+    int fd = connect_bridge(pw->pw_dir, pw->pw_uid, timeout_sec);
     if (fd < 0) {
         return PAM_IGNORE;
     }
@@ -304,23 +228,38 @@ PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, cons
         return PAM_IGNORE;
     }
 
+    int kq = kqueue();
+    if (kq >= 0) {
+        struct kevent kev;
+        EV_SET(&kev, SIGINT, EVFILT_SIGNAL, EV_ADD | EV_CLEAR, 0, 0, NULL);
+        if (kevent(kq, &kev, 1, NULL, 0, NULL) < 0) {
+            close(kq);
+            kq = -1;
+        }
+    }
+
+    uint64_t deadline_ms = monotonic_ms() + (uint64_t)timeout_sec * 1000ULL;
     uint8_t hdr[3];
-    if (read_all(fd, hdr, 3) != 0) {
+    if (read_all_cancelable(fd, kq, hdr, 3, deadline_ms) != 0) {
+        if (kq >= 0) close(kq);
         close(fd);
         return PAM_IGNORE;
     }
     uint8_t status = hdr[0];
     uint16_t sig_len = ((uint16_t)hdr[1] << 8) | (uint16_t)hdr[2];
     if (status != 0 || sig_len == 0 || sig_len > WD_MAX_SIG_LEN) {
+        if (kq >= 0) close(kq);
         close(fd);
         return PAM_IGNORE;
     }
 
     uint8_t sig[WD_MAX_SIG_LEN];
-    if (read_all(fd, sig, sig_len) != 0) {
+    if (read_all_cancelable(fd, kq, sig, sig_len, deadline_ms) != 0) {
+        if (kq >= 0) close(kq);
         close(fd);
         return PAM_IGNORE;
     }
+    if (kq >= 0) close(kq);
     close(fd);
 
     // Reconstruct canonical message: "WiredDisplay PAM v1\0" || service || "\0" || username || "\0" || nonce(32)
@@ -334,7 +273,7 @@ PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, cons
     msg[moff++] = 0;
     memcpy(msg + moff, nonce, WD_NONCE_LEN); moff += WD_NONCE_LEN;
 
-    if (verify_p256_signature(pubkey, msg, moff, sig, sig_len)) {
+    if (wd_verify_p256_signature(pubkey, msg, moff, sig, sig_len)) {
         return PAM_SUCCESS;
     }
     return PAM_AUTH_ERR;

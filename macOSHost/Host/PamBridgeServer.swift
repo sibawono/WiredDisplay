@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import os
+import WDHostCore
 import WDSession
 
 /// Local Unix domain socket relay between `pam_wireddisplay.so` (running as root in `sudo`
@@ -239,9 +240,15 @@ final class PamBridgeServer: @unchecked Sendable {
             return
         }
 
+        let caller = AuthCallerClassifier.classify(socketFD: fd)
+        let effectiveReason: String = (caller == .unknown || service == "screensaver")
+            ? reason
+            : AuthCallerClassifier.formatReason(service: service, username: username, caller: caller)
         let timeout: TimeInterval = service == "screensaver" ? 10 : 15
-        let response = handler(Request(service: service, username: username, reason: reason,
+        let response = handler(Request(service: service, username: username, reason: effectiveReason,
                                        nonce: nonce, timeoutSeconds: timeout))
+        let outcome = response.status == 0 ? "approved" : (response.status == 1 ? "cancelled" : "unavailable")
+        Log.info("AUDIT auth: service=\(service) user=\(username) caller=\(caller.auditLabel) result=\(outcome)")
         writeResponse(fd, response)
     }
 

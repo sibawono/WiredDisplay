@@ -14,16 +14,27 @@ INSTALL_DIR="/Library/Application Support/WiredDisplay"
 PAM_SO="/usr/local/lib/pam/pam_wireddisplay.so"
 OLD_PAM_SO="${INSTALL_DIR}/pam_wireddisplay.so"
 
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "${TMP_DIR}"' EXIT
+PAM_TCC_DENIED=0
+
 remove_pam_entry() {
     local file="$1"
     [[ -f "${file}" ]] || return 0
     if grep -Fq "pam_wireddisplay.so" "${file}"; then
-        local tmp="${file}.wd.tmp"
-        grep -Fv "pam_wireddisplay.so" "${file}" > "${tmp}" || true
-        mv "${tmp}" "${file}"
-        chown root:wheel "${file}"
-        chmod 644 "${file}"
-        echo "Removed WiredDisplay entry from ${file}"
+        local backup="${TMP_DIR}/$(basename "${file}").orig"
+        local staged="${TMP_DIR}/$(basename "${file}").clean"
+        cp -p "${file}" "${backup}"
+        grep -Fv "pam_wireddisplay.so" "${file}" > "${staged}" || true
+        if cp "${staged}" "${file}" 2>/dev/null && chown root:wheel "${file}" 2>/dev/null && chmod 644 "${file}" 2>/dev/null; then
+            echo "Removed WiredDisplay entry from ${file}"
+        else
+            if ! cmp -s "${backup}" "${file}" 2>/dev/null; then
+                cp -p "${backup}" "${file}" 2>/dev/null || true
+            fi
+            PAM_TCC_DENIED=1
+            echo "warning: macOS blocked modifying ${file} (TCC); continuing uninstall of remaining components." >&2
+        fi
     fi
 }
 
@@ -56,8 +67,7 @@ rule_index() {
     return 1
 }
 
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "${TMP_DIR}"' EXIT
+# TMP_DIR was already initialized at the top for TCC-safe PAM rollback.
 if security authorizationdb read system.login.screensaver > "${TMP_DIR}/ss.plist" 2>/dev/null; then
     if rule_index "${TMP_DIR}/ss.plist" "${AUTH_RULE_NAME}" >/dev/null; then
         cp "${TMP_DIR}/ss.plist" "${TMP_DIR}/ss_clean.plist"
@@ -87,4 +97,8 @@ rm -rf "${AUTH_BUNDLE_DIR}"
 
 rm -f "${PAM_SO}" "${OLD_PAM_SO}"
 rm -rf "${INSTALL_DIR}/pam_keys"
-echo "Removed ${PAM_SO}, ${AUTH_BUNDLE_DIR}, and enrolled PAM keys."
+if [[ "${PAM_TCC_DENIED}" -eq 1 ]]; then
+    echo "Removed ${PAM_SO}, ${AUTH_BUNDLE_DIR}, and enrolled PAM keys (note: macOS TCC blocked editing /etc/pam.d; remove the pam_wireddisplay.so line after granting permission)." >&2
+else
+    echo "Removed ${PAM_SO}, ${AUTH_BUNDLE_DIR}, and enrolled PAM keys."
+fi

@@ -108,49 +108,76 @@ echo "Installed ${PAM_SO}"
 echo "Enrolled biometric public key for ${TARGET_USER} (fingerprint: ${FP})"
 
 PAM_LINE="auth       sufficient     ${PAM_SO}"
+PAM_TCC_DENIED=0
+
+# Writes staged content to target with backup & rollback so a macOS 27+ TCC denial
+# (kTCCServiceSystemPolicySysAdminFiles on /etc/pam.d) never leaves a partial file.
+pam_write_atomic() {
+    local staged="$1" dest="$2"
+    local backup=""
+    if [[ -f "${dest}" ]]; then
+        backup="${TMP_BUILD_DIR}/$(basename "${dest}").orig"
+        cp -p "${dest}" "${backup}"
+    fi
+    if cp "${staged}" "${dest}" 2>/dev/null && chown root:wheel "${dest}" 2>/dev/null && chmod 644 "${dest}" 2>/dev/null; then
+        return 0
+    fi
+    if [[ -n "${backup}" ]]; then
+        if ! cmp -s "${backup}" "${dest}" 2>/dev/null; then
+            cp -p "${backup}" "${dest}" 2>/dev/null || true
+        fi
+    else
+        rm -f "${dest}" 2>/dev/null || true
+    fi
+    PAM_TCC_DENIED=1
+    echo "warning: macOS blocked writing ${dest} (TCC). Allow Terminal/Installer under Privacy & Security > App Management or Full Disk Access and re-run." >&2
+    return 1
+}
 
 ensure_pam_entry() {
     local file="$1"
+    local staged="${TMP_BUILD_DIR}/$(basename "${file}").staged"
     if [[ ! -f "${file}" ]]; then
-        printf "# WiredDisplay iPad Touch ID / Face ID authentication\n%s\n" "${PAM_LINE}" > "${file}"
-        chown root:wheel "${file}"
-        chmod 644 "${file}"
-        echo "Created ${file}"
-        return
+        printf "# WiredDisplay iPad Touch ID / Face ID authentication\n%s\n" "${PAM_LINE}" > "${staged}"
+        if pam_write_atomic "${staged}" "${file}"; then
+            echo "Created ${file}"
+        fi
+        return 0
     fi
-    # Clean up any legacy path containing spaces before inserting the valid path.
+    # Clean up any legacy path containing spaces before checking/inserting the valid path.
+    local src="${file}"
     if grep -Fq "${OLD_PAM_SO}" "${file}"; then
-        local cleaned="${file}.wd.clean"
-        grep -Fv "${OLD_PAM_SO}" "${file}" > "${cleaned}" || true
-        mv "${cleaned}" "${file}"
+        src="${TMP_BUILD_DIR}/$(basename "${file}").clean"
+        grep -Fv "${OLD_PAM_SO}" "${file}" > "${src}" || true
     fi
-    if grep -Fq "${PAM_SO}" "${file}"; then
-        echo "${file} already configured"
-        return
+    if grep -Fq "${PAM_SO}" "${src}"; then
+        if [[ "${src}" != "${file}" ]]; then
+            pam_write_atomic "${src}" "${file}" && echo "Updated ${file}"
+        else
+            echo "${file} already configured"
+        fi
+        return 0
     fi
     # Insert right after leading comments so it runs before pam_opendirectory.
-    local tmp="${file}.wd.tmp"
     awk -v line="${PAM_LINE}" '
         !inserted && $0 !~ /^#/ && $0 !~ /^[[:space:]]*$/ { print line; inserted=1 }
         { print }
         END { if (!inserted) print line }
-    ' "${file}" > "${tmp}"
-    mv "${tmp}" "${file}"
-    chown root:wheel "${file}"
-    chmod 644 "${file}"
-    echo "Updated ${file}"
+    ' "${src}" > "${staged}"
+    if pam_write_atomic "${staged}" "${file}"; then
+        echo "Updated ${file}"
+    fi
 }
 
 ensure_pam_entry "/etc/pam.d/sudo_local"
 
 # Remove legacy /etc/pam.d/screensaver entry if present (Lock Screen now uses WiredDisplayAuth.bundle).
 if [[ -f "/etc/pam.d/screensaver" ]] && grep -Fq "pam_wireddisplay.so" "/etc/pam.d/screensaver"; then
-    CLEAN_SS="/etc/pam.d/screensaver.wd.clean"
+    CLEAN_SS="${TMP_BUILD_DIR}/screensaver.wd.clean"
     grep -Fv "pam_wireddisplay.so" "/etc/pam.d/screensaver" > "${CLEAN_SS}" || true
-    mv "${CLEAN_SS}" "/etc/pam.d/screensaver"
-    chown root:wheel "/etc/pam.d/screensaver"
-    chmod 644 "/etc/pam.d/screensaver"
-    echo "Cleaned legacy WiredDisplay entry from /etc/pam.d/screensaver"
+    if pam_write_atomic "${CLEAN_SS}" "/etc/pam.d/screensaver"; then
+        echo "Cleaned legacy WiredDisplay entry from /etc/pam.d/screensaver"
+    fi
 fi
 
 if [[ "${WITH_SCREENSAVER}" -eq 1 ]]; then
@@ -293,8 +320,14 @@ EOF
 fi
 
 echo ""
-echo "Done!"
-echo "  Test sudo:          sudo -k && sudo -v"
+if [[ "${PAM_TCC_DENIED}" -eq 1 ]]; then
+    echo "Done (with warning): macOS TCC blocked editing /etc/pam.d/sudo_local." >&2
+    echo "  Lock Screen / Admin Touch ID was installed, but sudo Touch ID needs Terminal/Installer" >&2
+    echo "  allowed in System Settings > Privacy & Security > App Management or Full Disk Access." >&2
+else
+    echo "Done!"
+    echo "  Test sudo:          sudo -k && sudo -v"
+fi
 if [[ "${WITH_SCREENSAVER}" -eq 1 ]]; then
     echo "  Test Lock Screen:   Control+Command+Q -> press Enter -> Touch ID on iPad"
     echo "  Test Admin Dialog:  Unlock a System Settings lock or install a .pkg -> Touch ID on iPad"

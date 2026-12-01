@@ -1,4 +1,6 @@
+import ApplicationServices
 import Foundation
+import IOKit.pwr_mgt
 import os
 import WDHostCore
 import WDSession
@@ -17,6 +19,13 @@ final class HostFleet: @unchecked Sendable {
     var options: HostController.Options { currentOptions.withLock { $0 } }
     let audioRouter = AudioRouter()
     let cameraBridge = CameraBridge()
+    let localAuthAutofill = LocalAuthAutofill()
+    let sshAgent = SSHAgentServer()
+    let clipboardSync = ClipboardSync()
+    private let touchIDHealthLock = OSAllocatedUnfairLock(initialState: (sudoConfigActive: true, screensaverRuleActive: true))
+    var touchIDHealth: (sudoConfigActive: Bool, screensaverRuleActive: Bool) {
+        touchIDHealthLock.withLock { $0 }
+    }
     private var pamBridge: PamBridgeServer?
     private let activeLockscreen = OSAllocatedUnfairLock<PamBridgeServer.LockscreenSession?>(initialState: nil)
     /// Pauses admin Touch ID when a stale `WiredDisplayAuth:admin` mechanism re-arms in a loop.
@@ -104,11 +113,38 @@ final class HostFleet: @unchecked Sendable {
                     replaced.resolve(PamBridgeServer.Response(status: 1, signature: []))
                 }
                 let allowWiFi = self.pamAllowWiFi
-                for controller in self.controllers {
-                    controller.pushLockscreenChallenge(
-                        requestID: session.requestID, service: session.service, username: session.username,
-                        reason: session.reason, nonce: session.nonce, allowWiFi: allowWiFi
-                    )
+                let snapshot = self.controllers
+                if session.service == "admin" {
+                    if snapshot.isEmpty {
+                        Log.info("pam: admin session #\(session.requestID) declined immediately (no iPad connected)")
+                        session.resolve(PamBridgeServer.Response(status: 2, signature: []))
+                        return
+                    }
+                    let group = DispatchGroup()
+                    let dispatched = OSAllocatedUnfairLock(initialState: 0)
+                    for controller in snapshot {
+                        group.enter()
+                        controller.pushLockscreenChallenge(
+                            requestID: session.requestID, service: session.service, username: session.username,
+                            reason: session.reason, nonce: session.nonce, allowWiFi: allowWiFi
+                        ) { sent in
+                            if sent { dispatched.withLock { $0 += 1 } }
+                            group.leave()
+                        }
+                    }
+                    group.notify(queue: DispatchQueue.global(qos: .userInitiated)) {
+                        if dispatched.withLock({ $0 }) == 0 {
+                            Log.info("pam: admin session #\(session.requestID) declined immediately (no eligible iPad ready)")
+                            session.resolve(PamBridgeServer.Response(status: 2, signature: []))
+                        }
+                    }
+                } else {
+                    for controller in snapshot {
+                        controller.pushLockscreenChallenge(
+                            requestID: session.requestID, service: session.service, username: session.username,
+                            reason: session.reason, nonce: session.nonce, allowWiFi: allowWiFi
+                        )
+                    }
                 }
             },
             onLockscreenEnd: { [weak self] requestID in
@@ -128,14 +164,91 @@ final class HostFleet: @unchecked Sendable {
         )
         bridge.start()
         pamBridge = bridge
+        localAuthAutofill.onCanAnswerBiometric = { [weak self] in
+            guard let self else { return false }
+            let allowWiFi = self.pamAllowWiFi
+            return self.controllers.contains { $0.canAnswerBiometric(allowWiFi: allowWiFi) }
+        }
+        localAuthAutofill.onHasActiveSystemAuth = { [weak self] in
+            guard let self else { return false }
+            return self.activeLockscreen.withLock { $0 != nil }
+        }
+        localAuthAutofill.onRequestBiometricAuth = { [weak self] request in
+            guard let self else { return (PamBridgeServer.Response(status: 2, signature: []), nil) }
+            let allowWiFi = self.pamAllowWiFi
+            for controller in self.controllers {
+                if let response = controller.requestBiometricAuth(request, allowWiFi: allowWiFi) {
+                    return (response, controller.biometricPublicKey)
+                }
+            }
+            return (PamBridgeServer.Response(status: 2, signature: []), nil)
+        }
+        localAuthAutofill.onChange = { [weak self] in
+            self?.changed()
+        }
+        localAuthAutofill.start()
+        sshAgent.onCanAnswerBiometric = localAuthAutofill.onCanAnswerBiometric
+        sshAgent.onRequestBiometricAuth = localAuthAutofill.onRequestBiometricAuth
+        sshAgent.onChange = { [weak self] in
+            self?.changed()
+        }
+        sshAgent.start()
+        clipboardSync.isScreenLocked = { [weak self] in
+            self?.controllers.first?.isScreenLocked ?? false
+        }
+        clipboardSync.onLocalCopy = { [weak self] text in
+            guard let self else { return }
+            for controller in self.controllers where controller.supportsClipboardSync {
+                controller.sendClipboardText(text)
+            }
+        }
+        refreshTouchIDHealth()
         if options.transportMode.allowsWiFi && controllers.isEmpty {
             add(serial: nil)
         }
         Thread.detachNewThread { [self] in watchDevices() }
     }
 
+    func refreshTouchIDHealth() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            let sudoContents = try? String(contentsOfFile: "/etc/pam.d/sudo_local", encoding: .utf8)
+            let sudoOK = TouchIDSetup.hasActiveSudoEntry(in: sudoContents)
+
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+            proc.arguments = ["authorizationdb", "read", "system.login.screensaver"]
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = FileHandle.nullDevice
+            var ssPlist: String?
+            if (try? proc.run()) != nil {
+                proc.waitUntilExit()
+                if proc.terminationStatus == 0 {
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                    ssPlist = String(data: data, encoding: .utf8)
+                }
+            }
+            let ssOK = TouchIDSetup.hasScreensaverRule(in: ssPlist)
+            let changed: Bool = self.touchIDHealthLock.withLock { st in
+                let prev = st
+                st = (sudoOK, ssOK)
+                return prev.sudoConfigActive != sudoOK || prev.screensaverRuleActive != ssOK
+            }
+            if !sudoOK || !ssOK {
+                Log.warn("touchid health: sudo_local=\(sudoOK), screensaver_rule=\(ssOK) (may have been reset by a macOS update)")
+            }
+            if changed {
+                self.changed()
+            }
+        }
+    }
+
     func stop() {
         stopping.withLock { $0 = true }
+        clipboardSync.stop()
+        sshAgent.stop()
+        localAuthAutofill.stop()
         pamBridge?.stop()
         pamBridge = nil
         for controller in controllers { controller.stop() }
@@ -219,12 +332,33 @@ final class HostFleet: @unchecked Sendable {
             self.changed()
         }
         controller.onSessionReady = { [weak self] readyController in
-            guard let self, let session = self.activeLockscreen.withLock({ $0 }),
+            guard let self else { return }
+            self.updateClipboardPeerCount()
+            readyController.sendMacLockState(readyController.isScreenLocked)
+            guard let session = self.activeLockscreen.withLock({ $0 }),
                   session.service == "lockscreen" else { return }
             readyController.pushLockscreenChallenge(
                 requestID: session.requestID, service: session.service, username: session.username,
                 reason: session.reason, nonce: session.nonce, allowWiFi: self.pamAllowWiFi
             )
+        }
+        controller.onClipboardTextReceived = { [weak self] text in
+            self?.clipboardSync.applyRemote(text)
+        }
+        controller.onRemoteUnlockRequested = { [weak self] requester in
+            guard let self else { return }
+            self.handleRemoteUnlock(from: requester)
+        }
+        controller.onSessionEnded = { [weak self] _ in
+            guard let self else { return }
+            self.updateClipboardPeerCount()
+            guard let session = self.activeLockscreen.withLock({ $0 }),
+                  session.service == "admin" else { return }
+            let allowWiFi = self.pamAllowWiFi
+            if !self.controllers.contains(where: { $0.canAnswerBiometric(allowWiFi: allowWiFi) }) {
+                Log.info("pam: admin session #\(session.requestID) declined (last eligible iPad disconnected)")
+                session.resolve(PamBridgeServer.Response(status: 2, signature: []))
+            }
         }
         controller.onLockscreenAuthResponse = { [weak self] requestID, status, signature in
             guard let self, let session = self.activeLockscreen.withLock({ $0 }), session.requestID == requestID else { return }
@@ -248,6 +382,39 @@ final class HostFleet: @unchecked Sendable {
         DispatchQueue.main.async { added?(controller) }
         controller.start()
         changed()
+    }
+
+    private func updateClipboardPeerCount() {
+        let count = controllers.filter { $0.supportsClipboardSync }.count
+        clipboardSync.setActivePeerCount(count)
+    }
+
+    /// Wakes the Mac display and arms `WiredDisplayAuth:unlock` when the user taps 1-tap "Unlock Mac" on the iPad.
+    private func handleRemoteUnlock(from requester: HostController) {
+        if let session = activeLockscreen.withLock({ $0 }), session.service == "lockscreen" {
+            requester.pushLockscreenChallenge(
+                requestID: session.requestID, service: session.service, username: session.username,
+                reason: session.reason, nonce: session.nonce, allowWiFi: pamAllowWiFi
+            )
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            var assertionID: IOPMAssertionID = 0
+            _ = IOPMAssertionDeclareUserActivity("WiredDisplay iPad remote unlock" as CFString,
+                                                 kIOPMUserActiveLocal, &assertionID)
+            guard AXIsProcessTrusted() else {
+                Log.warn("remote unlock: Accessibility permission not granted; press Enter on Mac to trigger Touch ID")
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.25)
+            let src = CGEventSource(stateID: .combinedSessionState)
+            if let down = CGEvent(keyboardEventSource: src, virtualKey: 0x24, keyDown: true),
+               let up = CGEvent(keyboardEventSource: src, virtualKey: 0x24, keyDown: false) {
+                down.post(tap: .cghidEventTap)
+                up.post(tap: .cghidEventTap)
+                Log.info("remote unlock: posted Return to arm WiredDisplayAuth:unlock")
+            }
+        }
     }
 
     private func remove(_ controller: HostController) {

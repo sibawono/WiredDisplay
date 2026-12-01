@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreMedia
+import CryptoKit
 import Foundation
 import Network
 import NetworkExtension
@@ -64,6 +65,8 @@ final class ConnectionModel {
     var cameraCenterStageSupported = false
     /// Non-nil while the Mac is at the Lock Screen waiting for Touch ID / Face ID unlock.
     var pendingUnlock: PendingUnlock?
+    /// True while the connected Mac's Lock Screen is active (enables 1-tap "Unlock Mac" pill).
+    var macLocked = false
 }
 
 /// Client side of a session (iPad). Listens on 127.0.0.1:9100; the Mac dials in
@@ -554,6 +557,7 @@ final class ClientSession: @unchecked Sendable {
             $0.streamConfig = nil
             $0.pairingCode = nil
             $0.pendingUnlock = nil
+            $0.macLocked = false
             $0.liveFPS = 0
             $0.liveLatencyMs = nil
             $0.lastError = reason
@@ -685,7 +689,15 @@ final class ClientSession: @unchecked Sendable {
                 ui { $0.macVolume = level; $0.macMuted = muted }
             case .authChallenge(let requestID, let service, let username, let reason, let nonce):
                 if service == "lockscreen" || service == "admin" {
-                    guard BiometricAuthKey.publicKey() != nil else { break }
+                    guard BiometricAuthKey.publicKey() != nil else {
+                        if service == "admin" {
+                            // Never leave macOS admin dialog hanging until timeout when this iPad has no enrolled key.
+                            send(stream: .control,
+                                 payload: SessionCodec.encode(.authResponse(requestID: requestID, status: 3, signature: [])),
+                                 on: current)
+                        }
+                        break
+                    }
                     if service == "admin",
                        ProcessInfo.processInfo.systemUptime - lastAdminCancelUptime < 15.0 {
                         // Just cancelled: say no at once. The Mac dialog waits for this answer, so
@@ -729,7 +741,11 @@ final class ClientSession: @unchecked Sendable {
                 onCameraKeyframeRequest?()
             case .hostNotice(let text):
                 ui { $0.hostNotice = text.isEmpty ? nil : text }
-            case .pong, .requestKeyframe, .audioRoute, .videoActive, .decodeFailed, .panelSize, .sleepMac, .authResponse, .biometricPublicKey:
+            case .clipboardText(let text):
+                applyRemoteClipboard(text)
+            case .macLockState(let locked):
+                ui { $0.macLocked = locked }
+            case .pong, .requestKeyframe, .audioRoute, .videoActive, .decodeFailed, .panelSize, .sleepMac, .authResponse, .biometricPublicKey, .requestUnlock:
                 break
             case .authHello, .authProof:
                 throw WireError.invalidValue("handshake message after handshake")
@@ -820,6 +836,7 @@ final class ClientSession: @unchecked Sendable {
         ui {
             if $0.pendingUnlock?.requestID == pending.requestID {
                 $0.pendingUnlock = nil
+            $0.macLocked = false
             }
         }
         Task.detached(priority: .userInitiated) { [weak self] in
@@ -847,6 +864,38 @@ final class ClientSession: @unchecked Sendable {
                     // User cancelled or failed Touch ID / Face ID while Mac is still locked: show fallback retry banner.
                     self.ui { $0.pendingUnlock = pending }
                 }
+            }
+        }
+    }
+
+    /// Sends 1-tap "Unlock Mac" request while the Mac's Lock Screen is active.
+    func requestRemoteUnlock() {
+        queue.async { [self] in
+            guard let current = connection, trustedPeer != nil else { return }
+            send(stream: .control, payload: SessionCodec.encode(.requestUnlock), on: current)
+        }
+    }
+
+    /// Sends local iPad clipboard text to the Mac (deduplicated against remote echo).
+    func sendLocalClipboardText(_ text: String) {
+        guard !text.isEmpty, text.utf8.count <= SessionConstants.maxClipboardBytes else { return }
+        let hash = Data(SHA256.hash(data: Data(text.utf8)))
+        queue.async { [self] in
+            guard hash != lastClipboardHash else { return }
+            lastClipboardHash = hash
+            guard let current = connection, trustedPeer != nil else { return }
+            send(stream: .control, payload: SessionCodec.encode(.clipboardText(text)), on: current)
+        }
+    }
+
+    private var lastClipboardHash = Data()
+
+    private func applyRemoteClipboard(_ text: String) {
+        guard !text.isEmpty, text.utf8.count <= SessionConstants.maxClipboardBytes else { return }
+        lastClipboardHash = Data(SHA256.hash(data: Data(text.utf8)))
+        DispatchQueue.main.async {
+            if UIPasteboard.general.string != text {
+                UIPasteboard.general.string = text
             }
         }
     }
