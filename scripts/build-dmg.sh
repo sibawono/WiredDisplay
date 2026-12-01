@@ -22,6 +22,23 @@ mkdir -p "$ROOT/.extras" dist
 INSTALL_DIR="$ROOT" ./scripts/build-host-app.sh >/dev/null
 ln -s /Applications "$ROOT/Applications"
 
+# Optional companion iPad IPA signer (SignRelay.app): pass SIGN_RELAY_APP=/path/to/SignRelay.app
+# to bundle a debug-stripped, ad-hoc-signed copy right inside the DMG so users can install the
+# iPad IPA without searching for third-party sideloading tools.
+if [[ -n "${SIGN_RELAY_APP:-}" ]]; then
+    if [[ ! -d "$SIGN_RELAY_APP" ]]; then
+        echo "error: SIGN_RELAY_APP not found: $SIGN_RELAY_APP" >&2
+        exit 1
+    fi
+    ditto "$SIGN_RELAY_APP" "$ROOT/SignRelay.app"
+    if [[ -f "$ROOT/SignRelay.app/Contents/MacOS/SignRelay" ]]; then
+        strip -S "$ROOT/SignRelay.app/Contents/MacOS/SignRelay" 2>/dev/null || true
+    fi
+    xattr -cr "$ROOT/SignRelay.app"
+    codesign --force --options runtime --timestamp=none --sign "$SIGN_IDENTITY" "$ROOT/SignRelay.app" >/dev/null 2>&1
+    codesign --verify --strict "$ROOT/SignRelay.app"
+fi
+
 # Extras, all prebuilt so the user's Mac needs no developer tools, in a hidden
 # .extras folder behind one installer and one uninstaller:
 # - the audio driver (HAL plug-in), built and signed by its own script;

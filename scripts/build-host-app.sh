@@ -25,8 +25,43 @@ cp "$BIN" "$APP/Contents/MacOS/WiredDisplayHost"
 # No debug map in shipped binaries: it holds absolute build paths (the
 # builder's home folder). Symbol names stay; only the debug entries go.
 strip -S "$APP/Contents/MacOS/WiredDisplayHost"
-mkdir -p "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/Resources/TouchID"
 cp macOSHost/Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns" # scripts/make-icons.sh
+
+# Bundle prebuilt Touch ID / Face ID PAM + AuthorizationPlugin modules and scripts
+# so users can install, repair, or uninstall directly from the menu-bar Touch ID tab.
+OUT="$APP/Contents/Resources/TouchID" ./scripts/build-pam-modules.sh >/dev/null 2>&1
+cp scripts/install-pam.sh scripts/uninstall-pam.sh "$APP/Contents/Resources/TouchID/"
+cat > "$APP/Contents/Resources/TouchID/InstallTouchID.command" <<'CMD'
+#!/bin/bash
+set -e
+DIR="$(cd "$(dirname "$0")" && pwd)"
+KEY="$HOME/Library/Caches/dev.wireddisplay.host/last_biometric_key.b64"
+echo "WiredDisplay — Install Touch ID / Face ID Integration"
+echo
+if [[ ! -s "$KEY" ]]; then
+    echo "No enrolled iPad biometric key found yet."
+    echo "Connect your iPad over USB-C, open Controls > More > Enroll Touch ID / Face ID Key, then run this again."
+    echo
+    exit 1
+fi
+echo "macOS will ask for your Mac password once to install the PAM and Lock Screen modules."
+sudo bash "$DIR/install-pam.sh" --prebuilt "$DIR"
+echo
+echo "Done. Re-open the WiredDisplay menu bar panel to see the updated status."
+CMD
+cat > "$APP/Contents/Resources/TouchID/UninstallTouchID.command" <<'CMD'
+#!/bin/bash
+set -e
+DIR="$(cd "$(dirname "$0")" && pwd)"
+echo "WiredDisplay — Uninstall Touch ID / Face ID Integration"
+echo
+echo "macOS will ask for your Mac password once to remove the PAM and Lock Screen modules and restore original rules."
+sudo bash "$DIR/uninstall-pam.sh"
+echo
+echo "Done. Re-open the WiredDisplay menu bar panel to see the updated status."
+CMD
+chmod +x "$APP/Contents/Resources/TouchID/InstallTouchID.command" "$APP/Contents/Resources/TouchID/UninstallTouchID.command"
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -39,8 +74,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>WiredDisplayHost</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.5.8</string>
-  <key>CFBundleVersion</key><string>19</string>
+  <key>CFBundleShortVersionString</key><string>0.5.9</string>
+  <key>CFBundleVersion</key><string>20</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>

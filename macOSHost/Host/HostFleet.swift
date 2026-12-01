@@ -108,42 +108,37 @@ final class HostFleet: @unchecked Sendable {
                     defer { current = session }
                     return current
                 }
-                // The iPad answers only the newest request, so an older admin one gets a "no".
-                if let replaced, replaced.service == "admin" {
+                // The iPad answers only the newest request, so any superseded session gets a "no" right away.
+                if let replaced {
                     replaced.resolve(PamBridgeServer.Response(status: 1, signature: []))
                 }
                 let allowWiFi = self.pamAllowWiFi
                 let snapshot = self.controllers
-                if session.service == "admin" {
-                    if snapshot.isEmpty {
-                        Log.info("pam: admin session #\(session.requestID) declined immediately (no iPad connected)")
+                if snapshot.isEmpty {
+                    Log.info("pam: \(session.service) session #\(session.requestID) declined immediately (no iPad connected)")
+                    session.resolve(PamBridgeServer.Response(status: 2, signature: []))
+                    return
+                }
+                let group = DispatchGroup()
+                let dispatched = OSAllocatedUnfairLock(initialState: 0)
+                for controller in snapshot {
+                    if Self.hasMismatchedBiometricKey(controller: controller, username: session.username) {
+                        Log.warn("pam: skipping \(session.service) prompt on iPad (enrolled key changed; run Install Extras again)")
+                        continue
+                    }
+                    group.enter()
+                    controller.pushLockscreenChallenge(
+                        requestID: session.requestID, service: session.service, username: session.username,
+                        reason: session.reason, nonce: session.nonce, allowWiFi: allowWiFi
+                    ) { sent in
+                        if sent { dispatched.withLock { $0 += 1 } }
+                        group.leave()
+                    }
+                }
+                group.notify(queue: DispatchQueue.global(qos: .userInitiated)) {
+                    if dispatched.withLock({ $0 }) == 0 {
+                        Log.info("pam: \(session.service) session #\(session.requestID) declined immediately (no eligible iPad with matching key)")
                         session.resolve(PamBridgeServer.Response(status: 2, signature: []))
-                        return
-                    }
-                    let group = DispatchGroup()
-                    let dispatched = OSAllocatedUnfairLock(initialState: 0)
-                    for controller in snapshot {
-                        group.enter()
-                        controller.pushLockscreenChallenge(
-                            requestID: session.requestID, service: session.service, username: session.username,
-                            reason: session.reason, nonce: session.nonce, allowWiFi: allowWiFi
-                        ) { sent in
-                            if sent { dispatched.withLock { $0 += 1 } }
-                            group.leave()
-                        }
-                    }
-                    group.notify(queue: DispatchQueue.global(qos: .userInitiated)) {
-                        if dispatched.withLock({ $0 }) == 0 {
-                            Log.info("pam: admin session #\(session.requestID) declined immediately (no eligible iPad ready)")
-                            session.resolve(PamBridgeServer.Response(status: 2, signature: []))
-                        }
-                    }
-                } else {
-                    for controller in snapshot {
-                        controller.pushLockscreenChallenge(
-                            requestID: session.requestID, service: session.service, username: session.username,
-                            reason: session.reason, nonce: session.nonce, allowWiFi: allowWiFi
-                        )
                     }
                 }
             },
@@ -235,7 +230,9 @@ final class HostFleet: @unchecked Sendable {
                 st = (sudoOK, ssOK)
                 return prev.sudoConfigActive != sudoOK || prev.screensaverRuleActive != ssOK
             }
-            if !sudoOK || !ssOK {
+            let hasAnyBinary = FileManager.default.fileExists(atPath: "/usr/local/lib/pam/pam_wireddisplay.so")
+                || FileManager.default.fileExists(atPath: "/Library/Security/SecurityAgentPlugins/WiredDisplayAuth.bundle")
+            if hasAnyBinary && (!sudoOK || !ssOK) {
                 Log.warn("touchid health: sudo_local=\(sudoOK), screensaver_rule=\(ssOK) (may have been reset by a macOS update)")
             }
             if changed {
@@ -337,6 +334,10 @@ final class HostFleet: @unchecked Sendable {
             readyController.sendMacLockState(readyController.isScreenLocked)
             guard let session = self.activeLockscreen.withLock({ $0 }),
                   session.service == "lockscreen" else { return }
+            if Self.hasMismatchedBiometricKey(controller: readyController, username: session.username) {
+                Log.warn("pam: skipping lockscreen prompt on reconnected iPad (enrolled key changed; run Install Extras again)")
+                return
+            }
             readyController.pushLockscreenChallenge(
                 requestID: session.requestID, service: session.service, username: session.username,
                 reason: session.reason, nonce: session.nonce, allowWiFi: self.pamAllowWiFi
@@ -344,6 +345,9 @@ final class HostFleet: @unchecked Sendable {
         }
         controller.onClipboardTextReceived = { [weak self] text in
             self?.clipboardSync.applyRemote(text)
+        }
+        controller.onBiometricKeyChanged = { [weak self] in
+            self?.changed()
         }
         controller.onRemoteUnlockRequested = { [weak self] requester in
             guard let self else { return }
@@ -353,18 +357,17 @@ final class HostFleet: @unchecked Sendable {
             guard let self else { return }
             self.updateClipboardPeerCount()
             guard let session = self.activeLockscreen.withLock({ $0 }),
-                  session.service == "admin" else { return }
+                  session.service == "admin" || session.service == "lockscreen" else { return }
             let allowWiFi = self.pamAllowWiFi
             if !self.controllers.contains(where: { $0.canAnswerBiometric(allowWiFi: allowWiFi) }) {
-                Log.info("pam: admin session #\(session.requestID) declined (last eligible iPad disconnected)")
+                Log.info("pam: \(session.service) session #\(session.requestID) declined (last eligible iPad disconnected)")
                 session.resolve(PamBridgeServer.Response(status: 2, signature: []))
             }
         }
         controller.onLockscreenAuthResponse = { [weak self] requestID, status, signature in
             guard let self, let session = self.activeLockscreen.withLock({ $0 }), session.requestID == requestID else { return }
-            // Lock Screen keeps waiting after a cancel (the iPad offers Retry); an admin dialog
-            // gets the "no" so macOS falls back to its password dialog right away.
-            guard status == 0 || session.service == "admin" else { return }
+            // Resolve on any answer (approved, cancelled, unavailable, unenrolled) for BOTH admin
+            // and lockscreen so authd immediately falls back to the Mac password when not approved.
             session.resolve(PamBridgeServer.Response(status: status, signature: signature))
         }
         let appended: Bool = lock.withLock {
@@ -382,6 +385,18 @@ final class HostFleet: @unchecked Sendable {
         DispatchQueue.main.async { added?(controller) }
         controller.start()
         changed()
+    }
+
+    private static func hasMismatchedBiometricKey(controller: HostController, username: String) -> Bool {
+        guard let installedKeyB64 = (try? String(
+            contentsOfFile: "/Library/Application Support/WiredDisplay/pam_keys/\(username).pub",
+            encoding: .utf8
+        ))?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !installedKeyB64.isEmpty,
+              let bioKey = controller.biometricPublicKey else {
+            return false
+        }
+        return Data(bioKey).base64EncodedString() != installedKeyB64
     }
 
     private func updateClipboardPeerCount() {

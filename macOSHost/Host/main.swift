@@ -181,6 +181,7 @@ final class StatusMenu: NSObject {
 
     private func panelShown() {
         fleet?.cameraBridge.refreshAvailability()
+        fleet?.refreshTouchIDHealth()
         refresh()
         let window = popover.window
         let screen = window?.screen
@@ -444,6 +445,12 @@ final class StatusMenu: NSObject {
             fleet.refreshTouchIDHealth()
             self?.refresh()
         }
+        a.installTouchID = { [weak self] in
+            self?.runBundledTouchIDScript("InstallTouchID.command")
+        }
+        a.uninstallTouchID = { [weak self] in
+            self?.runBundledTouchIDScript("UninstallTouchID.command")
+        }
         a.showLog = {
             let log = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/WiredDisplayHost.log")
             NSWorkspace.shared.open([log], withApplicationAt: URL(fileURLWithPath: "/System/Applications/Utilities/Console.app"),
@@ -564,6 +571,20 @@ final class StatusMenu: NSObject {
         }
         fleet?.audioRouter.handBackBeforeQuit()
         if exitAfter { exit(0) }
+    }
+
+    private func runBundledTouchIDScript(_ scriptName: String) {
+        popover.performClose()
+        guard let url = Bundle.main.resourceURL?.appendingPathComponent("TouchID/\(scriptName)"),
+              FileManager.default.isExecutableFile(atPath: url.path) else {
+            let alert = NSAlert()
+            alert.messageText = "Touch ID installer not found in app bundle"
+            alert.informativeText = "Re-install WiredDisplayHost.app or run Install Extras from the WiredDisplay DMG."
+            alert.alertStyle = .warning
+            alert.runModal()
+            return
+        }
+        NSWorkspace.shared.open(url)
     }
 
     private func quit() {

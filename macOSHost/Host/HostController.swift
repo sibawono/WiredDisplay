@@ -186,6 +186,8 @@ final class HostController: @unchecked Sendable {
     var onLockscreenAuthResponse: (@Sendable (UInt32, UInt8, [UInt8]) -> Void)?
     /// Called when the iPad sends UTF-8 clipboard text (only when client negotiated `.clipboardSync`).
     var onClipboardTextReceived: (@Sendable (String) -> Void)?
+    /// Called when the iPad sends or updates its Touch ID / Face ID public key.
+    var onBiometricKeyChanged: (@Sendable () -> Void)?
     /// Called when the user taps 1-tap "Unlock Mac" on the iPad while the Mac is locked.
     var onRemoteUnlockRequested: (@Sendable (HostController) -> Void)?
 
@@ -2237,6 +2239,7 @@ final class HostController: @unchecked Sendable {
             biometricKeyLock.withLock { $0 = key }
             PamBridgeServer.recordBiometricPublicKey(key)
             Log.info("pam: received iPad biometric public key (fingerprint \(SecureChannel.fingerprint(key)))")
+            onBiometricKeyChanged?()
         case .authChallenge:
             socket.close("protocol error: unexpected authChallenge from client")
         case .cameraState(let enabled, let centerStage):

@@ -690,12 +690,10 @@ final class ClientSession: @unchecked Sendable {
             case .authChallenge(let requestID, let service, let username, let reason, let nonce):
                 if service == "lockscreen" || service == "admin" {
                     guard BiometricAuthKey.publicKey() != nil else {
-                        if service == "admin" {
-                            // Never leave macOS admin dialog hanging until timeout when this iPad has no enrolled key.
-                            send(stream: .control,
-                                 payload: SessionCodec.encode(.authResponse(requestID: requestID, status: 3, signature: [])),
-                                 on: current)
-                        }
+                        // Never leave Lock Screen or macOS admin dialog hanging until timeout when this iPad has no enrolled key.
+                        send(stream: .control,
+                             payload: SessionCodec.encode(.authResponse(requestID: requestID, status: 3, signature: [])),
+                             on: current)
                         break
                     }
                     if service == "admin",
@@ -852,17 +850,18 @@ final class ClientSession: @unchecked Sendable {
                     self.send(stream: .control,
                               payload: SessionCodec.encode(.authResponse(requestID: pending.requestID, status: 0, signature: signature)),
                               on: current)
-                } else if pending.service == "admin" {
-                    // An admin dialog waits on this answer: say no now, so the Mac shows its
-                    // own password dialog at once instead of after the plugin's timeout.
+                } else {
+                    // Both admin dialogs and Lock Screen (sequential k-of-n: 1) wait on this answer:
+                    // reply immediately so macOS falls back to the Mac password without stalling.
                     self.activeLockscreenID = nil
-                    self.lastAdminCancelUptime = ProcessInfo.processInfo.systemUptime
+                    if pending.service == "admin" {
+                        self.lastAdminCancelUptime = ProcessInfo.processInfo.systemUptime
+                    } else {
+                        self.ui { $0.macLocked = true }
+                    }
                     self.send(stream: .control,
                               payload: SessionCodec.encode(.authResponse(requestID: pending.requestID, status: status, signature: [])),
                               on: current)
-                } else {
-                    // User cancelled or failed Touch ID / Face ID while Mac is still locked: show fallback retry banner.
-                    self.ui { $0.pendingUnlock = pending }
                 }
             }
         }

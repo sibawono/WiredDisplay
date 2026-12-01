@@ -30,6 +30,9 @@
 
 /// Admin requests give up after this long without an iPad answer, so macOS can show its own dialog.
 #define WD_ADMIN_TIMEOUT_SEC 60
+/// Lock Screen requests give up after this long without an iPad answer, so macOS always falls back
+/// to use-login-window-ui and can never hang the login spinner.
+#define WD_LOCKSCREEN_TIMEOUT_SEC 20
 /// Not in the public SDK. Observed on macOS 27: System Settings sets this bit on the request it
 /// sends after its own password sheet, so the password is already there for Apple's rule.
 #define WD_FLAG_AFTER_SHEET (1 << 6)
@@ -51,9 +54,10 @@ typedef struct {
     _Atomic int deactivating;
     /// 0 = open, 1 = deactivated, 2 = result sent: exactly one of Deactivate and SetResult wins.
     _Atomic int finished;
-    _Atomic int bridge_fd;
+    pthread_mutex_t fd_lock;
+    int bridge_fd;
     _Atomic int refcount;
-    /// Admin only: set by the timeout thread; the worker then declines.
+    /// Set by the timeout thread; the worker then declines immediately.
     _Atomic int timed_out;
 } WDMechanism;
 
@@ -64,15 +68,44 @@ static os_log_t wd_log(void) {
     return log;
 }
 
+static void set_bridge_fd(WDMechanism *m, int fd) {
+    pthread_mutex_lock(&m->fd_lock);
+    m->bridge_fd = fd;
+    pthread_mutex_unlock(&m->fd_lock);
+}
+
+static void shutdown_bridge_fd(WDMechanism *m) {
+    pthread_mutex_lock(&m->fd_lock);
+    if (m->bridge_fd >= 0) {
+        shutdown(m->bridge_fd, SHUT_RDWR);
+    }
+    pthread_mutex_unlock(&m->fd_lock);
+}
+
+static void close_bridge_fd(WDMechanism *m) {
+    pthread_mutex_lock(&m->fd_lock);
+    int fd = m->bridge_fd;
+    m->bridge_fd = -1;
+    if (fd >= 0) {
+        close(fd);
+    }
+    pthread_mutex_unlock(&m->fd_lock);
+}
+
 static void mech_release(WDMechanism *m) {
     if (atomic_fetch_sub(&m->refcount, 1) == 1) {
+        pthread_mutex_destroy(&m->fd_lock);
         free(m);
     }
 }
 
-static int write_all_interruptible(int fd, const uint8_t *buf, size_t len, _Atomic int *deactivating) {
+static int should_stop(WDMechanism *m) {
+    return atomic_load(&m->deactivating) || atomic_load(&m->timed_out);
+}
+
+static int write_all_interruptible(int fd, const uint8_t *buf, size_t len, WDMechanism *m) {
     size_t sent = 0;
-    while (sent < len && !atomic_load(deactivating)) {
+    while (sent < len && !should_stop(m)) {
         ssize_t n = write(fd, buf + sent, len - sent);
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
@@ -86,9 +119,9 @@ static int write_all_interruptible(int fd, const uint8_t *buf, size_t len, _Atom
     return sent == len ? 0 : -1;
 }
 
-static int read_all_interruptible(int fd, uint8_t *buf, size_t len, _Atomic int *deactivating) {
+static int read_all_interruptible(int fd, uint8_t *buf, size_t len, WDMechanism *m) {
     size_t got = 0;
-    while (got < len && !atomic_load(deactivating)) {
+    while (got < len && !should_stop(m)) {
         struct pollfd pfd = {fd, POLLIN, 0};
         int pr = poll(&pfd, 1, 250);
         if (pr == 0) continue;
@@ -253,25 +286,39 @@ static int hint_is(WDMechanism *m, const char *key, const char *text) {
            (val->length == len || ((const char *)val->data)[len] == '\0');
 }
 
-/// Admin mechanism: give up so the next rule (Apple's original) decides. Waiting here instead
-/// would hold the whole request, since authd evaluates the wrapper's rules in order.
-static void admin_decline(WDMechanism *m, const char *why) {
+/// Give up so the next rule in `k-of-n: 1` (Apple's `use-login-window-ui` on Lock Screen, or
+/// Apple's original admin rule) decides immediately. `authd` evaluates `k-of-n: 1` rules in order,
+/// so sleeping without calling SetResult(Deny) would deadlock loginwindow or the admin dialog.
+static void decline_mechanism(WDMechanism *m, const char *why) {
     int open_state = 0;
     if (atomic_compare_exchange_strong(&m->finished, &open_state, 2)) {
-        os_log(wd_log(), "admin: declined (%{public}s); macOS's own rule decides", why);
+        os_log(wd_log(), "%{public}s: declined (%{public}s); macOS's own rule decides",
+               m->is_admin ? "admin" : "lockscreen", why);
         m->plugin->callbacks->SetResult(m->engine, kAuthorizationResultDeny);
     }
 }
 
-static void *admin_timeout_worker(void *arg) {
+/// True when the user has already typed a non-empty Mac password in the Lock Screen field.
+/// In that case we must immediately hand off to `use-login-window-ui` without touching the iPad.
+static int has_entered_password(WDMechanism *m) {
+    const AuthorizationValue *val = NULL;
+    AuthorizationContextFlags ctxFlags = 0;
+    if (m->plugin->callbacks->GetContextValue(m->engine, kAuthorizationEnvironmentPassword, &ctxFlags, &val) == errAuthorizationSuccess &&
+        val && val->data && val->length > 0 && ((const char *)val->data)[0] != '\0') {
+        return 1;
+    }
+    return 0;
+}
+
+static void *timeout_worker(void *arg) {
     WDMechanism *m = (WDMechanism *)arg;
-    for (int i = 0; i < WD_ADMIN_TIMEOUT_SEC * 4 && !atomic_load(&m->deactivating) && atomic_load(&m->finished) == 0; i++) {
+    int limit_sec = m->is_admin ? WD_ADMIN_TIMEOUT_SEC : WD_LOCKSCREEN_TIMEOUT_SEC;
+    for (int i = 0; i < limit_sec * 4 && !atomic_load(&m->deactivating) && atomic_load(&m->finished) == 0; i++) {
         usleep(250000);
     }
     if (!atomic_load(&m->deactivating) && atomic_load(&m->finished) == 0) {
         atomic_store(&m->timed_out, 1);
-        int fd = atomic_exchange(&m->bridge_fd, -1);
-        if (fd >= 0) shutdown(fd, SHUT_RDWR);
+        shutdown_bridge_fd(m);
     }
     mech_release(m);
     return NULL;
@@ -292,12 +339,12 @@ static void *unlock_worker(void *arg) {
         // System Settings leaves it out (flags 2) on a real click, and shows its own
         // password sheet only when this first request fails.
         if (flags >= 0 && (flags & kAuthorizationFlagExtendRights) == 0) {
-            admin_decline(m, "request cannot extend rights");
+            decline_mechanism(m, "request cannot extend rights");
             mech_release(m);
             return NULL;
         }
         if (flags >= 0 && (flags & WD_FLAG_AFTER_SHEET) != 0) {
-            admin_decline(m, "the Mac password sheet already answered");
+            decline_mechanism(m, "the Mac password sheet already answered");
             mech_release(m);
             return NULL;
         }
@@ -305,42 +352,42 @@ static void *unlock_worker(void *arg) {
         // com.apple.DiskManagement.reserveKEK (disk encryption), needs the Mac password, so
         // Touch ID would only add steps around the password sheet.
         if (hint_is(m, "client-path", WD_PRIVACY_PANE_PATH)) {
-            admin_decline(m, "Privacy & Security needs the Mac password");
+            decline_mechanism(m, "Privacy & Security needs the Mac password");
             mech_release(m);
             return NULL;
         }
         if (hint_is(m, "client-path", WD_USERS_PANE_PATH)) {
-            admin_decline(m, "Users & Groups already prompted for the Mac password");
+            decline_mechanism(m, "Users & Groups already prompted for the Mac password");
             mech_release(m);
             return NULL;
         }
+    } else if (has_entered_password(m)) {
+        // User typed their Mac password on the Lock Screen: hand off to use-login-window-ui in <1 ms.
+        decline_mechanism(m, "Mac password entered");
+        mech_release(m);
+        return NULL;
     }
 
     if (resolve_console_user(m, username, &uid, &gid, home_dir) != 0 ||
         (m->is_admin && !is_console_user(uid)) ||
         (m->is_admin && !is_user_in_admin_group(username, gid)) ||
         wd_load_enrolled_pubkey(username, pubkey) != 0) {
-        if (m->is_admin) {
-            admin_decline(m, "not an enrolled admin console user");
-            mech_release(m);
-            return NULL;
-        }
-        // Lock Screen: not enrolled, stay passive until deactivated.
-        while (!atomic_load(&m->deactivating)) usleep(250000);
+        decline_mechanism(m, m->is_admin ? "not an enrolled admin console user" : "not an enrolled console user");
         mech_release(m);
         return NULL;
     }
 
-    if (m->is_admin) {
-        atomic_fetch_add(&m->refcount, 1);
-        pthread_t th;
-        if (pthread_create(&th, NULL, admin_timeout_worker, m) == 0) {
-            pthread_detach(th);
-        } else {
-            mech_release(m);
-        }
+    // Hard timeout for BOTH admin and lockscreen so authd can never hang indefinitely.
+    atomic_fetch_add(&m->refcount, 1);
+    pthread_t th;
+    if (pthread_create(&th, NULL, timeout_worker, m) == 0) {
+        pthread_detach(th);
+    } else {
+        mech_release(m);
     }
+
     int connect_failures = 0;
+    const int max_connect_failures = m->is_admin ? 4 : 2;
 
     const char *service = m->is_admin ? "admin" : "lockscreen";
     size_t svc_len = strlen(service);
@@ -350,28 +397,26 @@ static void *unlock_worker(void *arg) {
     size_t rsn_len = strlen(reason);
 
     while (!atomic_load(&m->deactivating)) {
-        if (m->is_admin && atomic_load(&m->timed_out)) {
-            admin_decline(m, "no answer from the iPad in time");
+        if (atomic_load(&m->timed_out)) {
+            decline_mechanism(m, "no answer from the iPad in time");
             break;
         }
         int fd = connect_bridge(home_dir, uid);
         if (fd < 0) {
-            // Host not running or no bridge: after ~2 s let macOS ask for the password.
-            if (m->is_admin && ++connect_failures >= 4) {
-                admin_decline(m, "WiredDisplay host not reachable");
+            if (++connect_failures >= max_connect_failures) {
+                decline_mechanism(m, "WiredDisplay host not reachable");
                 break;
             }
-            usleep(500000);
+            usleep(m->is_admin ? 500000 : 250000);
             continue;
         }
-        atomic_store(&m->bridge_fd, fd);
+        set_bridge_fd(m, fd);
 
         uint8_t nonce[WD_NONCE_LEN];
         if (SecRandomCopyBytes(kSecRandomDefault, WD_NONCE_LEN, nonce) != errSecSuccess) {
-            atomic_store(&m->bridge_fd, -1);
-            close(fd);
-            usleep(500000);
-            continue;
+            close_bridge_fd(m);
+            decline_mechanism(m, "SecRandomCopyBytes failed");
+            break;
         }
 
         uint8_t req[1 + 2 + 64 + 2 + 64 + 2 + 128 + 1 + WD_NONCE_LEN];
@@ -386,23 +431,21 @@ static void *unlock_worker(void *arg) {
         req[off++] = WD_NONCE_LEN;
         memcpy(req + off, nonce, WD_NONCE_LEN); off += WD_NONCE_LEN;
 
-        if (write_all_interruptible(fd, req, off, &m->deactivating) != 0) {
-            atomic_store(&m->bridge_fd, -1);
-            close(fd);
-            usleep(500000);
-            continue;
+        if (write_all_interruptible(fd, req, off, m) != 0) {
+            close_bridge_fd(m);
+            if (!atomic_load(&m->deactivating)) {
+                decline_mechanism(m, atomic_load(&m->timed_out) ? "no answer from the iPad in time" : "bridge write failed");
+            }
+            break;
         }
 
         uint8_t hdr[3];
-        if (read_all_interruptible(fd, hdr, 3, &m->deactivating) != 0) {
-            atomic_store(&m->bridge_fd, -1);
-            close(fd);
-            if (m->is_admin && atomic_load(&m->timed_out)) {
-                admin_decline(m, "no answer from the iPad in time");
-                break;
+        if (read_all_interruptible(fd, hdr, 3, m) != 0) {
+            close_bridge_fd(m);
+            if (!atomic_load(&m->deactivating)) {
+                decline_mechanism(m, atomic_load(&m->timed_out) ? "no answer from the iPad in time" : "bridge closed before reply");
             }
-            usleep(500000);
-            continue;
+            break;
         }
 
         uint8_t status = hdr[0];
@@ -410,12 +453,11 @@ static void *unlock_worker(void *arg) {
         uint8_t sig[WD_MAX_SIG_LEN];
         int got_sig = 0;
         if (status == 0 && sig_len > 0 && sig_len <= WD_MAX_SIG_LEN) {
-            if (read_all_interruptible(fd, sig, sig_len, &m->deactivating) == 0) {
+            if (read_all_interruptible(fd, sig, sig_len, m) == 0) {
                 got_sig = 1;
             }
         }
-        atomic_store(&m->bridge_fd, -1);
-        close(fd);
+        close_bridge_fd(m);
 
         if (atomic_load(&m->deactivating)) break;
 
@@ -443,15 +485,15 @@ static void *unlock_worker(void *arg) {
                 return NULL;
             }
         }
-        if (m->is_admin) {
-            // Cancelled on the iPad or a bad signature: hand over to the Mac password dialog.
-            admin_decline(m, got_sig ? "signature did not verify" : "cancelled or failed on the iPad");
-            break;
-        }
-        // Lock Screen: do not spam Touch ID in a tight loop; stay passive until macOS
-        // deactivates this mechanism (Mac password still works).
-        while (!atomic_load(&m->deactivating)) usleep(250000);
+        // Cancelled, unavailable, or key mismatch: decline immediately so macOS's own rule
+        // (use-login-window-ui on Lock Screen, or Mac password dialog for admin) takes over.
+        decline_mechanism(m, got_sig ? "signature did not verify (key mismatch)" : "cancelled or unavailable on the iPad");
         break;
+    }
+
+    // Safety net: never exit unlock_worker without resolving the mechanism unless deactivated.
+    if (!atomic_load(&m->deactivating) && atomic_load(&m->finished) == 0) {
+        decline_mechanism(m, "fallback exit");
     }
 
     mech_release(m);
@@ -474,7 +516,8 @@ static OSStatus MechanismCreate(AuthorizationPluginRef inPlugin,
     m->is_admin = (mechanismId && strcmp(mechanismId, "admin") == 0) ? 1 : 0;
     atomic_init(&m->deactivating, 0);
     atomic_init(&m->finished, 0);
-    atomic_init(&m->bridge_fd, -1);
+    pthread_mutex_init(&m->fd_lock, NULL);
+    m->bridge_fd = -1;
     atomic_init(&m->refcount, 1);
     atomic_init(&m->timed_out, 0);
     *outMechanism = m;
@@ -483,7 +526,8 @@ static OSStatus MechanismCreate(AuthorizationPluginRef inPlugin,
 
 static OSStatus MechanismInvoke(AuthorizationMechanismRef inMechanism) {
     WDMechanism *m = (WDMechanism *)inMechanism;
-    // authd may invoke the same mechanism again (a retry): each run must be able to answer.
+    // authd may invoke the same mechanism again (a retry): reset every per-run flag cleanly.
+    atomic_store(&m->deactivating, 0);
     atomic_store(&m->finished, 0);
     atomic_store(&m->timed_out, 0);
     atomic_fetch_add(&m->refcount, 1);
@@ -505,10 +549,7 @@ static OSStatus MechanismDeactivate(AuthorizationMechanismRef inMechanism) {
     int open_state = 0;
     atomic_compare_exchange_strong(&m->finished, &open_state, 1);
     atomic_store(&m->deactivating, 1);
-    int fd = atomic_exchange(&m->bridge_fd, -1);
-    if (fd >= 0) {
-        shutdown(fd, SHUT_RDWR);
-    }
+    shutdown_bridge_fd(m);
     return m->plugin->callbacks->DidDeactivate(m->engine);
 }
 
@@ -517,10 +558,7 @@ static OSStatus MechanismDestroy(AuthorizationMechanismRef inMechanism) {
     int open_state = 0;
     atomic_compare_exchange_strong(&m->finished, &open_state, 1);
     atomic_store(&m->deactivating, 1);
-    int fd = atomic_exchange(&m->bridge_fd, -1);
-    if (fd >= 0) {
-        shutdown(fd, SHUT_RDWR);
-    }
+    shutdown_bridge_fd(m);
     mech_release(m);
     return errAuthorizationSuccess;
 }

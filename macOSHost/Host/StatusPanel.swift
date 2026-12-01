@@ -117,6 +117,8 @@ struct PanelActions {
     var copySSHPublicKey: () -> Void = {}
     var copySSHAuthSock: () -> Void = {}
     var recheckTouchIDHealth: () -> Void = {}
+    var installTouchID: () -> Void = {}
+    var uninstallTouchID: () -> Void = {}
     var showLog: () -> Void = {}
     var quit: () -> Void = {}
 }
@@ -596,19 +598,51 @@ struct StatusPanelView: View {
                                "iPad key \($0) · \(s.pamAllowWiFi ? "USB-C + Wi-Fi" : "USB-C only")"
                            } ?? "Uses your iPad's Secure Enclave only (never stores your Mac password)",
                            on: s.touchID.status == .installed)
-                if case .partial(let missing) = s.touchID.status,
-                   missing.contains(.sudoConfig) || missing.contains(.screensaverRule) {
+                if case .keyChanged = s.touchID.status {
                     Label {
-                        Text("A macOS update may have reset your Touch ID configuration. Run Install Extras again.")
+                        Text("Your iPad has a new biometric key (from reinstalling or re-enrolling). Re-install to activate the new key.")
                             .foregroundStyle(Color.caption)
                     } icon: {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     }
                     .font(.system(size: 11))
                     .fixedSize(horizontal: false, vertical: true)
-                    Button("Re-check Status", action: model.actions.recheckTouchIDHealth)
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                } else if case .partial(let missing) = s.touchID.status {
+                    Label {
+                        Text(missing.contains(.sudoConfig) || missing.contains(.screensaverRule)
+                             ? "A macOS update or partial uninstall reset your Touch ID configuration. Re-install to repair, or uninstall to remove completely."
+                             : "Touch ID setup is incomplete. Install to finish setup, or uninstall to clean up.")
+                            .foregroundStyle(Color.caption)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                    .font(.system(size: 11))
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 8) {
+                    switch s.touchID.status {
+                    case .notInstalled:
+                        Button("Install Touch ID…", action: model.actions.installTouchID)
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                    case .partial, .keyChanged:
+                        Button("Install / Repair…", action: model.actions.installTouchID)
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        Button("Uninstall…", role: .destructive, action: model.actions.uninstallTouchID)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        Button("Re-check", action: model.actions.recheckTouchIDHealth)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    case .installed:
+                        Button("Uninstall…", role: .destructive, action: model.actions.uninstallTouchID)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        Button("Re-check", action: model.actions.recheckTouchIDHealth)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
                 }
                 if s.adminTouchIDPaused {
                     Label {
