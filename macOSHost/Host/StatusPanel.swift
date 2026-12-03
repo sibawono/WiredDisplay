@@ -37,6 +37,7 @@ struct PanelSnapshot {
     var displaySpaceError = false
     var pixels: String?
     var encoding: String?
+    var liveTelemetry: String?
     var limitNote: String?
     var canResetDecodeLimits = false
     var brightness: Float?
@@ -126,7 +127,7 @@ struct PanelActions {
 @MainActor
 final class PanelModel: ObservableObject {
     enum Tab: String, CaseIterable, Identifiable {
-        case display, input, audio, camera, touchID, security, general
+        case display, input, audio, camera, security, general
         var id: String { rawValue }
         var symbol: String {
             switch self {
@@ -134,8 +135,7 @@ final class PanelModel: ObservableObject {
             case .input: return "keyboard"
             case .audio: return "speaker.wave.2"
             case .camera: return "video"
-            case .touchID: return "touchid"
-            case .security: return "lock.shield"
+            case .security: return "touchid"
             case .general: return "gearshape"
             }
         }
@@ -145,8 +145,7 @@ final class PanelModel: ObservableObject {
             case .input: return "Input"
             case .audio: return "Audio"
             case .camera: return "Camera"
-            case .touchID: return "Touch ID & Face ID"
-            case .security: return "Security"
+            case .security: return "Touch ID & Security"
             case .general: return "General"
             }
         }
@@ -159,6 +158,11 @@ final class PanelModel: ObservableObject {
 
 struct StatusPanelView: View {
     @ObservedObject var model: PanelModel
+    @State private var hoveredTab: PanelModel.Tab?
+    @FocusState private var focusedTab: PanelModel.Tab?
+    @State private var showLocalAuthDetails = false
+    @State private var copiedSSHKey = false
+    @State private var copiedSSHSock = false
 
     private var s: PanelSnapshot { model.snapshot }
 
@@ -174,7 +178,13 @@ struct StatusPanelView: View {
                 Text(model.tab.title) // bold 15 pt counts as large text (3:1) on the glass
                     .font(.system(size: 15, weight: .bold))
                     .padding(.leading, 4)
-                content
+                ViewThatFits(in: .vertical) {
+                    content
+                    ScrollView {
+                        content
+                    }
+                    .scrollIndicators(.automatic)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             footer
@@ -212,25 +222,42 @@ struct StatusPanelView: View {
         .groupBox()
     }
 
-    /// macOS 27 kit "Utility Panel Tab Bar" (Toolbars page): 44 x 30 pt
-    /// buttons side by side with no track; the selected one stands on a
-    /// small Liquid Glass plate (9 pt corners), glyphs keep the label colour.
-    /// Switching is instant, with no animation (user request).
+    /// 6-tab utility panel bar: 48 x 30 pt targets with hover feedback, keyboard focus ring,
+    /// and a crisp semantic selection plate (avoiding nested glass-on-glass).
     private var tabBar: some View {
         HStack(spacing: 0) {
             ForEach(PanelModel.Tab.allCases) { tab in
                 let selected = model.tab == tab
+                let hovered = hoveredTab == tab
+                let focused = focusedTab == tab
                 Button { model.tab = tab } label: {
                     Image(systemName: tab.symbol)
-                        .font(.system(size: 14.5))
-                        .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.7))
-                        .frame(width: 40, height: 30)
-                        .background { if selected { GlassPlate() } }
-                        // Even spacing across the panel width (user request: balanced layout).
+                        .font(.system(size: 14.5, weight: selected ? .semibold : .regular))
+                        .foregroundStyle(Color.primary.opacity(selected ? 1 : (hovered ? 0.9 : 0.7)))
+                        .frame(width: 48, height: 30)
+                        .background {
+                            if selected {
+                                GlassPlate()
+                            } else if hovered {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(Color.primary.opacity(0.08))
+                            }
+                        }
+                        .overlay {
+                            if focused {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 2)
+                            }
+                        }
                         .frame(maxWidth: .infinity)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .focused($focusedTab, equals: tab)
+                .onHover { isOver in
+                    hoveredTab = isOver ? tab : (hoveredTab == tab ? nil : hoveredTab)
+                }
                 .help(tab.title)
                 .accessibilityLabel(tab.title)
                 .accessibilityAddTraits(selected ? .isSelected : [])
@@ -246,7 +273,6 @@ struct StatusPanelView: View {
         case .input: inputTab
         case .audio: audioTab
         case .camera: cameraTab
-        case .touchID: touchIDTab
         case .security: securityTab
         case .general: generalTab
         }
@@ -285,7 +311,8 @@ struct StatusPanelView: View {
                     if let encoding = s.encoding {
                         CardDivider()
                         HStack(alignment: .center, spacing: 8) {
-                            InfoLine(symbol: "film", title: encoding, detail: s.limitNote)
+                            let detailText = [s.liveTelemetry, s.limitNote].compactMap { $0 }.joined(separator: " · ")
+                            InfoLine(symbol: "film", title: encoding, detail: detailText.isEmpty ? nil : detailText)
                             if s.canResetDecodeLimits {
                                 Spacer(minLength: 4)
                                 Button("Reset") {
@@ -557,39 +584,6 @@ struct StatusPanelView: View {
 
     private var securityTab: some View {
         VStack(spacing: 8) {
-            if let code = s.connectionCode {
-                Card {
-                    Text("Connection code").font(.system(size: 11, weight: .semibold))
-                    Text(code).font(.system(size: 22, weight: .semibold, design: .rounded)).monospacedDigit()
-                    Text("Matches the code on the iPad: this session is encrypted end to end.")
-                        .font(.system(size: 11)).foregroundStyle(Color.caption)
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Card {
-                Text("Paired iPads").font(.system(size: 11, weight: .semibold))
-                if s.paired.isEmpty {
-                    Text("None yet. The next iPad that connects pairs automatically.")
-                        .font(.system(size: 12)).foregroundStyle(Color.caption)
-                } else {
-                    ForEach(s.paired) { peer in
-                        InfoLine(symbol: "ipad.landscape", title: peer.name, detail: peer.detail)
-                    }
-                }
-                CardDivider()
-                Button(role: .destructive, action: model.actions.forgetPaired) {
-                    Label("Forget Paired iPads…", systemImage: "trash")
-                        .font(.system(size: 12))
-                }
-                .buttonStyle(.bordered)
-                .foregroundStyle(s.paired.isEmpty ? Color.secondary : Color.red)
-                .disabled(s.paired.isEmpty)
-            }
-        }
-    }
-
-    private var touchIDTab: some View {
-        VStack(spacing: 8) {
             Card {
                 Text("sudo, Lock Screen & Admin Dialogs").font(.system(size: 11, weight: .semibold))
                 StatusLine(symbol: s.touchID.status == .installed ? "touchid" : "lock.shield",
@@ -655,23 +649,17 @@ struct StatusPanelView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 }
                 CardDivider()
-                ToggleLine(title: "Allow over encrypted Wi-Fi",
+                ToggleLine(title: "Allow Over Encrypted Wi-Fi",
                            detail: s.pamAllowWiFi
                                ? "Approvals work over USB-C and encrypted local Wi-Fi"
                                : "USB-C cable required for sudo, Lock Screen and admin approval",
                            isOn: Binding(get: { s.pamAllowWiFi },
                                          set: { model.snapshot.pamAllowWiFi = $0; model.actions.setPamAllowWiFi($0) }))
-                CardDivider()
-                Text(s.touchID.status == .installed
-                     ? "After re-enrolling on the iPad, run Install Extras from the WiredDisplay disk image again."
-                     : "Enroll a key on the iPad (Controls › More), then run Install Extras from the WiredDisplay disk image.")
-                    .font(.system(size: 10.5)).foregroundStyle(Color.caption)
-                    .fixedSize(horizontal: false, vertical: true)
             }
             Card {
                 Text("Privacy, Settings & Passwords (Opt-In)").font(.system(size: 11, weight: .semibold))
                 ToggleLine(
-                    title: "Auto-fill Apple password sheets",
+                    title: "Auto-Fill Apple Password Sheets",
                     detail: Self.localAuthDetail(s.localAuthAutofillStatus),
                     isOn: Binding(
                         get: { s.localAuthAutofillEnabled },
@@ -711,19 +699,18 @@ struct StatusPanelView: View {
                     }
                 }
                 CardDivider()
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Why opt-in?")
-                        .font(.system(size: 10.5, weight: .semibold))
-                    Text("System Settings (Privacy & Security, Users & Groups), Apple Passwords, and Safari Passwords sheets bypass PAM and AuthorizationPlugin.")
-                        .font(.system(size: 10.5)).foregroundStyle(Color.caption)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text("How it works:")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .padding(.top, 2)
-                    Text("• Stores your verified Mac login password in this Mac's Keychain (this device only, removable anytime).\n• Requires Accessibility and targets only Apple-signed sheets (never web pages).\n• Prompts your iPad first; fills only after a valid Secure Enclave ECDSA P-256 signature.")
-                        .font(.system(size: 10.5)).foregroundStyle(Color.caption)
-                        .fixedSize(horizontal: false, vertical: true)
+                DisclosureGroup("Why opt-in & how it works", isExpanded: $showLocalAuthDetails) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("System Settings (Privacy & Security, Users & Groups), Apple Passwords, and Safari Passwords sheets bypass PAM and AuthorizationPlugin.")
+                            .font(.system(size: 10.5)).foregroundStyle(Color.caption)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("• Stores your verified Mac login password in this Mac's Keychain (this device only, removable anytime).\n• Requires Accessibility and targets only Apple-signed sheets (never web pages).\n• Prompts your iPad first; fills only after a valid Secure Enclave ECDSA P-256 signature.")
+                            .font(.system(size: 10.5)).foregroundStyle(Color.caption)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.top, 4)
                 }
+                .font(.system(size: 10.5, weight: .semibold))
             }
             Card {
                 Text("SSH & Git Signing (Opt-In)").font(.system(size: 11, weight: .semibold))
@@ -740,17 +727,54 @@ struct StatusPanelView: View {
                 if s.sshAgentEnabled {
                     CardDivider()
                     HStack(spacing: 8) {
-                        Button("Copy Public Key", action: model.actions.copySSHPublicKey)
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        Button("Copy SSH_AUTH_SOCK", action: model.actions.copySSHAuthSock)
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                        Button(copiedSSHKey ? "Copied ✓" : "Copy Public Key") {
+                            model.actions.copySSHPublicKey()
+                            copiedSSHKey = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copiedSSHKey = false }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        Button(copiedSSHSock ? "Copied ✓" : "Copy SSH_AUTH_SOCK") {
+                            model.actions.copySSHAuthSock()
+                            copiedSSHSock = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copiedSSHSock = false }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
                     Text("Uses a dedicated Ed25519 key in this Mac's Keychain; every sign request requires live iPad Touch ID / Face ID approval.")
                         .font(.system(size: 10.5)).foregroundStyle(Color.caption)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            }
+            if let code = s.connectionCode {
+                Card {
+                    Text("Connection Code").font(.system(size: 11, weight: .semibold))
+                    Text(code).font(.system(size: 20, weight: .semibold, design: .rounded)).monospacedDigit()
+                    Text("Matches the code on the iPad: this session is encrypted end to end.")
+                        .font(.system(size: 10.5)).foregroundStyle(Color.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Card {
+                Text("Paired iPads").font(.system(size: 11, weight: .semibold))
+                if s.paired.isEmpty {
+                    Text("None yet. The next iPad that connects pairs automatically.")
+                        .font(.system(size: 11.5)).foregroundStyle(Color.caption)
+                } else {
+                    ForEach(s.paired) { peer in
+                        InfoLine(symbol: "ipad.landscape", title: peer.name, detail: peer.detail)
+                    }
+                }
+                CardDivider()
+                Button(role: .destructive, action: model.actions.forgetPaired) {
+                    Label("Forget Paired iPads…", systemImage: "trash")
+                        .font(.system(size: 11.5))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .foregroundStyle(s.paired.isEmpty ? Color.secondary : Color.red)
+                .disabled(s.paired.isEmpty)
             }
         }
     }
@@ -1068,13 +1092,17 @@ extension QualityPreset {
 
 /// macOS 27 kit "Toggles - Switches" (medium): 54 x 24 track, a 32 x 20
 /// white knob; while pressed the knob becomes a 50 x 31 Liquid Glass lens
-/// that overflows the track and follows the finger. The system switch did not
-/// show this lens in the popover (user report), so it is drawn here.
+/// that overflows the track and follows the finger. Supports Full Keyboard
+/// Access, Reduce Motion, Reduce Transparency, and Increase Contrast.
 private struct KitSwitch: View {
     @Binding var isOn: Bool
     @State private var pressed = false
     @State private var dragX: CGFloat? // knob centre while dragging
+    @FocusState private var isFocused: Bool
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     private let track = CGSize(width: 54, height: 24)
     private let knob = CGSize(width: 32, height: 20)
@@ -1083,28 +1111,51 @@ private struct KitSwitch: View {
     var body: some View {
         let restX = isOn ? track.width - 2 - knob.width / 2 : 2 + knob.width / 2
         let x = min(max(dragX ?? restX, knob.width / 2), track.width - knob.width / 2)
+        let showLens = pressed && !reduceMotion && !reduceTransparency
         ZStack(alignment: .leading) {
             Capsule()
-                .fill(isOn ? Color(nsColor: .controlAccentColor) : Color.primary.opacity(0.1))
+                .fill(isOn ? Color(nsColor: .controlAccentColor) : Color.primary.opacity(contrast == .increased ? 0.18 : 0.1))
                 // The off track needs a 3:1 edge against the panel (WCAG 1.4.11).
-                .overlay(Capsule().strokeBorder(Color.primary.opacity(isOn ? 0 : 0.5), lineWidth: 1))
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(isOn ? (contrast == .increased ? 0.35 : 0) : (contrast == .increased ? 0.75 : 0.5)), lineWidth: 1))
                 .frame(width: track.width, height: track.height)
-            knobView
-                .frame(width: pressed ? lens.width : knob.width, height: pressed ? lens.height : knob.height)
+            knobView(showLens: showLens)
+                .frame(width: showLens ? lens.width : knob.width, height: showLens ? lens.height : knob.height)
                 .position(x: x, y: track.height / 2)
         }
         .frame(width: track.width, height: track.height)
+        .overlay {
+            if isFocused {
+                Capsule()
+                    .strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 2)
+                    .padding(-3)
+            }
+        }
         .opacity(enabled ? 1 : 0.5)
         .contentShape(Rectangle())
+        .focusable(enabled, interactions: .activate)
+        .focusEffectDisabled()
+        .focused($isFocused)
+        .onKeyPress(.space) {
+            guard enabled else { return .ignored }
+            withAnimation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.75)) { isOn.toggle() }
+            return .handled
+        }
+        .onKeyPress(.return) {
+            guard enabled else { return .ignored }
+            withAnimation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.75)) { isOn.toggle() }
+            return .handled
+        }
         .gesture(DragGesture(minimumDistance: 0)
             .onChanged { value in
-                withAnimation(.spring(response: 0.25, dampingFraction: 0.7)) { pressed = true }
+                guard enabled else { return }
+                withAnimation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.7)) { pressed = true }
                 if abs(value.translation.width) > 2 { dragX = restX + value.translation.width }
             }
             .onEnded { value in
+                guard enabled else { return }
                 let moved = abs(value.translation.width) > 2
                 let newValue = moved ? (restX + value.translation.width) > track.width / 2 : !isOn
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) {
+                withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.75)) {
                     pressed = false
                     dragX = nil
                     if newValue != isOn { isOn = newValue }
@@ -1116,8 +1167,8 @@ private struct KitSwitch: View {
         .accessibilityAction { isOn.toggle() }
     }
 
-    @ViewBuilder private var knobView: some View {
-        if pressed, #available(macOS 26.0, *) {
+    @ViewBuilder private func knobView(showLens: Bool) -> some View {
+        if showLens, #available(macOS 26.0, *) {
             Color.clear.glassEffect(.clear.interactive(), in: Capsule())
         } else {
             Capsule().fill(Color.white).shadow(color: .black.opacity(0.12), radius: 2, y: 1)
@@ -1125,16 +1176,20 @@ private struct KitSwitch: View {
     }
 }
 
-/// Kit "Liquid Glass - Small": the selected utility-panel tab's plate.
+/// Selected utility-panel tab plate: crisp semantic fill so it never stacks glass-on-glass
+/// inside the popover's NSGlassEffectView, and stays legible under Increase Contrast.
 private struct GlassPlate: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
-        if #available(macOS 26.0, *) {
-            Color.clear.glassEffect(.regular, in: shape)
-        } else {
-            shape.fill(Color(nsColor: .quaternarySystemFill))
-                .overlay(shape.strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
-        }
+        shape
+            .fill(reduceTransparency ? Color(nsColor: .controlAccentColor).opacity(0.22) : Color(nsColor: .quaternarySystemFill))
+            .overlay(shape.strokeBorder(
+                Color(nsColor: contrast == .increased ? .labelColor : .separatorColor).opacity(contrast == .increased ? 0.5 : 0.8),
+                lineWidth: contrast == .increased ? 1 : 0.5
+            ))
     }
 }
 
@@ -1146,13 +1201,21 @@ private extension View {
 
 private struct SectionBackground: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let fillOpacity: Double = reduceTransparency ? 1.0 : (contrast == .increased ? 0.92 : 0.75)
+        let borderOpacity: Double = contrast == .increased
+            ? (colorScheme == .dark ? 0.42 : 0.55)
+            : (colorScheme == .dark ? 0.12 : 0.6)
         content.background {
-            // Mostly opaque window colour: readable over any wallpaper.
-            shape.fill(Color(nsColor: .windowBackgroundColor).opacity(0.75))
-                .overlay(shape.strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.12 : 0.6), lineWidth: 0.5))
+            shape.fill(Color(nsColor: .windowBackgroundColor).opacity(fillOpacity))
+                .overlay(shape.strokeBorder(
+                    (contrast == .increased ? Color.primary : Color.white).opacity(borderOpacity),
+                    lineWidth: contrast == .increased ? 1 : 0.5
+                ))
         }
     }
 }

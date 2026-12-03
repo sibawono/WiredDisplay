@@ -286,6 +286,11 @@ final class StatusMenu: NSObject {
         s.pixels = [status.pixelSize.map { "\($0) px" }, status.refreshHz.map { "\($0) Hz" }]
             .compactMap { $0 }.joined(separator: " · ")
         if let codec = status.codec, let encoding = status.encoding { s.encoding = "\(codec) · \(encoding)" }
+        let telemetryParts: [String] = [
+            status.rttMs.map { String(format: "%.1f ms RTT", $0) },
+            status.bitrateMbps.map { "\($0) Mbit/s" }
+        ].compactMap { $0 }
+        s.liveTelemetry = telemetryParts.isEmpty ? nil : telemetryParts.joined(separator: " · ")
         s.limitNote = controller.decodeLimitNote.map { "Limited for this iPad: \($0)" }
         s.canResetDecodeLimits = controller.canResetDecodeLimits
         s.brightness = controller.brightness

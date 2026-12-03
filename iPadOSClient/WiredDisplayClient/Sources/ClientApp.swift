@@ -417,14 +417,14 @@ struct RootView: View {
                 } else if connection.phase != .streaming {
                     ZStack {
                         Backdrop()
-                        StatusScreen(info: statusInfo)
+                        StatusScreen(info: statusInfo, onReconnect: { app.reconnect() })
                     }
                     .transition(.opacity)
                 }
             }
-            .animation(.smooth(duration: 0.35), value: connection.pairingCode)
-            .animation(.smooth(duration: 0.35), value: connection.phase)
-            .animation(.easeOut(duration: 0.2), value: connection.brightnessHUD?.token)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: connection.pairingCode)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: connection.phase)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: connection.brightnessHUD?.token)
 
             if showStatsHUD, connection.phase == .streaming, connection.liveFPS > 0 {
                 StatsHUD(fps: connection.liveFPS,
@@ -446,47 +446,58 @@ struct RootView: View {
 
             if connection.phase == .streaming, let pending = connection.pendingUnlock {
                 let kind = BiometricAuthKey.biometryKind
-                HStack(spacing: 12) {
+                HStack(spacing: 8) {
                     Button {
                         app.session?.approvePendingUnlock(pending)
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: kind.symbol)
-                                .font(.system(size: 19, weight: .semibold))
+                                .font(.wd(19, weight: .semibold))
                                 .foregroundStyle(.tint)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(pending.service == "admin" ? "Retry \(kind.label) Admin" : "Retry \(kind.label) Unlock")
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .font(.wd(14, weight: .semibold))
                                     .foregroundStyle(.white)
                                 Text("WiredDisplay · Tap on iPad")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(.white.opacity(0.7))
+                                    .font(.wd(12, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.75))
                             }
                         }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressedScaleButtonStyle())
 
                     Button {
                         app.session?.dismissPendingUnlock()
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.75))
-                            .frame(width: 28, height: 28)
-                            .background(.white.opacity(0.14), in: Circle())
+                            .font(.wd(12, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .frame(width: 30, height: 30)
+                            .background(.white.opacity(0.16), in: Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressedScaleButtonStyle())
                     .accessibilityLabel("Dismiss")
                 }
                 .padding(.leading, 18)
-                .padding(.trailing, 10)
-                .padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 1))
+                .padding(.trailing, 4)
+                .padding(.vertical, 4)
+                .background {
+                    if reduceTransparency {
+                        Capsule().fill(Color(red: 0.11, green: 0.13, blue: 0.17))
+                    } else {
+                        Capsule().fill(.ultraThinMaterial)
+                    }
+                }
+                .overlay(Capsule().strokeBorder(.white.opacity(contrast == .increased ? 0.55 : 0.28), lineWidth: contrast == .increased ? 1.5 : 1))
                 .shadow(color: .black.opacity(0.45), radius: 16, y: 6)
+                .environment(\.colorScheme, .dark)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .padding(.top, 24)
-                .transition(.move(edge: .top).combined(with: .opacity))
+                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             } else if connection.phase == .streaming, connection.macLocked, BiometricAuthKey.isEnrolled {
                 let kind = BiometricAuthKey.biometryKind
                 Button {
@@ -494,27 +505,35 @@ struct RootView: View {
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: kind.symbol)
-                            .font(.system(size: 19, weight: .semibold))
+                            .font(.wd(19, weight: .semibold))
                             .foregroundStyle(.tint)
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Unlock Mac with \(kind.label)")
-                                .font(.system(size: 14, weight: .semibold))
+                                .font(.wd(14, weight: .semibold))
                                 .foregroundStyle(.white)
                             Text("WiredDisplay · 1-Tap Unlock")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.7))
+                                .font(.wd(12, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.75))
                         }
                     }
                     .padding(.horizontal, 18)
                     .padding(.vertical, 10)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 1))
+                    .frame(minHeight: 44)
+                    .background {
+                        if reduceTransparency {
+                            Capsule().fill(Color(red: 0.11, green: 0.13, blue: 0.17))
+                        } else {
+                            Capsule().fill(.ultraThinMaterial)
+                        }
+                    }
+                    .overlay(Capsule().strokeBorder(.white.opacity(contrast == .increased ? 0.55 : 0.28), lineWidth: contrast == .increased ? 1.5 : 1))
                     .shadow(color: .black.opacity(0.45), radius: 16, y: 6)
+                    .environment(\.colorScheme, .dark)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressedScaleButtonStyle())
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .padding(.top, 24)
-                .transition(.move(edge: .top).combined(with: .opacity))
+                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
 
             GeometryReader { space in
@@ -531,7 +550,6 @@ struct RootView: View {
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .defersSystemGestures(on: .all)
-        .preferredColorScheme(.dark)
     }
 
     @AppStorage("showStatsHUD") private var showStatsHUD = false
@@ -543,6 +561,9 @@ struct RootView: View {
     @State private var controlsTouched = 0
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     /// The button can be dragged anywhere and settles on the nearer side edge, so it can
     /// sit where it covers nothing the user is working on. A tap still opens the panel.
@@ -563,6 +584,12 @@ struct RootView: View {
             ControlsButton(streaming: connection.phase == .streaming, resting: controlsResting) {
                 controlsTouched += 1
                 showControls.toggle()
+            }
+            .onHover { hovering in
+                if hovering {
+                    controlsResting = false
+                    controlsTouched += 1
+                }
             }
             .offset(x: origin.x, y: origin.y)
             .highPriorityGesture(
@@ -595,22 +622,24 @@ struct RootView: View {
         .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: showControls)
     }
 
-    /// The panel opens beside the button, on its side, and always fits on screen with a margin.
-    /// It replaces the system popover, whose glass arrow and bottom edge clipped at the screen edge.
+    /// The panel opens beside the button on regular widths, or centered with safe margins on
+    /// compact widths (Slide Over), and respects Reduce Transparency & Increase Contrast.
     private func controlsPanel(in space: CGSize, buttonY: CGFloat) -> some View {
-        let width: CGFloat = 360, margin: CGFloat = 16, button = ControlsButton.footprint
+        let margin: CGFloat = 16, button = ControlsButton.footprint
+        let width = min(360, max(space.width - 2 * margin, 260))
         let height = max(min(540, space.height - 2 * margin), 0)
         let onRight = controlsX >= 0.5
-        let x = min(max(onRight ? space.width - button - width : button, margin), max(space.width - width - margin, margin))
+        let isCompact = horizontalSizeClass == .compact || space.width < width + button + 2 * margin
+        let x: CGFloat = isCompact
+            ? max((space.width - width) / 2, margin)
+            : min(max(onRight ? space.width - button - width : button, margin), max(space.width - width - margin, margin))
         let y = min(max(buttonY + button / 2 - height / 2, margin), max(space.height - height - margin, margin))
-        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
         return ControlsPanel(app: app, connection: connection, close: { showControls = false })
             .frame(width: width, height: height)
-            .background(.ultraThinMaterial, in: shape)
-            .background(Color(red: 0.05, green: 0.07, blue: 0.12).opacity(0.65), in: shape)
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(.white.opacity(0.14)))
-            .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
+            .modifier(ControlsPanelGlassModifier(shape: shape, reduceTransparency: reduceTransparency, contrast: contrast))
+            .shadow(color: .black.opacity(0.36), radius: 24, y: 10)
+            .environment(\.colorScheme, .dark)
             .background {
                 // Escape on a hardware keyboard closes the panel.
                 Button("Close") { showControls = false }
@@ -620,7 +649,7 @@ struct RootView: View {
             .accessibilityAddTraits(.isModal)
             .accessibilityAction(.escape) { showControls = false }
             .offset(x: x, y: y)
-            .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: onRight ? .trailing : .leading)))
+            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: onRight ? .trailing : .leading)))
     }
 
     private var statusInfo: StatusInfo {
@@ -751,5 +780,33 @@ struct ControlsPanel: View {
             liveFPS: connection.liveFPS,
             liveLatencyMs: connection.liveLatencyMs,
             lastError: connection.lastError)
+    }
+}
+
+private struct ControlsPanelGlassModifier: ViewModifier {
+    let shape: RoundedRectangle
+    let reduceTransparency: Bool
+    let contrast: ColorSchemeContrast
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *), !reduceTransparency {
+            content
+                .glassEffect(
+                    .regular.tint(Color(red: 0.05, green: 0.08, blue: 0.14).opacity(0.45)),
+                    in: shape
+                )
+        } else {
+            content
+                .background {
+                    if reduceTransparency {
+                        shape.fill(Color(red: 0.08, green: 0.10, blue: 0.14))
+                    } else {
+                        shape.fill(.ultraThinMaterial)
+                            .background(Color(red: 0.05, green: 0.07, blue: 0.12).opacity(0.65), in: shape)
+                    }
+                }
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(.white.opacity(contrast == .increased ? 0.45 : 0.14), lineWidth: contrast == .increased ? 1.5 : 0.5))
+        }
     }
 }

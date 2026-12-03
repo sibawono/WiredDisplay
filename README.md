@@ -1,5 +1,9 @@
 <p align="center">
-  <img src="iPadOSClient/WiredDisplayClient/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png" width="128" alt="WiredDisplay icon">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="iPadOSClient/WiredDisplayClient/Assets.xcassets/AppIconArt.imageset/AppIconArt-Dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="iPadOSClient/WiredDisplayClient/Assets.xcassets/AppIconArt.imageset/AppIconArt.png">
+    <img src="iPadOSClient/WiredDisplayClient/Assets.xcassets/AppIconArt.imageset/AppIconArt.png" width="128" alt="WiredDisplay icon">
+  </picture>
 </p>
 
 <h1 align="center">WiredDisplay</h1>

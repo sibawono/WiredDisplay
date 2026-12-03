@@ -1,29 +1,97 @@
 #!/bin/bash
-# Regenerates the app icons from scripts/make-icons.swift (shares the menu bar
-# glyph with the host) and installs them:
-#   iPadOSClient/WiredDisplayClient/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
-#   macOSHost/Resources/AppIcon.icns
+# Compiles Shared/Resources/AppIcon.icon (Apple Icon Composer Liquid Glass)
+# into native macOS Assets.car + AppIcon.icns and iPadOS AppIcon.icon +
+# AppIcon.appiconset (opaque fallback) + AppIconArt.imageset (in-app artwork).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+ICON_SRC="Shared/Resources/AppIcon.icon"
+ICTOOL="/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool"
+
+if [[ ! -d "$ICON_SRC" ]]; then
+  echo "error: $ICON_SRC not found" >&2
+  exit 1
+fi
+
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/wd-icons.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
-cp scripts/make-icons.swift "$WORK/main.swift"
-swiftc -O -o "$WORK/make-icons" "$WORK/main.swift" macOSHost/Host/MenuBarIcon.swift
-"$WORK/make-icons" "$WORK/out"
-SET=iPadOSClient/WiredDisplayClient/Assets.xcassets/AppIcon.appiconset
-mkdir -p "$SET" macOSHost/Resources
-cp "$WORK/out/AppIcon-iPad-1024.png" "$SET/AppIcon-1024.png"
-# The same artwork as an image for the iPad app's splash/status screen.
-ART=iPadOSClient/WiredDisplayClient/Assets.xcassets/AppIconArt.imageset
-mkdir -p "$ART"
-cp "$WORK/out/AppIcon-iPad-1024.png" "$ART/AppIconArt.png"
-cat > "$ART/Contents.json" <<'JSON'
+
+# 1. macOS native Liquid Glass Assets.car + fallback AppIcon.icns via actool.
+mkdir -p macOSHost/Resources "$WORK/mac"
+xcrun actool "$ICON_SRC" \
+  --compile "$WORK/mac" \
+  --output-format human-readable-text \
+  --notices --warnings --errors \
+  --output-partial-info-plist "$WORK/mac/info.plist" \
+  --app-icon AppIcon \
+  --include-all-app-icons \
+  --enable-on-demand-resources NO \
+  --development-region en \
+  --target-device mac \
+  --minimum-deployment-target 14.0 \
+  --platform macosx
+cp "$WORK/mac/Assets.car" macOSHost/Resources/Assets.car
+cp "$WORK/mac/AppIcon.icns" macOSHost/Resources/AppIcon.icns
+
+# 2. iPadOS native Liquid Glass AppIcon.icon (compiled directly by Xcode 26/27).
+rm -rf iPadOSClient/WiredDisplayClient/AppIcon.icon
+cp -R "$ICON_SRC" iPadOSClient/WiredDisplayClient/AppIcon.icon
+
+# 3. iPadOS in-app artwork (AppIconArt.imageset) + fallback AppIcon.appiconset.
+ART="iPadOSClient/WiredDisplayClient/Assets.xcassets/AppIconArt.imageset"
+SET="iPadOSClient/WiredDisplayClient/Assets.xcassets/AppIcon.appiconset"
+mkdir -p "$ART" "$SET"
+
+if [[ -x "$ICTOOL" ]]; then
+  "$ICTOOL" "$ICON_SRC" --export-image --output-file "$ART/AppIconArt.png" \
+    --platform iOS --rendition Default --width 1024 --height 1024 --scale 1 --design-generation 27 >/dev/null
+  "$ICTOOL" "$ICON_SRC" --export-image --output-file "$ART/AppIconArt-Dark.png" \
+    --platform iOS --rendition Dark --width 1024 --height 1024 --scale 1 --design-generation 27 >/dev/null
+
+  cat > "$ART/Contents.json" <<'JSON'
 {
-  "images" : [ { "filename" : "AppIconArt.png", "idiom" : "universal" } ],
-  "info" : { "author" : "xcode", "version" : 1 }
+  "images" : [
+    {
+      "filename" : "AppIconArt.png",
+      "idiom" : "universal"
+    },
+    {
+      "appearances" : [
+        {
+          "appearance" : "luminosity",
+          "value" : "dark"
+        }
+      ],
+      "filename" : "AppIconArt-Dark.png",
+      "idiom" : "universal"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
 }
 JSON
-iconutil -c icns "$WORK/out/AppIcon.iconset" -o macOSHost/Resources/AppIcon.icns
-mkdir -p "${PREVIEW_DIR:-$WORK/out}"
-cp "$WORK/out/MenuBar-preview.png" "$WORK/out/AppIcon.iconset/icon_512x512@2x.png" "${PREVIEW_DIR:-$WORK/out}/" 2>/dev/null || true
-echo "icons installed (previews in ${PREVIEW_DIR:-$WORK/out})"
+
+  # Flatten transparent squircle corners onto opaque background for legacy iOS/iPadOS AppIcon.appiconset fallback.
+  swift - "$ART/AppIconArt.png" "$SET/AppIcon-1024.png" <<'SWIFT'
+import AppKit
+let srcURL = URL(fileURLWithPath: CommandLine.arguments[1])
+let dstURL = URL(fileURLWithPath: CommandLine.arguments[2])
+let src = NSImage(contentsOf: srcURL)!
+let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1024, pixelsHigh: 1024,
+                           bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
+                           colorSpaceName: .calibratedRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+NSGraphicsContext.saveGraphicsState()
+NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+let grad = NSGradient(starting: NSColor(srgbRed: 0.0, green: 0.43162, blue: 0.81697, alpha: 1),
+                      ending: NSColor(srgbRed: 0.0, green: 0.29987, blue: 0.56760, alpha: 1))!
+grad.draw(in: NSRect(x: 0, y: 0, width: 1024, height: 1024), angle: -90)
+src.draw(in: NSRect(x: 0, y: 0, width: 1024, height: 1024))
+NSGraphicsContext.restoreGraphicsState()
+let png = rep.representation(using: .png, properties: [:])!
+try png.write(to: dstURL)
+SWIFT
+fi
+
+echo "Liquid Glass icons compiled and installed for macOS Host and iPadOS Client."
