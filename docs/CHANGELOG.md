@@ -2385,3 +2385,42 @@ Evidence: `mdmclient` requests stayed pending from 03:32 to 11:23 (P1-124). Also
 - `xcodebuild -scheme WiredDisplayClient -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build`: `** BUILD SUCCEEDED **`.
 - Better Design `check-comprehension`: Pass (0 critical, 0 serious, 0 minor).
 - Installed and verified on physical iPad via `scripts/install-ipad-app.sh`.
+
+## CHANGE ID: P1-144 — Larger macOS menu bar header icon reflecting connection state (Default vs Clear/Mono)
+
+**FILES CHANGED:** `macOSHost/Host/{StatusPanel,main}.swift`, `macOSHost/Resources/{AppIcon-Default,AppIcon-ClearLight,AppIcon-ClearDark}.png`, `scripts/{make-icons.sh,build-host-app.sh}`, `docs/CHANGELOG.md`.
+
+**SUMMARY:**
+- Enlarged the macOS menu bar panel header app icon from `30×30 pt` to `44×44 pt` (`HStack(spacing: 12)`) so it balances the three-line header stack cleanly.
+- Connected states (`.streaming`, `.audioOnly`) display the full-color **Default** Liquid Glass app icon (`AppIcon-Default.png`); disconnected/waiting states display the native **Clear / Mono** rendition (`AppIcon-ClearLight.png` in Light Mode, `AppIcon-ClearDark.png` in Dark Mode) exported from `Shared/Resources/AppIcon.icon`, with a smooth crossfade transition.
+
+**VERIFIED:**
+- `bash scripts/make-icons.sh` exported all three 256×256 renditions cleanly.
+- `INSTALL_DIR=/Applications bash scripts/build-host-app.sh` built, signed, bundled all three PNGs, installed, and relaunched `/Applications/WiredDisplayHost.app`.
+
+## CHANGE ID: P1-145 — Custom 3-state Liquid Glass status icons (Connected, Waiting, No Connection) in macOS Host & iPadOS Client
+
+**FILES CHANGED:** `Shared/Resources/StatusIcons/{AppIcon-Connected,AppIcon-Waiting,AppIcon-NoConnection}.icon/` (new), `macOSHost/Resources/StatusIcon-{Connected,Waiting,NoConnection}.png`, `iPadOSClient/WiredDisplayClient/Assets.xcassets/StatusIcon{Connected,Waiting,NoConnection}.imageset/`, `macOSHost/Host/{StatusPanel,main}.swift`, `iPadOSClient/WiredDisplayClient/Sources/ClientUI.swift`, `scripts/{make-icons.sh,build-host-app.sh}`, `docs/CHANGELOG.md`.
+
+**SUMMARY:**
+- Added the owner's 3 dedicated Apple Icon Composer 27 Liquid Glass status icons (Default rendition) for **Connected** (green/blue check), **Waiting for Connection** (amber spinner), and **No Connection** (monochrome charcoal).
+- **macOS Host:** `PanelSnapshot.ConnectionVisualState` maps `.streaming`/`.audioOnly` -> Connected, `.waitingForDevice`/`.connecting`/`.pairing` -> Waiting, and `.paused`/`.backingOff`/`.stopped` -> No Connection at `44×44 pt` in the menu bar panel header.
+- **iPadOS Client:** `StatusScreen` displays `StatusIconWaiting` (84 pt) while starting/waiting/connecting and `StatusIconNoConnection` on failure; `ControlsContent` header displays `StatusIconConnected`, `StatusIconWaiting`, or `StatusIconNoConnection` at `44×44 pt`.
+
+**VERIFIED:**
+- `bash scripts/make-icons.sh` exported all 3 macOS (256 px) and iPadOS (512 px) status icons cleanly.
+- Built, signed, installed, and launched `/Applications/WiredDisplayHost.app` and built/installed `WiredDisplayClient` on iPad.
+
+## CHANGE ID: P1-146 — Editorial Welcome screen, What's New sheet, and Light/Dark adaptive Controls Panel (iPadOS) & status-tinted Liquid Glass headers (macOS + iPadOS)
+
+**FILES CHANGED:** `iPadOSClient/WiredDisplayClient/Assets.xcassets/WelcomeHero.imageset/` (new), `iPadOSClient/WiredDisplayClient/Sources/{ClientUI,ClientApp}.swift`, `macOSHost/Host/StatusPanel.swift`, `docs/CHANGELOG.md`.
+
+**SUMMARY:**
+- **Editorial Welcome Screen (`OnboardingView`):** Redesigned in the style of Apple Freeform / Creator Studio using the owner's monochrome Mac mini + iPad studio desk photo (`WelcomeHero.jpg`) with a seamless Light/Dark bottom fade scrim, compact brand/privacy lockup, and Liquid Glass `Continue` capsule.
+- **What's New Pop-up Sheet (`WhatsNewSheet`):** Added an Apple-style rounded modal sheet (`32 pt` corner radius) with centered Liquid Glass app icon, 4 feature rows, and `Continue` capsule. Auto-shows once per app version (`wd.lastSeenWhatsNewVersion`) after Welcome or update, and can be re-opened anytime from the `What’s New` pill on the home screen.
+- **Status-tinted Liquid Glass Headers (`HeaderStatusGlass` / `IPadHeaderStatusGlass`):** Both macOS menu bar header and iPadOS Controls header now use native `.glassEffect(.regular.tint(...))` matching the active status icon (lime-green Connected, amber-gold Waiting, slate-teal No Connection) with `0.5 pt` specular rim and Reduce Transparency fallback.
+- **Adaptive Light/Dark Controls Panel (iPadOS):** Removed the hardcoded dark-mode override on `controlsPanel` so it matches macOS Host in Light Mode and stays dark in Dark Mode; enlarged the iPad home screen hero icon to `112 pt` (`96 pt` compact).
+
+**VERIFIED:**
+- Built, signed, installed, and launched `/Applications/WiredDisplayHost.app`.
+- Built and installed `WiredDisplayClient` on physical iPad.

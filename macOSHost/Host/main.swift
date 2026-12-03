@@ -266,13 +266,28 @@ final class StatusMenu: NSObject {
         case .streaming:
             let transport = status.activeTransport.map { " (\($0.rawValue))" } ?? ""
             (s.stateText, s.stateColor) = ("Streaming to \(status.iPadName ?? "iPad")\(transport)", .green)
-        case .paused(let why): (s.stateText, s.stateColor) = ("Paused: \(why)", .orange)
-        case .waitingForDevice: (s.stateText, s.stateColor) = ("Waiting for the iPad", .orange)
-        case .connecting: (s.stateText, s.stateColor) = ("Connecting…", .orange)
-        case .pairing(let code): (s.stateText, s.stateColor) = ("Pairing: confirm code \(code)", .blue)
-        case .audioOnly(let device): (s.stateText, s.stateColor) = ("Audio only: \(device)", .teal)
-        case .backingOff(let reason): (s.stateText, s.stateColor) = ("Retrying: \(reason.prefix(50))", .red)
-        case .stopped: (s.stateText, s.stateColor) = ("Stopped", .gray)
+            s.connectionVisual = .connected
+        case .paused(let why):
+            (s.stateText, s.stateColor) = ("Paused: \(why)", .orange)
+            s.connectionVisual = .disconnected
+        case .waitingForDevice:
+            (s.stateText, s.stateColor) = ("Waiting for the iPad", .orange)
+            s.connectionVisual = .waiting
+        case .connecting:
+            (s.stateText, s.stateColor) = ("Connecting…", .orange)
+            s.connectionVisual = .waiting
+        case .pairing(let code):
+            (s.stateText, s.stateColor) = ("Pairing: confirm code \(code)", .blue)
+            s.connectionVisual = .waiting
+        case .audioOnly(let device):
+            (s.stateText, s.stateColor) = ("Audio only: \(device)", .teal)
+            s.connectionVisual = .connected
+        case .backingOff(let reason):
+            (s.stateText, s.stateColor) = ("Retrying: \(reason.prefix(50))", .red)
+            s.connectionVisual = .disconnected
+        case .stopped:
+            (s.stateText, s.stateColor) = ("Stopped", .gray)
+            s.connectionVisual = .disconnected
         }
         if let since = status.streamingSince {
             let minutes = Int(Date().timeIntervalSince(since) / 60)
@@ -614,6 +629,7 @@ func renderPanelPreviews(to directory: String) {
     var sample = PanelSnapshot()
     sample.stateText = "Streaming to iPad"
     sample.stateColor = .green
+    sample.connectionVisual = .connected
     sample.connectedFor = "Connected for 12 min"
     sample.looksLike = "1366 × 1024"
     sample.displaySpace = .native
@@ -658,6 +674,7 @@ func renderPanelLive(to directory: String) async {
     var sample = PanelSnapshot()
     sample.stateText = "Streaming to iPad"
     sample.stateColor = .green
+    sample.connectionVisual = .connected
     sample.connectedFor = "Connected for 12 min"
     sample.looksLike = "1536 × 1152"
     sample.displaySpace = .more

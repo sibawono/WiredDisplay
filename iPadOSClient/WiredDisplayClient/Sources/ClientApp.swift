@@ -414,9 +414,9 @@ struct RootView: View {
                         }
                     }
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
-                } else if connection.phase != .streaming {
+                } else if connection.phase != .streaming || !videoRevealed {
                     ZStack {
-                        Backdrop()
+                        Backdrop(mood: currentBackdropMood)
                         StatusScreen(info: statusInfo, onReconnect: { app.reconnect() })
                     }
                     .transition(.opacity)
@@ -424,7 +424,38 @@ struct RootView: View {
             }
             .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: connection.pairingCode)
             .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: connection.phase)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: videoRevealed)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: launchIntroActive)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: connection.brightnessHUD?.token)
+            .task {
+                // Show the default App Icon + ocean-blue backdrop briefly on launch before switching to Waiting/Connecting.
+                guard launchIntroActive else { return }
+                try? await Task.sleep(for: .milliseconds(650))
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
+                    launchIntroActive = false
+                }
+            }
+            .onChange(of: connection.phase, initial: true) { _, newPhase in
+                connectedBeatTask?.cancel()
+                connectedBeatTask = nil
+                if newPhase == .streaming {
+                    // Overlay stays continuously mounted (`!videoRevealed` is already true -> zero 1-frame black blink).
+                    // Hold the Connected state (green icon + emerald backdrop) for 1.25s, then fade smoothly into Mac.
+                    launchIntroActive = false
+                    guard !videoRevealed else { return }
+                    connectedBeatTask = Task {
+                        try? await Task.sleep(for: .milliseconds(reduceMotion ? 700 : 1250))
+                        guard !Task.isCancelled else { return }
+                        await MainActor.run {
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.4)) {
+                                videoRevealed = true
+                            }
+                        }
+                    }
+                } else {
+                    videoRevealed = false
+                }
+            }
 
             if showStatsHUD, connection.phase == .streaming, connection.liveFPS > 0 {
                 StatsHUD(fps: connection.liveFPS,
@@ -559,6 +590,9 @@ struct RootView: View {
     @State private var controlsDrag = CGSize.zero
     @State private var controlsResting = false
     @State private var controlsTouched = 0
+    @State private var launchIntroActive = true
+    @State private var videoRevealed = false
+    @State private var connectedBeatTask: Task<Void, Never>? = nil
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -638,8 +672,6 @@ struct RootView: View {
         return ControlsPanel(app: app, connection: connection, close: { showControls = false })
             .frame(width: width, height: height)
             .modifier(ControlsPanelGlassModifier(shape: shape, reduceTransparency: reduceTransparency, contrast: contrast))
-            .shadow(color: .black.opacity(0.36), radius: 24, y: 10)
-            .environment(\.colorScheme, .dark)
             .background {
                 // Escape on a hardware keyboard closes the panel.
                 Button("Close") { showControls = false }
@@ -652,18 +684,34 @@ struct RootView: View {
             .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: onRight ? .trailing : .leading)))
     }
 
+    private var currentBackdropMood: BackdropMood {
+        switch statusInfo.stage {
+        case .starting: return .brand
+        case .waitingForMac, .connecting: return .waiting
+        case .connected: return .connected
+        case .failed: return .disconnected
+        }
+    }
+
     private var statusInfo: StatusInfo {
         let stage: StatusInfo.Stage
-        switch connection.phase {
-        case .starting, .streaming: stage = .starting
-        case .waitingForMac: stage = .waitingForMac
-        case .connecting: stage = .connecting
-        case .failed(let reason): stage = .failed(reason)
+        if connection.phase == .streaming {
+            stage = .connected
+        } else if launchIntroActive {
+            stage = .starting
+        } else {
+            switch connection.phase {
+            case .starting: stage = .starting
+            case .streaming: stage = .connected
+            case .waitingForMac: stage = .waitingForMac
+            case .connecting: stage = .connecting
+            case .failed(let reason): stage = .failed(reason)
+            }
         }
         return StatusInfo(
             stage: stage,
             macName: connection.macName,
-            activeTransport: stage == .connecting ? connection.activeTransport : nil,
+            activeTransport: (stage == .connecting || stage == .connected) ? connection.activeTransport : nil,
             wifiConnected: connection.wifiConnected,
             wifiName: connection.wifiName,
             lastError: connection.lastError,
@@ -787,26 +835,45 @@ private struct ControlsPanelGlassModifier: ViewModifier {
     let shape: RoundedRectangle
     let reduceTransparency: Bool
     let contrast: ColorSchemeContrast
+    @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
+        let isDark = colorScheme == .dark
         if #available(iOS 26.0, *), !reduceTransparency {
-            content
-                .glassEffect(
-                    .regular.tint(Color(red: 0.05, green: 0.08, blue: 0.14).opacity(0.45)),
-                    in: shape
-                )
+            Group {
+                if isDark {
+                    content
+                        .glassEffect(
+                            .regular.tint(Color(red: 0.05, green: 0.08, blue: 0.14).opacity(0.45)),
+                            in: shape
+                        )
+                } else {
+                    content
+                        .glassEffect(.regular, in: shape)
+                }
+            }
+            .shadow(color: .black.opacity(isDark ? 0.36 : 0.16), radius: 24, y: 10)
         } else {
             content
                 .background {
                     if reduceTransparency {
-                        shape.fill(Color(red: 0.08, green: 0.10, blue: 0.14))
+                        shape.fill(isDark ? Color(red: 0.08, green: 0.10, blue: 0.14) : Color(red: 0.95, green: 0.96, blue: 0.98))
                     } else {
                         shape.fill(.ultraThinMaterial)
-                            .background(Color(red: 0.05, green: 0.07, blue: 0.12).opacity(0.65), in: shape)
+                            .background(
+                                isDark ? Color(red: 0.05, green: 0.07, blue: 0.12).opacity(0.65) : Color.white.opacity(0.55),
+                                in: shape
+                            )
                     }
                 }
                 .clipShape(shape)
-                .overlay(shape.strokeBorder(.white.opacity(contrast == .increased ? 0.45 : 0.14), lineWidth: contrast == .increased ? 1.5 : 0.5))
+                .overlay(
+                    shape.strokeBorder(
+                        (isDark ? Color.white : Color.black).opacity(contrast == .increased ? 0.40 : (isDark ? 0.14 : 0.10)),
+                        lineWidth: contrast == .increased ? 1.5 : 0.5
+                    )
+                )
+                .shadow(color: .black.opacity(isDark ? 0.36 : 0.16), radius: 24, y: 10)
         }
     }
 }
