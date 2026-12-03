@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="iPadOSClient/WiredDisplayClient/Assets.xcassets/AppIconArt.imageset/AppIconArt-Dark.png">
     <source media="(prefers-color-scheme: light)" srcset="iPadOSClient/WiredDisplayClient/Assets.xcassets/AppIconArt.imageset/AppIconArt.png">
-    <img src="iPadOSClient/WiredDisplayClient/Assets.xcassets/AppIconArt.imageset/AppIconArt.png" width="128" alt="WiredDisplay icon">
+    <img src="iPadOSClient/WiredDisplayClient/Assets.xcassets/AppIconArt.imageset/AppIconArt.png" width="240" alt="WiredDisplay icon">
   </picture>
 </p>
 
