@@ -2424,3 +2424,15 @@ Evidence: `mdmclient` requests stayed pending from 03:32 to 11:23 (P1-124). Also
 **VERIFIED:**
 - Built, signed, installed, and launched `/Applications/WiredDisplayHost.app`.
 - Built and installed `WiredDisplayClient` on physical iPad.
+
+## CHANGE ID: P1-147 — Release 0.5.10 (build 21)
+
+**FILES CHANGED:** `scripts/build-host-app.sh`, `iPadOSClient/WiredDisplayClient/WiredDisplayClient.xcodeproj/project.pbxproj`, `docs/share/PANDUAN-INSTALASI.txt`, `docs/CHANGELOG.md`.
+
+**CONTENTS:** P1-141 to P1-146:
+- macOS Host & iPadOS Client HIG / UI / Accessibility overhaul (`P1-141`).
+- Native Apple Icon Composer 27 Liquid Glass App Icon (`Assets.car` + `AppIcon.icns` + `AppIcon.icon`) with native `refractivity` (`P1-142`).
+- iPadOS Liquid Glass UI overhaul: harmonized Ocean-Cobalt/Sky-Cyan palette, icon medallions, equal-height studio cards, native Liquid Glass floating Controls button & HUDs (`P1-143`).
+- Custom 3-state Liquid Glass status icons (`Connected`, `Waiting`, `No Connection`), status-tinted Liquid Glass headers in macOS Host & iPadOS Client, and Light/Dark adaptive Controls Panel (`P1-144`..`P1-145`).
+- Editorial Welcome screen (`WelcomeHero.png` 2752×2752 Retina), Apple-style `What's New` modal sheet, and zero-blink 4-stage status-synced connection transitions (`P1-146`).
+- Updated GitHub README with adaptive Light/Dark screenshots and bundled `SignRelay.app` installation guide.
