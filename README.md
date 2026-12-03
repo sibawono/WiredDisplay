@@ -181,26 +181,36 @@ screen is the Mac display.
 
 ## Install
 
-### Ready-made package
+### Download from GitHub Releases (easiest — includes SignRelay)
 
-Build the package with:
+Download the latest release assets from [Releases](https://github.com/sibawono/WiredDisplay/releases):
+- **`WiredDisplay-<version>.dmg`** — contains `WiredDisplayHost.app` (Mac host), **`SignRelay.app`** (bundled iPad sideloader), and the optional **Install Extras** script (audio driver + Touch ID / Face ID modules).
+- **`WiredDisplay-<version>.ipa`** — the iPad app.
+
+#### 1. Install on Mac
+1. Open `WiredDisplay-<version>.dmg` and drag **`WiredDisplayHost.app`** and **`SignRelay.app`** into `/Applications`.
+2. Open **`WiredDisplayHost.app`** from Applications (if macOS blocks it on first launch because it is ad-hoc signed, right-click → **Open** or allow it in **System Settings › Privacy & Security**). It runs in the menu bar.
+3. Optional: double-click **Install Extras** in the DMG to install the iPad Speaker / Microphone audio driver and iPad Touch ID / Face ID modules.
+
+#### 2. Install on iPad using the bundled SignRelay.app
+1. Connect your iPad to your Mac with a USB‑C data cable and tap **Trust** on the iPad if prompted.
+2. Open **`SignRelay.app`** on your Mac (on first launch, right-click → **Open** or allow in **System Settings › Privacy & Security**).
+3. Select your connected iPad in SignRelay, choose **`WiredDisplay-<version>.ipa`**, and sign in with your own Apple ID (free Apple ID works) to sign and install WiredDisplay directly onto the iPad.
+4. On the iPad, trust your developer certificate in **Settings › General › VPN & Device Management**, and enable **Developer Mode** in **Settings › Privacy & Security › Developer Mode** (requires one iPad restart).
+5. **7-day renewal (free Apple ID):** apps signed with a free Apple ID expire after 7 days. Re-open **SignRelay** and re-install / refresh the IPA before 7 days pass (your app settings and pairing data stay intact).
+
+*Alternatives:* you can also sideload `WiredDisplay-<version>.ipa` with [AltStore](https://altstore.io) or SideStore if you prefer automatic background renewal.
+
+[docs/share/PANDUAN-INSTALASI.txt](docs/share/PANDUAN-INSTALASI.txt) is the full step-by-step guide in Indonesian.
+
+### Build the ready-made package yourself
 
 ```bash
 scripts/build-ipa.sh
+SIGN_IDENTITY=- SIGN_RELAY_APP=/Applications/SignRelay.app scripts/build-dmg.sh
 ```
 
-```bash
-SIGN_IDENTITY=- scripts/build-dmg.sh
-```
-
-This produces `dist/WiredDisplay-<version>.ipa` (the iPad app) and
-`dist/WiredDisplay-<version>.dmg` (the Mac app, the audio driver and the
-Touch ID / Face ID modules). Sideload the
-IPA with [AltStore](https://altstore.io) or SideStore. AltStore re-signs it
-with your own Apple ID and renews it in the background.
-
-[docs/share/PANDUAN-INSTALASI.txt](docs/share/PANDUAN-INSTALASI.txt) is a
-step-by-step guide in Indonesian.
+Omit `SIGN_RELAY_APP` if you want to build the DMG without bundling SignRelay.
 
 ### From source
 
