@@ -4,39 +4,174 @@ import SwiftUI
 // session objects), so every state can be rendered and reviewed on its own.
 
 extension Font {
-    /// A design size that follows Dynamic Type, capped at 125 % so the Controls panel keeps its layout.
+    /// A design size that follows Dynamic Type up to 200 % (Apple HIG Accessibility › Vision).
     /// At the default text size it is exactly `size`.
-    static func wd(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        .system(size: min(UIFontMetrics.default.scaledValue(for: size), size * 1.25), weight: weight)
+    static func wd(_ size: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default) -> Font {
+        .system(size: min(UIFontMetrics.default.scaledValue(for: size), size * 2.0), weight: weight, design: design)
     }
 }
 
 enum Brand {
-    // Website studio-dark palette (site.css).
-    static let bg = Color(red: 0.027, green: 0.035, blue: 0.047)           // #07090c
-    static let tile = Color(red: 0.067, green: 0.082, blue: 0.106)         // #11151b
-    static let tileElevated = Color(red: 0.094, green: 0.118, blue: 0.153) // #181e27
-    static let hair = Color(red: 0.145, green: 0.176, blue: 0.224)         // #252d39
-    static let text = Color(red: 0.953, green: 0.961, blue: 0.973)         // #f3f5f8
-    static let muted = Color(red: 0.604, green: 0.643, blue: 0.698)        // #9aa4b2
-    static let soft = Color(red: 0.706, green: 0.745, blue: 0.796)         // #b4becb
+    private static func adaptive(dark: UIColor, light: UIColor, darkHigh: UIColor? = nil, lightHigh: UIColor? = nil) -> Color {
+        Color(uiColor: UIColor { traits in
+            let high = traits.accessibilityContrast == .high
+            if traits.userInterfaceStyle == .dark {
+                return high ? (darkHigh ?? dark) : dark
+            } else {
+                return high ? (lightHigh ?? light) : light
+            }
+        })
+    }
 
-    static let blue = Color(red: 0.106, green: 0.431, blue: 0.761)         // #1b6ec2
-    static let signal = Color(red: 0.322, green: 0.659, blue: 1.0)         // #52a8ff (video lane)
-    static let laneAudio = Color(red: 0.749, green: 0.353, blue: 0.949)    // #bf5af2 (audio lane)
-    static let laneInput = Color(red: 0.188, green: 0.820, blue: 0.345)    // #30d158 (input lane)
+    // Adaptive studio palette harmonized with the Ocean-Cobalt / Sky-Cyan Liquid Glass App Icon,
+    // with higher-contrast borders & muted labels when Increase Contrast is active.
+    static let bg = adaptive(
+        dark: UIColor(red: 0.027, green: 0.039, blue: 0.063, alpha: 1),        // #070a10
+        light: UIColor(red: 0.949, green: 0.965, blue: 0.984, alpha: 1)        // #f2f6fb
+    )
+    static let tile = adaptive(
+        dark: UIColor(red: 0.067, green: 0.086, blue: 0.122, alpha: 0.92),     // #11161f
+        light: UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.88)           // crisp translucent white
+    )
+    static let tileElevated = adaptive(
+        dark: UIColor(red: 0.102, green: 0.129, blue: 0.180, alpha: 0.92),     // #1a212e
+        light: UIColor(red: 0.925, green: 0.949, blue: 0.976, alpha: 0.90)     // #ecf2f9
+    )
+    static let hair = adaptive(
+        dark: UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.10),
+        light: UIColor(red: 0.05, green: 0.14, blue: 0.28, alpha: 0.09),
+        darkHigh: UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.36),
+        lightHigh: UIColor(red: 0.05, green: 0.14, blue: 0.28, alpha: 0.36)
+    )
+    static let text = adaptive(
+        dark: UIColor(red: 0.953, green: 0.965, blue: 0.980, alpha: 1),        // #f3f6fa
+        light: UIColor(red: 0.051, green: 0.071, blue: 0.106, alpha: 1)        // #0d121b
+    )
+    static let muted = adaptive(
+        dark: UIColor(red: 0.608, green: 0.659, blue: 0.729, alpha: 1),        // #9ba8ba
+        light: UIColor(red: 0.310, green: 0.361, blue: 0.431, alpha: 1),       // #4f5c6e
+        darkHigh: UIColor(red: 0.80, green: 0.85, blue: 0.91, alpha: 1),
+        lightHigh: UIColor(red: 0.18, green: 0.23, blue: 0.30, alpha: 1)
+    )
+    static let soft = adaptive(
+        dark: UIColor(red: 0.725, green: 0.773, blue: 0.835, alpha: 1),        // #b9c5d5
+        light: UIColor(red: 0.200, green: 0.251, blue: 0.329, alpha: 1)        // #334054
+    )
+
+    static let blue = Color(red: 0.000, green: 0.431, blue: 0.816)             // #006ed0 (App Icon cobalt)
+    static let deepBlue = Color(red: 0.000, green: 0.300, blue: 0.568)         // #004c91 (App Icon deep)
+    static let cyan = adaptive(
+        dark: UIColor(red: 0.220, green: 0.784, blue: 1.0, alpha: 1),          // #38c8ff
+        light: UIColor(red: 0.000, green: 0.533, blue: 0.910, alpha: 1)        // #0088e8
+    )
+    static let signal = adaptive(
+        dark: UIColor(red: 0.259, green: 0.741, blue: 1.0, alpha: 1),          // #42bdff
+        light: UIColor(red: 0.000, green: 0.431, blue: 0.816, alpha: 1)        // #006ed0
+    )
+    static let laneAudio = Color(red: 0.749, green: 0.353, blue: 0.949)
+    static let laneInput = Color(red: 0.188, green: 0.820, blue: 0.345)
     static let secondaryText = muted
     static let action = blue
+    static let iconGradient = LinearGradient(
+        colors: [cyan, blue],
+        startPoint: .topLeading, endPoint: .bottomTrailing
+    )
     static let tileGradient = LinearGradient(
-        colors: [signal, blue, Color(red: 0.04, green: 0.32, blue: 0.88)],
-        startPoint: .top, endPoint: .bottom
+        colors: [Color(red: 0.20, green: 0.74, blue: 1.0), blue, deepBlue],
+        startPoint: .topLeading, endPoint: .bottomTrailing
     )
 }
 
-/// Solid studio-dark backdrop matching the WiredDisplay product page.
+/// Studio ambient canvas that gives Liquid Glass surfaces subtle light and depth to refract.
 struct Backdrop: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     var body: some View {
-        Brand.bg.ignoresSafeArea()
+        ZStack {
+            Brand.bg
+            if !reduceTransparency {
+                GeometryReader { geo in
+                    let isDark = colorScheme == .dark
+                    ZStack {
+                        RadialGradient(
+                            colors: [
+                                Brand.cyan.opacity(isDark ? 0.18 : 0.11),
+                                Brand.blue.opacity(isDark ? 0.08 : 0.045),
+                                .clear
+                            ],
+                            center: UnitPoint(x: 0.5, y: 0.14),
+                            startRadius: 20,
+                            endRadius: max(geo.size.width, geo.size.height) * 0.62
+                        )
+                        RadialGradient(
+                            colors: [
+                                Brand.blue.opacity(isDark ? 0.11 : 0.055),
+                                .clear
+                            ],
+                            center: UnitPoint(x: 0.88, y: 0.88),
+                            startRadius: 10,
+                            endRadius: max(geo.size.width, geo.size.height) * 0.45
+                        )
+                    }
+                }
+            }
+        }
+        .ignoresSafeArea()
+    }
+}
+
+// MARK: - Native Liquid Glass Helpers (iPadOS 26/27 with graceful fallback)
+
+private struct GlassCapsuleModifier: ViewModifier {
+    var tint: Color? = nil
+    var interactive: Bool = false
+    var fallbackFill: Color
+    var fallbackStroke: Color
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *), !reduceTransparency {
+            if let tint {
+                if interactive {
+                    content.glassEffect(.regular.tint(tint).interactive(), in: .capsule)
+                } else {
+                    content.glassEffect(.regular.tint(tint), in: .capsule)
+                }
+            } else {
+                if interactive {
+                    content.glassEffect(.regular.interactive(), in: .capsule)
+                } else {
+                    content.glassEffect(.regular, in: .capsule)
+                }
+            }
+        } else {
+            content
+                .background(fallbackFill, in: Capsule())
+                .overlay(
+                    Capsule().strokeBorder(
+                        fallbackStroke,
+                        lineWidth: contrast == .increased ? 1.25 : 0.5
+                    )
+                )
+        }
+    }
+}
+
+private extension View {
+    func wdGlassCapsule(
+        tint: Color? = nil,
+        interactive: Bool = false,
+        fallbackFill: Color = Brand.tileElevated,
+        fallbackStroke: Color = Brand.hair
+    ) -> some View {
+        modifier(GlassCapsuleModifier(
+            tint: tint,
+            interactive: interactive,
+            fallbackFill: fallbackFill,
+            fallbackStroke: fallbackStroke
+        ))
     }
 }
 
@@ -83,16 +218,14 @@ struct StatusInfo: Equatable {
 
 struct StatusScreen: View {
     let info: StatusInfo
+    var onReconnect: () -> Void = {}
     @AppStorage("wd.onboardingDone") private var onboardingDone = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var waitingSince = Date()
     @State private var appeared = false
     static let replugHintDelay: TimeInterval = 20
 
-    private let iconGradient = LinearGradient(
-        colors: [Brand.signal, Brand.laneAudio],
-        startPoint: .topLeading, endPoint: .bottomTrailing
-    )
+    private let iconGradient = Brand.iconGradient
 
     var body: some View {
         Group {
@@ -108,7 +241,7 @@ struct StatusScreen: View {
                     .transition(.opacity)
             }
         }
-        .animation(.smooth, value: info)
+        .animation(reduceMotion ? nil : .smooth, value: info)
         .onChange(of: info.stage, initial: true) { _, stage in
             if stage == .waitingForMac { waitingSince = Date() }
         }
@@ -119,50 +252,51 @@ struct StatusScreen: View {
             let wide = geo.size.width >= 760
             ScrollView {
                 VStack(spacing: 0) {
-                    Spacer(minLength: 24)
+                    Spacer(minLength: 28)
 
-                    VStack(spacing: 28) {
-                        // Hero section matching OnboardingView
-                        VStack(spacing: 14) {
-                            IconTile(size: 84)
-                                .shadow(color: Brand.signal.opacity(0.22), radius: 22, y: 8)
+                    VStack(spacing: 24) {
+                        // Hero section harmonized with OnboardingView
+                        VStack(spacing: 12) {
+                            IconTile(size: 80)
+                                .shadow(color: Brand.blue.opacity(0.24), radius: 20, y: 8)
                             Text(heroTitle)
-                                .font(.system(size: wide ? 38 : 30, weight: .bold))
-                                .tracking(-0.8)
+                                .font(.wd(wide ? 36 : 28, weight: .bold))
+                                .tracking(-0.7)
                                 .foregroundStyle(Brand.text)
                                 .multilineTextAlignment(.center)
                             Text(heroSubtitle)
-                                .font(.wd(17))
+                                .font(.wd(16))
                                 .foregroundStyle(Brand.muted)
                                 .multilineTextAlignment(.center)
-                                .frame(maxWidth: 540)
+                                .frame(maxWidth: 500)
 
                             statusPill
-                                .padding(.top, 2)
+                                .padding(.top, 4)
                         }
                         .opacity(appeared ? 1 : 0)
                         .offset(y: appeared ? 0 : 10)
 
-                        // 3 cards matching OnboardingView's 1:1 square card layout
+                        // Balanced equal-height studio cards (no empty square void)
                         let cards = statusCards
                         if wide {
-                            HStack(alignment: .top, spacing: 18) {
+                            HStack(alignment: .top, spacing: 16) {
                                 ForEach(Array(cards.enumerated()), id: \.offset) { idx, item in
                                     OnboardingFeatureCard(
                                         symbol: item.symbol,
                                         title: item.title,
                                         detail: item.detail,
                                         gradient: iconGradient,
-                                        square: true,
+                                        equalHeight: true,
                                         highlighted: item.highlighted,
                                         badge: item.badge
                                     )
                                     .opacity(appeared ? 1 : 0)
                                     .offset(y: appeared ? 0 : 14)
-                                    .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.86).delay(Double(idx) * 0.08), value: appeared)
+                                    .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.86).delay(Double(idx) * 0.07), value: appeared)
                                 }
                             }
-                            .frame(maxWidth: 840)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: 820)
                         } else {
                             VStack(spacing: 12) {
                                 ForEach(Array(cards.enumerated()), id: \.offset) { idx, item in
@@ -171,13 +305,13 @@ struct StatusScreen: View {
                                         title: item.title,
                                         detail: item.detail,
                                         gradient: iconGradient,
-                                        square: false,
+                                        equalHeight: false,
                                         highlighted: item.highlighted,
                                         badge: item.badge
                                     )
                                     .opacity(appeared ? 1 : 0)
                                     .offset(y: appeared ? 0 : 12)
-                                    .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.86).delay(Double(idx) * 0.07), value: appeared)
+                                    .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.86).delay(Double(idx) * 0.06), value: appeared)
                                 }
                             }
                             .frame(maxWidth: 520)
@@ -186,10 +320,23 @@ struct StatusScreen: View {
                         TimelineView(.periodic(from: .now, by: 1)) { context in
                             if info.stage == .waitingForMac,
                                context.date.timeIntervalSince(waitingSince) >= Self.replugHintDelay {
-                                ReplugHint()
-                                    .frame(maxWidth: wide ? 840 : 520)
+                                ReplugHint(onReconnect: onReconnect)
+                                    .frame(maxWidth: wide ? 820 : 520)
                                     .transition(.opacity.combined(with: .move(edge: .bottom)))
                             }
+                        }
+
+                        if case .failed = info.stage {
+                            Button(action: onReconnect) {
+                                Label("Reconnect", systemImage: "arrow.clockwise")
+                                    .font(.wd(15, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 26)
+                                    .frame(minWidth: 180, minHeight: 46)
+                                    .wdGlassCapsule(tint: Brand.blue, interactive: true, fallbackFill: Brand.blue, fallbackStroke: .clear)
+                            }
+                            .buttonStyle(PressedScaleButtonStyle())
+                            .hoverEffect(.lift)
                         }
 
                         if let note {
@@ -205,20 +352,20 @@ struct StatusScreen: View {
                                 onboardingDone = false
                             }
                         } label: {
-                            Label("Overview", systemImage: "rectangle.stack")
+                            Label("Overview", systemImage: "info.circle")
                                 .font(.wd(14, weight: .medium))
                                 .foregroundStyle(Brand.soft)
-                                .padding(.horizontal, 18)
-                                .padding(.vertical, 10)
-                                .background(Brand.tile, in: Capsule())
-                                .overlay(Capsule().strokeBorder(Brand.hair))
+                                .padding(.horizontal, 20)
+                                .frame(minHeight: 44)
+                                .wdGlassCapsule(interactive: true, fallbackFill: Brand.tile, fallbackStroke: Brand.hair)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressedScaleButtonStyle())
+                        .hoverEffect(.lift)
                         .opacity(appeared ? 1 : 0)
                     }
                     .padding(.horizontal, wide ? 40 : 24)
 
-                    Spacer(minLength: 24)
+                    Spacer(minLength: 28)
                 }
                 .frame(minWidth: geo.size.width, minHeight: geo.size.height)
             }
@@ -266,7 +413,7 @@ struct StatusScreen: View {
         case .starting:
             return "Preparing USB-C and encrypted local Wi-Fi listeners."
         case .waitingForMac:
-            return "Plug in a USB-C cable or stay on the same local Wi-Fi network as your Mac."
+            return "Connect over USB-C or local Wi-Fi."
         case .connecting:
             if let notice = info.hostNotice { return notice }
             if isConnectingWiFi {
@@ -333,12 +480,12 @@ struct StatusScreen: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
-        .background(Brand.tileElevated, in: Capsule())
-        .overlay(
-            Capsule().strokeBorder(
-                info.stage == .connecting ? Brand.signal.opacity(0.6)
-                    : (info.stage == .waitingForMac ? Brand.hair : .red.opacity(0.45))
-            )
+        .wdGlassCapsule(
+            tint: info.stage == .connecting ? Brand.signal.opacity(0.25) : nil,
+            interactive: false,
+            fallbackFill: Brand.tileElevated,
+            fallbackStroke: info.stage == .connecting ? Brand.signal.opacity(0.6)
+                : (info.stage == .waitingForMac ? Brand.hair : .red.opacity(0.45))
         )
     }
 
@@ -386,8 +533,8 @@ struct StatusScreen: View {
             }
         } else {
             connectSymbol = "display.2"
-            connectTitle = "01 · USB-C or Wi-Fi"
-            connectDetail = "Plug in a USB-C cable for lowest latency, or stay on the same local Wi-Fi network as your Mac."
+            connectTitle = "USB-C or Wi-Fi"
+            connectDetail = "Plug in USB-C for instant response, or use the same local Wi-Fi as your Mac."
             connectBadge = info.wifiConnected ? "USB-C · \(wifiLabel)" : "USB-C ready"
         }
 
@@ -401,14 +548,14 @@ struct StatusScreen: View {
             ),
             StatusCardItem(
                 symbol: "menubar.rectangle",
-                title: "02 · Mac menu bar",
+                title: "Mac Menu Bar",
                 detail: "Open WiredDisplay on your Mac and pick USB-C, Auto, or Wi-Fi in the General tab.",
                 highlighted: false,
                 badge: "USB-C · Auto · Wi-Fi"
             ),
             StatusCardItem(
                 symbol: "lock.shield",
-                title: "03 · Pair once",
+                title: "Pair Once",
                 detail: "Pair over the USB-C cable once and confirm the 6-digit code; Wi-Fi then works for that Mac. Video, audio, and input stay encrypted with AES-256-GCM.",
                 highlighted: false,
                 badge: "AES-256-GCM"
@@ -430,85 +577,92 @@ private struct OnboardingView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var appeared = false
 
-    private let iconGradient = LinearGradient(
-        colors: [Brand.signal, Brand.laneAudio],
-        startPoint: .topLeading, endPoint: .bottomTrailing
-    )
+    private let iconGradient = Brand.iconGradient
 
     var body: some View {
         GeometryReader { geo in
             let wide = geo.size.width >= 760
-            VStack(spacing: 0) {
-                Spacer(minLength: 24)
+            ScrollView {
+                VStack(spacing: 0) {
+                    Spacer(minLength: 28)
 
-                VStack(spacing: 28) {
-                    VStack(spacing: 14) {
-                        IconTile(size: 84)
-                            .shadow(color: Brand.signal.opacity(0.22), radius: 22, y: 8)
-                        Text("Welcome to WiredDisplay")
-                            .font(.system(size: wide ? 38 : 30, weight: .bold))
-                            .tracking(-0.8)
-                            .foregroundStyle(Brand.text)
-                            .multilineTextAlignment(.center)
-                        Text("Use your iPad as a Retina Mac display over USB-C or encrypted local Wi-Fi.")
-                            .font(.wd(17))
-                            .foregroundStyle(Brand.muted)
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: 540)
-                    }
-                    .opacity(appeared ? 1 : 0)
-                    .offset(y: appeared ? 0 : 10)
-
-                    // 3 feature cards matching the website's outlined gradient-icon card style
-                    let cards: [(symbol: String, title: String, body: String)] = [
-                        ("display.2", "USB-C or local Wi-Fi",
-                         "Plug in a USB-C cable for lowest latency, or switch to encrypted local Wi-Fi when you want to move freely."),
-                        ("speaker.wave.2", "Mac + iPad speakers together",
-                         "Stream system audio to your iPad or play both speakers in sync, with 240 Hz Apple Pencil, touch, and keyboard."),
-                        ("lock.shield", "Private and encrypted",
-                         "Pair once with a 6-digit code. Video, audio, and input stay on your cable or local network with AES-256-GCM."),
-                    ]
-
-                    if wide {
-                        HStack(alignment: .top, spacing: 18) {
-                            ForEach(Array(cards.enumerated()), id: \.offset) { idx, item in
-                                OnboardingFeatureCard(symbol: item.symbol, title: item.title, detail: item.body,
-                                                      gradient: iconGradient, square: true)
-                                    .opacity(appeared ? 1 : 0)
-                                    .offset(y: appeared ? 0 : 14)
-                                    .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.86).delay(Double(idx) * 0.08), value: appeared)
-                            }
-                        }
-                        .frame(maxWidth: 840)
-                    } else {
+                    VStack(spacing: 24) {
                         VStack(spacing: 12) {
-                            ForEach(Array(cards.enumerated()), id: \.offset) { idx, item in
-                                OnboardingFeatureCard(symbol: item.symbol, title: item.title, detail: item.body,
-                                                      gradient: iconGradient, square: false)
-                                    .opacity(appeared ? 1 : 0)
-                                    .offset(y: appeared ? 0 : 12)
-                                    .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.86).delay(Double(idx) * 0.07), value: appeared)
-                            }
+                            IconTile(size: 80)
+                                .shadow(color: Brand.blue.opacity(0.24), radius: 20, y: 8)
+                            Text("Welcome to WiredDisplay")
+                                .font(.wd(wide ? 36 : 28, weight: .bold))
+                                .tracking(-0.7)
+                                .foregroundStyle(Brand.text)
+                                .multilineTextAlignment(.center)
+                            Text("Use your iPad as a Retina Mac display over USB-C or encrypted local Wi-Fi.")
+                                .font(.wd(16))
+                                .foregroundStyle(Brand.muted)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: 500)
                         }
-                        .frame(maxWidth: 520)
-                    }
+                        .opacity(appeared ? 1 : 0)
+                        .offset(y: appeared ? 0 : 10)
 
-                    Button(action: onFinish) {
-                        Text("Start Connecting")
+                        // Balanced equal-height studio cards with harmonized Ocean-Blue glass medallions
+                        let cards: [(symbol: String, title: String, body: String)] = [
+                            ("display.2", "USB-C or local Wi-Fi",
+                             "Plug in a USB-C cable for lowest latency, or switch to encrypted local Wi-Fi when you want to move freely."),
+                            ("speaker.wave.2", "Mac + iPad speakers together",
+                             "Stream system audio to your iPad or play both speakers in sync, with 240 Hz Apple Pencil, touch, and keyboard."),
+                            ("lock.shield", "Private and encrypted",
+                             "Pair once with a 6-digit code. Video, audio, and input stay on your cable or local network with AES-256-GCM."),
+                        ]
+
+                        if wide {
+                            HStack(alignment: .top, spacing: 16) {
+                                ForEach(Array(cards.enumerated()), id: \.offset) { idx, item in
+                                    OnboardingFeatureCard(symbol: item.symbol, title: item.title, detail: item.body,
+                                                          gradient: iconGradient, equalHeight: true)
+                                        .opacity(appeared ? 1 : 0)
+                                        .offset(y: appeared ? 0 : 14)
+                                        .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.86).delay(Double(idx) * 0.07), value: appeared)
+                                }
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: 820)
+                        } else {
+                            VStack(spacing: 12) {
+                                ForEach(Array(cards.enumerated()), id: \.offset) { idx, item in
+                                    OnboardingFeatureCard(symbol: item.symbol, title: item.title, detail: item.body,
+                                                          gradient: iconGradient, equalHeight: false)
+                                        .opacity(appeared ? 1 : 0)
+                                        .offset(y: appeared ? 0 : 12)
+                                        .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.86).delay(Double(idx) * 0.06), value: appeared)
+                                }
+                            }
+                            .frame(maxWidth: 520)
+                        }
+
+                        Button(action: onFinish) {
+                            HStack(spacing: 8) {
+                                Text("Start Connecting")
+                                Image(systemName: "arrow.right")
+                                    .font(.wd(14, weight: .semibold))
+                            }
                             .font(.wd(16, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(minWidth: 220, minHeight: 48)
-                            .background(Brand.blue, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .padding(.horizontal, 28)
+                            .frame(minWidth: 220, minHeight: 50)
+                            .wdGlassCapsule(tint: Brand.blue, interactive: true, fallbackFill: Brand.blue, fallbackStroke: .clear)
+                        }
+                        .buttonStyle(PressedScaleButtonStyle())
+                        .hoverEffect(.lift)
+                        .padding(.top, 4)
+                        .opacity(appeared ? 1 : 0)
                     }
-                    .buttonStyle(.plain)
-                    .padding(.top, 4)
-                    .opacity(appeared ? 1 : 0)
-                }
-                .padding(.horizontal, wide ? 40 : 24)
+                    .padding(.horizontal, wide ? 40 : 24)
 
-                Spacer(minLength: 24)
+                    Spacer(minLength: 28)
+                }
+                .frame(minWidth: geo.size.width, minHeight: geo.size.height)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .scrollBounceBehavior(.basedOnSize)
         }
         .onAppear {
             if reduceMotion { appeared = true }
@@ -522,20 +676,41 @@ private struct OnboardingFeatureCard: View {
     let title: String
     let detail: String
     let gradient: LinearGradient
-    let square: Bool
+    let equalHeight: Bool
     var highlighted: Bool = false
     var badge: String? = nil
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
+        let isDark = colorScheme == .dark
         VStack(alignment: .leading, spacing: 14) {
-            Image(systemName: symbol)
-                .font(.system(size: 36, weight: .light))
-                .foregroundStyle(gradient)
-                .frame(height: 42)
+            // Unified tinted glass icon medallion (consistent 42×42 optical weight & brand hue)
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Brand.cyan.opacity(isDark ? 0.22 : 0.14),
+                                Brand.blue.opacity(isDark ? 0.14 : 0.08)
+                            ],
+                            startPoint: .topLeading, endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Brand.cyan.opacity(isDark ? 0.28 : 0.20), lineWidth: 0.5)
+                    )
+                Image(systemName: symbol)
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(gradient)
+            }
+            .frame(width: 42, height: 42)
 
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text(title)
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(.wd(17, weight: .semibold))
+                    .tracking(-0.2)
                     .foregroundStyle(Brand.text)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(detail)
@@ -544,7 +719,9 @@ private struct OnboardingFeatureCard: View {
                     .foregroundStyle(Brand.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if square { Spacer(minLength: 0) }
+
+            if equalHeight { Spacer(minLength: 4) }
+
             if let badge, !badge.isEmpty {
                 Text(badge)
                     .font(.wd(11.5, weight: .medium))
@@ -558,47 +735,77 @@ private struct OnboardingFeatureCard: View {
                         in: Capsule()
                     )
                     .overlay(
-                        Capsule().strokeBorder(highlighted ? Brand.signal.opacity(0.45) : Brand.hair)
+                        Capsule().strokeBorder(
+                            highlighted ? Brand.signal.opacity(0.45) : Brand.hair,
+                            lineWidth: contrast == .increased ? 1.25 : 0.5
+                        )
                     )
             }
         }
-        .padding(24)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .modifier(SquareAspectModifier(enabled: square))
-        .background(Brand.tile, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: equalHeight ? .infinity : nil, alignment: .topLeading)
+        .background(Brand.tile, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(highlighted ? Brand.signal.opacity(0.65) : Brand.hair, lineWidth: highlighted ? 1.5 : 1)
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(
+                    highlighted ? Brand.signal.opacity(0.65) : Brand.hair,
+                    lineWidth: highlighted ? 1.25 : (contrast == .increased ? 1.25 : 0.5)
+                )
         )
+        .shadow(color: isDark ? .black.opacity(0.28) : Color(red: 0.04, green: 0.14, blue: 0.30).opacity(0.05),
+                radius: isDark ? 16 : 14, y: 6)
     }
 }
 
-private struct SquareAspectModifier: ViewModifier {
-    let enabled: Bool
-    func body(content: Content) -> some View {
-        if enabled {
-            content.aspectRatio(1, contentMode: .fit)
-        } else {
-            content
-        }
-    }
-}
-
-/// Shown after a while without a Mac: covers both USB-C replug and Wi-Fi mode check.
+/// Shown after a while without a Mac: covers both USB-C replug and Wi-Fi mode check, with a direct Reconnect action.
 private struct ReplugHint: View {
+    var onReconnect: () -> Void = {}
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Not connecting yet?")
-                .font(.wd(14, weight: .medium))
-                .foregroundStyle(Brand.text)
-            Text("If the Mac restarted, replug the USB-C cable. For Wi-Fi, set Connection to Auto or Wi-Fi in the Mac menu bar.")
-                .font(.wd(13))
-                .foregroundStyle(Brand.muted)
+        let isDark = colorScheme == .dark
+        HStack(alignment: .center, spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(Brand.blue.opacity(isDark ? 0.22 : 0.12))
+                Image(systemName: "cable.connector")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Brand.signal)
+            }
+            .frame(width: 36, height: 36)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Not connecting yet?")
+                    .font(.wd(14, weight: .semibold))
+                    .foregroundStyle(Brand.text)
+                Text("Replug USB-C, or pick Auto/Wi-Fi in the Mac menu bar.")
+                    .font(.wd(13))
+                    .foregroundStyle(Brand.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Button(action: onReconnect) {
+                Label("Reconnect", systemImage: "arrow.clockwise")
+                    .font(.wd(13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
+                    .wdGlassCapsule(tint: Brand.blue, interactive: true, fallbackFill: Brand.blue, fallbackStroke: .clear)
+            }
+            .buttonStyle(PressedScaleButtonStyle())
+            .hoverEffect(.lift)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(Brand.tileElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Brand.hair))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .background(Brand.tile, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Brand.hair, lineWidth: contrast == .increased ? 1.25 : 0.5)
+        )
+        .shadow(color: isDark ? .black.opacity(0.24) : Color(red: 0.04, green: 0.14, blue: 0.30).opacity(0.04),
+                radius: 12, y: 4)
     }
 }
 
@@ -629,44 +836,47 @@ struct PairingScreen: View {
     let answer: (Bool) -> Void
 
     var body: some View {
-        VStack(spacing: 26) {
-            IconTile(symbol: "lock.shield.fill", size: 84)
-            VStack(spacing: 8) {
-                Text("Pair with \(macName.isEmpty ? "this Mac" : "“\(macName)”")?")
-                    .font(.system(size: 30, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                Text("Check that the WiredDisplay menu on the Mac shows the same code.")
-                    .font(.body)
-                    .foregroundStyle(.white.opacity(0.65))
-                    .multilineTextAlignment(.center)
-            }
-            CodeView(code: code)
-            Label("A paired Mac shows its screen here and receives this iPad’s touch, keyboard and microphone input.",
-                  systemImage: "info.circle")
-                .font(.footnote)
-                .foregroundStyle(.white.opacity(0.5))
-                .multilineTextAlignment(.leading)
+        ScrollView {
+            VStack(spacing: 26) {
+                IconTile(symbol: "lock.shield.fill", size: 84)
+                VStack(spacing: 8) {
+                    Text("Pair with \(macName.isEmpty ? "this Mac" : "“\(macName)”")?")
+                        .font(.wd(30, weight: .bold, design: .rounded))
+                        .foregroundStyle(Brand.text)
+                        .multilineTextAlignment(.center)
+                    Text("Check that the WiredDisplay menu on the Mac shows the same code.")
+                        .font(.body)
+                        .foregroundStyle(Brand.muted)
+                        .multilineTextAlignment(.center)
+                }
+                CodeView(code: code)
+                Label("A paired Mac shows its screen here and receives this iPad’s touch, keyboard and microphone input.",
+                      systemImage: "info.circle")
+                    .font(.footnote)
+                    .foregroundStyle(Brand.muted)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: 440)
+                HStack(spacing: 14) {
+                    Button { answer(false) } label: {
+                        Text("Don’t Pair").foregroundStyle(Brand.text).frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(FilledButtonStyle(fill: Brand.tileElevated))
+                    Button { answer(true) } label: {
+                        Text("Pair").fontWeight(.semibold).foregroundStyle(.white).frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(FilledButtonStyle(fill: Brand.action))
+                    .keyboardShortcut(.defaultAction)
+                }
                 .frame(maxWidth: 440)
-            HStack(spacing: 14) {
-                Button { answer(false) } label: {
-                    Text("Don’t Pair").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(FilledButtonStyle(fill: .white.opacity(0.12)))
-                Button { answer(true) } label: {
-                    Text("Pair").fontWeight(.semibold).frame(maxWidth: .infinity)
-                }
-                .buttonStyle(FilledButtonStyle(fill: Brand.action))
-                .keyboardShortcut(.defaultAction)
             }
-            .frame(maxWidth: 440)
+            .padding(44)
+            .frame(maxWidth: 600)
+            .background(Brand.tile, in: RoundedRectangle(cornerRadius: 32, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 32, style: .continuous).strokeBorder(Brand.hair))
+            .padding(32)
+            .frame(maxWidth: .infinity, minHeight: 500)
         }
-        .padding(44)
-        .frame(maxWidth: 600)
-        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 32, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 32, style: .continuous).strokeBorder(.white.opacity(0.1)))
-        .padding(32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .scrollBounceBehavior(.basedOnSize)
     }
 }
 
@@ -681,10 +891,10 @@ private struct CodeView: View {
                 HStack(spacing: 8) {
                     ForEach(Array(group.enumerated()), id: \.offset) { _, digit in
                         Text(String(digit))
-                            .font(.system(size: 44, weight: .semibold, design: .rounded).monospacedDigit())
-                            .foregroundStyle(.white)
+                            .font(.wd(44, weight: .semibold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(Brand.text)
                             .frame(width: 56, height: 72)
-                            .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .background(Brand.tileElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Brand.blue.opacity(0.5)))
                     }
                 }
@@ -733,7 +943,7 @@ enum QuickAction: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .spotlight: return "Spotlight"
-        case .missionControl: return "Mission Ctrl"
+        case .missionControl: return "Mission Control"
         case .appSwitch: return "Switch App"
         case .screenshot: return "Screenshot"
         case .dock: return "Show Dock"
@@ -817,6 +1027,7 @@ struct ControlsContent: View {
     @State private var tab: Tab = .display
     @State private var confirmForget = false
     @State private var confirmSleep = false
+    @State private var confirmRemoveBiometric = false
     @State private var showGestures = false
     @State private var showShortcuts = false
     @State private var biometricFingerprint: String? = BiometricAuthKey.publicKey().map(BiometricAuthKey.fingerprint(of:))
@@ -874,11 +1085,14 @@ struct ControlsContent: View {
             Button(action: close) {
                 Image(systemName: "xmark")
                     .font(.wd(12, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.75))
-                    .frame(width: 28, height: 28)
-                    .background(.white.opacity(0.1), in: Circle())
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(width: 30, height: 30)
+                    .background(.white.opacity(0.12), in: Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressedScaleButtonStyle())
+            .hoverEffect(.highlight)
             .accessibilityLabel("Close controls")
         }
     }
@@ -892,19 +1106,20 @@ struct ControlsContent: View {
                         Image(systemName: item.symbol)
                             .font(.wd(14, weight: selected ? .semibold : .regular))
                         Text(item.title)
-                            .font(.wd(10.5, weight: selected ? .semibold : .medium))
+                            .font(.wd(11, weight: selected ? .semibold : .medium))
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                     }
-                    .foregroundStyle(selected ? .white : .white.opacity(0.6))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
+                    .foregroundStyle(selected ? .white : .white.opacity(0.65))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .padding(.vertical, 6)
                     .background(selected ? Brand.blue.opacity(0.28) : .white.opacity(0.04),
                                 in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .strokeBorder(selected ? Brand.blue.opacity(0.6) : .white.opacity(0.06)))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressedScaleButtonStyle())
+                .hoverEffect(.highlight)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
@@ -914,12 +1129,12 @@ struct ControlsContent: View {
         Button(action: reconnect) {
             Label("Reconnect", systemImage: "arrow.clockwise")
                 .font(.subheadline.weight(.semibold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(Brand.action, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .wdGlassCapsule(tint: Brand.action, interactive: true, fallbackFill: Brand.action, fallbackStroke: .clear)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressedScaleButtonStyle())
+        .hoverEffect(.lift)
     }
 
     // MARK: tabs
@@ -1009,10 +1224,13 @@ struct ControlsContent: View {
                         Image(systemName: macMuted || macVolume < 0.01 ? "speaker.slash.fill" : "speaker.wave.2.fill")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(macMuted ? .orange : .white)
-                            .frame(width: 30, height: 30)
-                            .background((macMuted ? Color.orange.opacity(0.2) : .white.opacity(0.1)), in: Circle())
+                            .frame(width: 32, height: 32)
+                            .background((macMuted ? Color.orange.opacity(0.2) : .white.opacity(0.12)), in: Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressedScaleButtonStyle())
+                    .hoverEffect(.highlight)
                     .disabled(!summary.streaming)
                     .accessibilityLabel(macMuted ? "Unmute Mac" : "Mute Mac")
                     Slider(value: $macVolume, in: 0...1)
@@ -1094,13 +1312,12 @@ struct ControlsContent: View {
                     Label("Show Keyboard", systemImage: "keyboard.fill")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .background(Brand.blue.opacity(0.28), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
                             .strokeBorder(Brand.blue.opacity(0.6)))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressedScaleButtonStyle())
                 .disabled(!summary.streaming)
                 .opacity(summary.streaming ? 1 : 0.45)
                 Text("Includes Esc, Tab, and arrow keys for typing without a hardware keyboard.")
@@ -1116,16 +1333,19 @@ struct ControlsContent: View {
                                 Image(systemName: action.symbol)
                                     .font(.wd(15, weight: .medium))
                                 Text(action.title)
-                                    .font(.wd(10.5, weight: .medium))
+                                    .font(.wd(11, weight: .medium))
                                     .lineLimit(1)
+                                    .minimumScaleFactor(0.82)
                             }
                             .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .padding(.vertical, 8)
+                            .padding(.horizontal, 4)
                             .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.white.opacity(0.08)))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressedScaleButtonStyle())
+                        .hoverEffect(.highlight)
                         .disabled(!summary.streaming)
                         .opacity(summary.streaming ? 1 : 0.45)
                     }
@@ -1135,13 +1355,12 @@ struct ControlsContent: View {
                     Label("Sleep Mac", systemImage: "moon.zzz.fill")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .background(Color.indigo.opacity(0.32), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
                             .strokeBorder(Color.indigo.opacity(0.65)))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressedScaleButtonStyle())
                 .disabled(!summary.streaming)
                 .opacity(summary.streaming ? 1 : 0.45)
                 .confirmationDialog("Put Mac to sleep?", isPresented: $confirmSleep) {
@@ -1211,7 +1430,7 @@ struct ControlsContent: View {
             card("Mac \(bioKind.label) Auth") {
                 if let fp = biometricFingerprint {
                     InfoRow(symbol: bioKind.symbol, title: "\(bioKind.label) enrolled", value: String(fp.prefix(8)))
-                    Text("Approve sudo or Mac Lock Screen using \(bioKind.label). Run Install Extras on the Mac to link this key.")
+                    Text("Approve sudo or Mac Lock Screen using \(bioKind.label). Open Touch ID & Security in the Mac menu bar and click Install / Repair… to link this key.")
                         .font(.caption).foregroundStyle(Brand.secondaryText)
                     Divider().overlay(.white.opacity(0.08))
                     HStack(spacing: 12) {
@@ -1227,12 +1446,19 @@ struct ControlsContent: View {
                         }
                         .font(.subheadline)
                         Spacer()
-                        Button("Remove", role: .destructive) {
-                            BiometricAuthKey.delete()
-                            biometricFingerprint = nil
-                            biometricError = nil
+                        Button("Remove…", role: .destructive) {
+                            confirmRemoveBiometric = true
                         }
                         .font(.subheadline)
+                        .confirmationDialog("Remove \(bioKind.label) key?", isPresented: $confirmRemoveBiometric) {
+                            Button("Remove Key", role: .destructive) {
+                                BiometricAuthKey.delete()
+                                biometricFingerprint = nil
+                                biometricError = nil
+                            }
+                        } message: {
+                            Text("sudo and Lock Screen approval from this iPad will stop working until you enroll a new key and re-install on the Mac.")
+                        }
                     }
                 } else {
                     Text("Use this iPad’s \(bioKind.label) (Secure Enclave) to approve sudo and unlock your Mac without storing your Mac password.")
@@ -1299,8 +1525,8 @@ struct ControlsContent: View {
             VStack(alignment: .leading, spacing: 10) { content() }
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.07)))
+                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.09), lineWidth: 0.5))
         }
     }
 }
@@ -1408,6 +1634,8 @@ struct StatsHUD: View {
     let fps: Int
     let latencyMs: Double?
     let codec: String?
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         HStack(spacing: 7) {
@@ -1417,18 +1645,22 @@ struct StatsHUD: View {
             if let latencyMs {
                 Text(String(format: "· %.1f ms", latencyMs))
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.8))
+                    .foregroundStyle(.white.opacity(0.85))
             }
             if let codec {
                 Text("· \(codec)")
                     .font(.caption2.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.65))
+                    .foregroundStyle(.white.opacity(0.7))
             }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 12).padding(.vertical, 6)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(.white.opacity(0.12)))
+        .wdGlassCapsule(
+            tint: Color(red: 0.06, green: 0.09, blue: 0.14).opacity(0.35),
+            interactive: false,
+            fallbackFill: reduceTransparency ? Color(red: 0.11, green: 0.13, blue: 0.17) : Color.black.opacity(0.55),
+            fallbackStroke: .white.opacity(contrast == .increased ? 0.45 : 0.12)
+        )
         .environment(\.colorScheme, .dark)
     }
 }
@@ -1436,13 +1668,15 @@ struct StatsHUD: View {
 /// Brief indicator when the Mac changes the iPad's brightness (D-033).
 struct BrightnessHUD: View {
     let value: Float
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: value < 0.5 ? "sun.min.fill" : "sun.max.fill")
                 .foregroundStyle(.white)
             GeometryReader { proxy in
-                Capsule().fill(.white.opacity(0.2))
+                Capsule().fill(.white.opacity(0.24))
                     .overlay(alignment: .leading) {
                         Capsule().fill(.white).frame(width: proxy.size.width * CGFloat(value))
                     }
@@ -1450,33 +1684,77 @@ struct BrightnessHUD: View {
             .frame(width: 180, height: 6)
         }
         .padding(.horizontal, 18).padding(.vertical, 12)
-        .background(.ultraThinMaterial, in: Capsule())
+        .wdGlassCapsule(
+            tint: Color(red: 0.06, green: 0.09, blue: 0.14).opacity(0.35),
+            interactive: false,
+            fallbackFill: reduceTransparency ? Color(red: 0.11, green: 0.13, blue: 0.17) : Color.black.opacity(0.55),
+            fallbackStroke: .white.opacity(contrast == .increased ? 0.45 : 0.12)
+        )
         .environment(\.colorScheme, .dark)
     }
 }
 
-/// The small round button that opens the controls; faint while streaming.
+/// Floating Liquid Glass controls button; adapts to Light/Dark home screens and dims subtly while streaming.
 struct ControlsButton: View {
     /// The button with its padding, for placing it.
     static let footprint: CGFloat = 76
     let streaming: Bool
-    /// Untouched for a while during streaming: nearly invisible, still tappable in place.
+    /// Untouched for a while during streaming: subtle yet still discoverable and tappable.
     var resting = false
     let action: () -> Void
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
+        let restOpacity: Double = (reduceTransparency || contrast == .increased) ? 0.70 : 0.30
         Button(action: action) {
-            Image(systemName: "slider.horizontal.3")
+            let glyph = Image(systemName: "slider.horizontal.3")
                 .font(.wd(17, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 44, height: 44)
-                .background(.black.opacity(streaming ? 0.25 : 0.45), in: Circle())
-                .overlay(Circle().strokeBorder(.white.opacity(0.15)))
-                .opacity(!streaming ? 1 : resting ? 0.12 : 0.45)
+                .foregroundStyle(streaming ? AnyShapeStyle(.white) : AnyShapeStyle(Brand.text))
+                .frame(width: 46, height: 46)
+
+            Group {
+                if #available(iOS 26.0, *), !reduceTransparency {
+                    if streaming {
+                        glyph.glassEffect(.clear.interactive(), in: .circle)
+                    } else {
+                        glyph.glassEffect(.regular.interactive(), in: .circle)
+                    }
+                } else {
+                    glyph
+                        .background(
+                            streaming
+                                ? (reduceTransparency ? Color(red: 0.11, green: 0.13, blue: 0.17) : .black.opacity(0.45))
+                                : Brand.tile,
+                            in: Circle()
+                        )
+                        .overlay(
+                            Circle().strokeBorder(
+                                streaming ? .white.opacity(contrast == .increased ? 0.55 : 0.20) : Brand.hair,
+                                lineWidth: contrast == .increased ? 1.25 : 0.5
+                            )
+                        )
+                }
+            }
+            .opacity(!streaming ? 1 : resting ? restOpacity : 0.72)
         }
-        .buttonStyle(.plain)
-        .padding(16)
+        .buttonStyle(PressedScaleButtonStyle())
+        .hoverEffect(.lift)
+        .padding(15)
         .accessibilityLabel("Session controls")
+    }
+}
+
+/// Subtle tactile press feedback for custom SwiftUI buttons (HIG Buttons › Best practices),
+/// honoring Reduce Motion.
+struct PressedScaleButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1.0)
+            .opacity(configuration.isPressed ? 0.8 : 1.0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 
@@ -1484,15 +1762,16 @@ struct ControlsButton: View {
 /// platform and appearance (system prominent styles can render grey).
 struct FilledButtonStyle: ButtonStyle {
     let fill: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.body.weight(.semibold))
-            .foregroundStyle(.white)
             .padding(.vertical, 14)
             .frame(maxWidth: .infinity)
             .background(fill.opacity(configuration.isPressed ? 0.75 : 1), in: Capsule())
             .contentShape(Capsule())
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1.0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }

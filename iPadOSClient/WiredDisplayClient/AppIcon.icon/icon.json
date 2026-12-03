@@ -1,0 +1,185 @@
+{
+  "features" : [
+    "refractivity",
+    "specular-location"
+  ],
+  "fill" : {
+    "linear-gradient" : [
+      "srgb:0.00000,0.43162,0.81697,1.00000",
+      "srgb:0.00000,0.29987,0.56760,1.00000"
+    ]
+  },
+  "groups" : [
+    {
+      "blur-material" : null,
+      "hidden" : false,
+      "layers" : [
+        {
+          "fill" : {
+            "solid" : "display-p3:1.00000,0.38000,0.35000,0.96000"
+          },
+          "glass" : true,
+          "image-name" : "mac-dot-red.svg",
+          "name" : "Mac Close Dot",
+          "opacity" : 1
+        },
+        {
+          "fill" : {
+            "solid" : "display-p3:1.00000,0.78000,0.20000,0.96000"
+          },
+          "glass" : true,
+          "image-name" : "mac-dot-yellow.svg",
+          "name" : "Mac Minimize Dot",
+          "opacity" : 1
+        },
+        {
+          "fill" : {
+            "solid" : "display-p3:0.20000,0.86000,0.36000,0.96000"
+          },
+          "glass" : true,
+          "image-name" : "mac-dot-green.svg",
+          "name" : "Mac Zoom Dot",
+          "opacity" : 1
+        }
+      ],
+      "lighting" : "individual",
+      "refractivity" : {
+        "depth" : 0.0376953125,
+        "enabled" : true,
+        "strength" : 0.4841796875
+      },
+      "shadow" : {
+        "kind" : "layer-color",
+        "opacity" : 1
+      },
+      "specular" : "outside",
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.5
+      }
+    },
+    {
+      "blur-material" : 0.47,
+      "hidden" : false,
+      "layers" : [
+        {
+          "fill" : {
+            "solid" : "extended-gray:1.00000,0.39000"
+          },
+          "glass" : true,
+          "hidden" : false,
+          "image-name" : "ipad-indicator.svg",
+          "name" : "iPad Indicator",
+          "opacity" : 1
+        }
+      ],
+      "lighting" : "individual",
+      "refractivity" : {
+        "depth" : 0.48457031250000004,
+        "enabled" : true,
+        "strength" : 0.5048046875
+      },
+      "shadow" : {
+        "kind" : "layer-color",
+        "opacity" : 1.33
+      },
+      "specular" : "inside",
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.32
+      }
+    },
+    {
+      "blur-material" : 0.03,
+      "layers" : [
+        {
+          "fill" : {
+            "linear-gradient" : [
+              "display-p3:0.32000,0.80000,1.00000,0.75597",
+              "srgb:0.00000,0.62466,1.00000,0.26000"
+            ]
+          },
+          "glass-specializations" : [
+            {
+              "value" : true
+            },
+            {
+              "appearance" : "light",
+              "value" : true
+            },
+            {
+              "idiom" : "square",
+              "value" : true
+            }
+          ],
+          "hidden" : false,
+          "image-name" : "ipad-display.svg",
+          "name" : "iPad Glass Display"
+        }
+      ],
+      "lighting" : "individual",
+      "opacity" : 1,
+      "refractivity" : {
+        "depth" : 0.41,
+        "enabled" : true,
+        "strength" : 0.62
+      },
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 1.24
+      },
+      "specular" : "outside",
+      "translucency" : {
+        "enabled" : true,
+        "value" : 1
+      }
+    },
+    {
+      "blur-material" : null,
+      "layers" : [
+        {
+          "fill" : {
+            "linear-gradient" : [
+              "display-p3:0.14000,0.60000,0.96000,0.68000",
+              "display-p3:0.06000,0.36000,0.82000,0.62000"
+            ]
+          },
+          "glass-specializations" : [
+            {
+              "value" : true
+            },
+            {
+              "appearance" : "light",
+              "value" : true
+            }
+          ],
+          "hidden" : false,
+          "image-name" : "mac-display.svg",
+          "name" : "Mac Glass Display"
+        }
+      ],
+      "lighting" : "individual",
+      "opacity" : 1,
+      "refractivity" : {
+        "depth" : 0.3401953125,
+        "enabled" : true,
+        "strength" : 0.5941796875
+      },
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.81
+      },
+      "specular" : "outside",
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.19
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "circles" : [
+      "watchOS"
+    ],
+    "squares" : "shared"
+  }
+}

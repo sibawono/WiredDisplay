@@ -379,6 +379,8 @@ final class HostController: @unchecked Sendable {
         var cameraCenterStage = true
         var activeTransport: ActiveTransportKind?
         var streamingSince: Date?
+        var rttMs: Double?
+        var bitrateMbps: Int?
     }
 
     private let sessionStatus = OSAllocatedUnfairLock(initialState: SessionStatus())
@@ -2136,6 +2138,11 @@ final class HostController: @unchecked Sendable {
                     encoder?.updateBitrate(nextMbps)
                 }
                 abrController = abr
+            }
+            let currentMbps = abrController?.currentMbps ?? options.bitrateMbps
+            sessionStatus.withLock {
+                $0.rttMs = ewma
+                $0.bitrateMbps = currentMbps
             }
             if Int.random(in: 0..<30) == 0 {
                 Log.info(String(format: "control RTT %.2f ms (ewma %.2f), video dropped %d", rtt, ewma, socket.droppedVideoFrames))

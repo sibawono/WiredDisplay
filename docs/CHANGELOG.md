@@ -2328,3 +2328,60 @@ Evidence: `mdmclient` requests stayed pending from 03:32 to 11:23 (P1-124). Also
 
 **VERIFICATION:**
 - Local unit check against synthetic multi-version GitHub Releases JSON (including drafts, pre-releases, `.dmg` + `.ipa` assets, and `## Downloads` stripping): all assertions passed.
+
+
+## CHANGE ID: P1-141 — Apple HIG UI/UX & Accessibility overhaul across macOS Host and iPadOS Client
+
+**OBJECTIVE:** Resolve every Critical, High, Medium, and Low finding from the Apple HIG audit across both the macOS menu-bar host and the iPadOS client.
+
+**FILES CHANGED:** `macOSHost/Host/GlassPopover.swift`; `macOSHost/Host/StatusPanel.swift`; `iPadOSClient/WiredDisplayClient/Sources/ClientApp.swift`; `iPadOSClient/WiredDisplayClient/Sources/ClientUI.swift`; `docs/CHANGELOG.md`.
+
+**IMPLEMENTATION SUMMARY:**
+- **macOS Host (`GlassPopover.swift`, `StatusPanel.swift`):**
+  - Added `accessibilityDisplayShouldReduceTransparency` opaque fallback and `accessibilityDisplayShouldIncreaseContrast` border to `GlassPopover`.
+  - Consolidated 7 crowded icon tabs into 6 spacious tabs (`48 × 30 pt`), merging Touch ID & Security with progressive disclosure (`DisclosureGroup`) for opt-in details, hover states, and keyboard focus rings.
+  - Made `KitSwitch` fully keyboard-accessible (`.focusable()`, `Space`/`Return`, focus ring) and responsive to `accessibilityReduceMotion`, `accessibilityReduceTransparency`, and `colorSchemeContrast`.
+  - Replaced nested glass-on-glass in `GlassPlate` with a crisp semantic fill and updated `SectionBackground` for Reduce Transparency and Increase Contrast.
+- **iPadOS Client (`ClientApp.swift`, `ClientUI.swift`):**
+  - Raised `Font.wd(_:)` Dynamic Type scaling cap from `125%` to `200%` and replaced static system font sizes on hero, cards, pairing, and unlock pills.
+  - Raised all minimum label sizes from `10.5 pt` to `11 pt` and expanded Close, Dismiss, Mute, and action buttons to `44 × 44 pt` hit regions.
+  - Added `PressedScaleButtonStyle` (Reduce Motion aware) across all custom buttons so every control gives tactile press feedback.
+  - Added Light/Dark + High Contrast adaptive `Brand` colors (removing forced `.preferredColorScheme(.dark)` on `RootView` while keeping `.black` video canvas and dark overlays over live video).
+  - Wrapped `OnboardingView` and `PairingScreen` in `ScrollView`, made `controlsPanel` width adaptive for Slide Over / compact widths, added `Reduce Transparency` & `Increase Contrast` fallbacks on floating overlays/HUDs, raised `ControlsButton` resting opacity (`0.12` -> `0.24`), removed `01/02/03` template prefixes, and updated copy (`Mission Control` and Touch ID & Security tab guidance).
+
+**VERIFICATION:**
+- `swift build --product WiredDisplayHost` & `swift test`: 0 errors, 0 failures.
+- `xcodebuild` (`WiredDisplayClient`, Release, `generic/platform=iOS`): `BUILD SUCCEEDED`.
+
+## CHANGE ID: P1-142 — Native Liquid Glass App Icon with optical glass refraction (macOS Host & iPadOS Client)
+
+**FILES CHANGED:** `Shared/Resources/AppIcon.icon/` (new), `iPadOSClient/WiredDisplayClient/AppIcon.icon/` (new), `iPadOSClient/WiredDisplayClient/WiredDisplayClient.xcodeproj/project.pbxproj`, `iPadOSClient/WiredDisplayClient/Assets.xcassets/{AppIcon.appiconset,AppIconArt.imageset}/`, `macOSHost/Resources/{Assets.car,AppIcon.icns}`, `scripts/{make-icons.sh,build-host-app.sh}`, `docs/CHANGELOG.md`.
+
+**SUMMARY:**
+- Replaced the legacy flat monochrome glyph icon with a native Apple Icon Composer (`.icon`) 4-group **Liquid Glass** app icon for macOS 26/27 & iPadOS 26/27:
+  - Deep royal cobalt-indigo Liquid Glass squircle backdrop (with Dark mode obsidian specialization).
+  - Layered Mac Display glass sheet with 3 red/yellow/green traffic-light glass dots in the top-left corner.
+  - Overlapping iPad Display glass sheet with home indicator bar and optical glass-refraction lens displacement (`overlap-glass.svg`) across Default, Dark, Clear, and Tinted appearances.
+- Updated `scripts/make-icons.sh` to compile `Shared/Resources/AppIcon.icon` via `xcrun actool` into `macOSHost/Resources/Assets.car` + `AppIcon.icns`, copy `AppIcon.icon` into the iPadOS Xcode project, and export Light/Dark `AppIconArt.imageset` + opaque fallback `AppIcon.appiconset`.
+- Updated `scripts/build-host-app.sh` to bundle `Assets.car` and declare `CFBundleIconName = AppIcon` alongside `CFBundleIconFile = AppIcon`.
+
+**VERIFIED:**
+- `xcrun actool` compiled `AppIcon.icon` with 0 errors and 0 warnings (4-group limit validated).
+- `INSTALL_DIR=/Applications bash scripts/build-host-app.sh` built, signed, installed, and launched `/Applications/WiredDisplayHost.app` with `Assets.car` (1.6 MB) and `AppIcon.icns` (45 KB).
+- `scripts/install-ipad-app.sh` built and installed `WiredDisplayClient` with native `AppIcon.icon` on the connected iPad.
+
+## CHANGE ID: P1-143 — iPadOS UI/UX Liquid Glass overhaul (palette, medallions, layout rhythm & native Liquid Glass Controls button)
+
+**FILES CHANGED:** `iPadOSClient/WiredDisplayClient/Sources/{ClientUI,ClientApp}.swift`, `docs/CHANGELOG.md`.
+
+**SUMMARY:**
+- Audited the iPadOS Onboarding, Ready to Connect, and floating Controls UI with Apple HIG, Anti-Slop, and Better Design MCP (`get-ui-principle`, `get-ux-principle`, `get-swiftui-guide`, `get-review-rules`, `check-comprehension`):
+  - **Harmonized Brand Palette & Gradients:** Replaced the generic blue-to-purple icon gradient with Ocean-Cobalt to Sky-Cyan (`#006ED0` / `#0088E8` / `#38C8FF`) derived directly from the new native Liquid Glass App Icon, plus a subtle studio ambient radial light canvas in `Backdrop` so Liquid Glass controls have light and depth to refract.
+  - **Unified Icon Medallions & Balanced Cards:** Replaced oversized 1:1 empty square cards (`aspectRatio(1)`) with equal-height studio cards (`22 pt` continuous radius, `0.5 pt` hairlines, subtle lift shadow) and unified `42×42 pt` tinted glass icon medallions with consistent `19 pt .semibold` SF Symbols.
+  - **Native iPadOS 26/27 Liquid Glass Controls:** Upgraded the floating Settings/Controls button (`ControlsButton`) from a flat dark-grey circle to native `.glassEffect(.regular.interactive(), in: .circle)` (adaptive Light/Dark when idle, `.clear.interactive()` while streaming). Upgraded `statusPill`, `Overview`, `Start Connecting`, `Reconnect`, `StatsHUD`, `BrightnessHUD`, and `controlsPanel` to native `.glassEffect(...)` with graceful material & Reduce Transparency / Increase Contrast fallbacks.
+  - **Tighter Microcopy:** Shortened Ready to Connect and ReplugHint copy (28 words, ~12 s comprehension pass with 0 critical/serious findings).
+
+**VERIFIED:**
+- `xcodebuild -scheme WiredDisplayClient -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build`: `** BUILD SUCCEEDED **`.
+- Better Design `check-comprehension`: Pass (0 critical, 0 serious, 0 minor).
+- Installed and verified on physical iPad via `scripts/install-ipad-app.sh`.

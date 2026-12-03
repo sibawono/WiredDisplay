@@ -27,6 +27,9 @@ cp "$BIN" "$APP/Contents/MacOS/WiredDisplayHost"
 strip -S "$APP/Contents/MacOS/WiredDisplayHost"
 mkdir -p "$APP/Contents/Resources/TouchID"
 cp macOSHost/Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns" # scripts/make-icons.sh
+if [[ -f macOSHost/Resources/Assets.car ]]; then
+  cp macOSHost/Resources/Assets.car "$APP/Contents/Resources/Assets.car"
+fi
 
 # Bundle prebuilt Touch ID / Face ID PAM + AuthorizationPlugin modules and scripts
 # so users can install, repair, or uninstall directly from the menu-bar Touch ID tab.
@@ -73,6 +76,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleDisplayName</key><string>WiredDisplay</string>
   <key>CFBundleExecutable</key><string>WiredDisplayHost</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundleIconName</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.5.9</string>
   <key>CFBundleVersion</key><string>20</string>
