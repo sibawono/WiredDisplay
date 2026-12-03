@@ -30,6 +30,11 @@ cp macOSHost/Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns" # scr
 if [[ -f macOSHost/Resources/Assets.car ]]; then
   cp macOSHost/Resources/Assets.car "$APP/Contents/Resources/Assets.car"
 fi
+for icon_png in StatusIcon-Connected.png StatusIcon-Waiting.png StatusIcon-NoConnection.png; do
+  if [[ -f "macOSHost/Resources/$icon_png" ]]; then
+    cp "macOSHost/Resources/$icon_png" "$APP/Contents/Resources/$icon_png"
+  fi
+done
 
 # Bundle prebuilt Touch ID / Face ID PAM + AuthorizationPlugin modules and scripts
 # so users can install, repair, or uninstall directly from the menu-bar Touch ID tab.

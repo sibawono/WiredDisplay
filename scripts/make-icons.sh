@@ -33,6 +33,40 @@ xcrun actool "$ICON_SRC" \
 cp "$WORK/mac/Assets.car" macOSHost/Resources/Assets.car
 cp "$WORK/mac/AppIcon.icns" macOSHost/Resources/AppIcon.icns
 
+# Export crisp 256px macOS & 512px iPadOS connection-status icons (Default rendition).
+STATUS_SRC="Shared/Resources"
+if [[ -x "$ICTOOL" && -d "$STATUS_SRC" ]]; then
+  for pair in "AppIcon-connected:StatusIcon-Connected:StatusIconConnected" \
+              "AppIcon-waiting connection:StatusIcon-Waiting:StatusIconWaiting" \
+              "AppIcon-No Connection:StatusIcon-NoConnection:StatusIconNoConnection"; do
+    IFS=: read -r src_name mac_name ios_set <<< "$pair"
+    if [[ -d "$STATUS_SRC/${src_name}.icon" ]]; then
+      "$ICTOOL" "$STATUS_SRC/${src_name}.icon" --export-image \
+        --output-file "macOSHost/Resources/${mac_name}.png" \
+        --platform macOS --rendition Default --width 256 --height 256 --scale 1 --design-generation 27 >/dev/null
+      SET_DIR="iPadOSClient/WiredDisplayClient/Assets.xcassets/${ios_set}.imageset"
+      mkdir -p "$SET_DIR"
+      "$ICTOOL" "$STATUS_SRC/${src_name}.icon" --export-image \
+        --output-file "$SET_DIR/${ios_set}.png" \
+        --platform iOS --rendition Default --width 512 --height 512 --scale 1 --design-generation 27 >/dev/null
+      cat > "$SET_DIR/Contents.json" <<JSON
+{
+  "images" : [
+    {
+      "filename" : "${ios_set}.png",
+      "idiom" : "universal"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
+}
+JSON
+    fi
+  done
+fi
+
 # 2. iPadOS native Liquid Glass AppIcon.icon (compiled directly by Xcode 26/27).
 rm -rf iPadOSClient/WiredDisplayClient/AppIcon.icon
 cp -R "$ICON_SRC" iPadOSClient/WiredDisplayClient/AppIcon.icon

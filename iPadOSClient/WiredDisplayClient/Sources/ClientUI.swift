@@ -82,10 +82,36 @@ enum Brand {
     )
 }
 
-/// Studio ambient canvas that gives Liquid Glass surfaces subtle light and depth to refract.
+/// Ambient color mood for `Backdrop`, synchronized with the active status icon.
+enum BackdropMood: Equatable {
+    case brand, waiting, connected, disconnected
+}
+
+/// Studio ambient canvas that gives Liquid Glass surfaces subtle light and depth to refract,
+/// smoothly shifting its gradient tint to match the active connection status icon.
 struct Backdrop: View {
+    var mood: BackdropMood = .brand
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var primaryGlow: Color {
+        switch mood {
+        case .brand:        return Brand.cyan
+        case .waiting:      return Color(red: 0.98, green: 0.68, blue: 0.14)
+        case .connected:    return Color(red: 0.46, green: 0.82, blue: 0.18)
+        case .disconnected: return Color(red: 0.28, green: 0.44, blue: 0.54)
+        }
+    }
+
+    private var secondaryGlow: Color {
+        switch mood {
+        case .brand:        return Brand.blue
+        case .waiting:      return Color(red: 0.94, green: 0.46, blue: 0.06)
+        case .connected:    return Color(red: 0.14, green: 0.66, blue: 0.36)
+        case .disconnected: return Color(red: 0.16, green: 0.28, blue: 0.38)
+        }
+    }
 
     var body: some View {
         ZStack {
@@ -96,32 +122,81 @@ struct Backdrop: View {
                     ZStack {
                         RadialGradient(
                             colors: [
-                                Brand.cyan.opacity(isDark ? 0.18 : 0.11),
-                                Brand.blue.opacity(isDark ? 0.08 : 0.045),
+                                primaryGlow.opacity(isDark ? 0.22 : 0.15),
+                                secondaryGlow.opacity(isDark ? 0.10 : 0.06),
                                 .clear
                             ],
-                            center: UnitPoint(x: 0.5, y: 0.14),
+                            center: UnitPoint(x: 0.5, y: 0.16),
                             startRadius: 20,
-                            endRadius: max(geo.size.width, geo.size.height) * 0.62
+                            endRadius: max(geo.size.width, geo.size.height) * 0.64
                         )
                         RadialGradient(
                             colors: [
-                                Brand.blue.opacity(isDark ? 0.11 : 0.055),
+                                secondaryGlow.opacity(isDark ? 0.12 : 0.07),
                                 .clear
                             ],
                             center: UnitPoint(x: 0.88, y: 0.88),
                             startRadius: 10,
-                            endRadius: max(geo.size.width, geo.size.height) * 0.45
+                            endRadius: max(geo.size.width, geo.size.height) * 0.46
                         )
                     }
                 }
             }
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: mood)
         .ignoresSafeArea()
     }
 }
 
 // MARK: - Native Liquid Glass Helpers (iPadOS 26/27 with graceful fallback)
+
+private struct IPadHeaderStatusGlass: ViewModifier {
+    let tintColor: Color
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let isDark = colorScheme == .dark
+        let tintOpacity: Double = isDark ? 0.24 : 0.17
+        if #available(iOS 26.0, *), !reduceTransparency {
+            content
+                .glassEffect(.regular.tint(tintColor.opacity(tintOpacity)), in: shape)
+                .overlay(
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(contrast == .increased ? 0.50 : (isDark ? 0.24 : 0.65)),
+                                tintColor.opacity(contrast == .increased ? 0.55 : 0.30)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: contrast == .increased ? 1.25 : 0.5
+                    )
+                )
+        } else {
+            content
+                .background(
+                    ZStack {
+                        shape.fill(
+                            isDark
+                                ? Color(red: 0.08, green: 0.11, blue: 0.16).opacity(reduceTransparency ? 1.0 : 0.78)
+                                : Color.white.opacity(reduceTransparency ? 1.0 : 0.78)
+                        )
+                        shape.fill(tintColor.opacity(reduceTransparency ? 0.16 : tintOpacity))
+                    }
+                )
+                .overlay(
+                    shape.strokeBorder(
+                        tintColor.opacity(contrast == .increased ? 0.55 : 0.30),
+                        lineWidth: contrast == .increased ? 1.25 : 0.5
+                    )
+                )
+        }
+    }
+}
 
 private struct GlassCapsuleModifier: ViewModifier {
     var tint: Color? = nil
@@ -175,9 +250,10 @@ private extension View {
     }
 }
 
-/// App icon tile used on pairing and header surfaces.
+/// App icon tile used on pairing, status, and header surfaces.
 struct IconTile: View {
     var symbol: String?
+    var assetName: String = "AppIconArt"
     var size: CGFloat = 72
 
     var body: some View {
@@ -191,7 +267,7 @@ struct IconTile: View {
                             .foregroundStyle(.white)
                     )
             } else {
-                Image("AppIconArt")
+                Image(assetName)
                     .resizable()
                     .interpolation(.high)
                     .clipShape(RoundedRectangle(cornerRadius: size * 0.225, style: .continuous))
@@ -205,7 +281,7 @@ struct IconTile: View {
 // MARK: - Connection status
 
 struct StatusInfo: Equatable {
-    enum Stage: Equatable { case starting, waitingForMac, connecting, failed(String) }
+    enum Stage: Equatable { case starting, waitingForMac, connecting, connected, failed(String) }
     var stage: Stage
     var macName: String
     var activeTransport: String? = nil
@@ -220,10 +296,16 @@ struct StatusScreen: View {
     let info: StatusInfo
     var onReconnect: () -> Void = {}
     @AppStorage("wd.onboardingDone") private var onboardingDone = false
+    @AppStorage("wd.lastSeenWhatsNewVersion") private var lastSeenWhatsNewVersion = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var waitingSince = Date()
     @State private var appeared = false
+    @State private var showWhatsNew = false
     static let replugHintDelay: TimeInterval = 20
+
+    private var currentAppVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.5.9"
+    }
 
     private let iconGradient = Brand.iconGradient
 
@@ -234,6 +316,11 @@ struct StatusScreen: View {
                     withAnimation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.88)) {
                         onboardingDone = true
                     }
+                    if lastSeenWhatsNewVersion != currentAppVersion {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            showWhatsNew = true
+                        }
+                    }
                 }
                 .transition(.opacity)
             } else {
@@ -242,8 +329,23 @@ struct StatusScreen: View {
             }
         }
         .animation(reduceMotion ? nil : .smooth, value: info)
+        .onAppear {
+            if onboardingDone && lastSeenWhatsNewVersion != currentAppVersion {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    showWhatsNew = true
+                }
+            }
+        }
         .onChange(of: info.stage, initial: true) { _, stage in
             if stage == .waitingForMac { waitingSince = Date() }
+        }
+        .sheet(isPresented: $showWhatsNew, onDismiss: {
+            lastSeenWhatsNewVersion = currentAppVersion
+        }) {
+            WhatsNewSheet(version: currentAppVersion) {
+                lastSeenWhatsNewVersion = currentAppVersion
+                showWhatsNew = false
+            }
         }
     }
 
@@ -257,8 +359,9 @@ struct StatusScreen: View {
                     VStack(spacing: 24) {
                         // Hero section harmonized with OnboardingView
                         VStack(spacing: 12) {
-                            IconTile(size: 80)
-                                .shadow(color: Brand.blue.opacity(0.24), radius: 20, y: 8)
+                            IconTile(assetName: heroStatusAsset, size: wide ? 112 : 96)
+                                .shadow(color: heroStatusShadow, radius: 24, y: 10)
+                                .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: heroStatusAsset)
                             Text(heroTitle)
                                 .font(.wd(wide ? 36 : 28, weight: .bold))
                                 .tracking(-0.7)
@@ -347,20 +450,35 @@ struct StatusScreen: View {
                                 .frame(maxWidth: 600)
                         }
 
-                        Button {
-                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
-                                onboardingDone = false
+                        HStack(spacing: 10) {
+                            Button {
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
+                                    onboardingDone = false
+                                }
+                            } label: {
+                                Label("Welcome", systemImage: "hand.wave")
+                                    .font(.wd(14, weight: .medium))
+                                    .foregroundStyle(Brand.soft)
+                                    .padding(.horizontal, 18)
+                                    .frame(minHeight: 44)
+                                    .wdGlassCapsule(interactive: true, fallbackFill: Brand.tile, fallbackStroke: Brand.hair)
                             }
-                        } label: {
-                            Label("Overview", systemImage: "info.circle")
-                                .font(.wd(14, weight: .medium))
-                                .foregroundStyle(Brand.soft)
-                                .padding(.horizontal, 20)
-                                .frame(minHeight: 44)
-                                .wdGlassCapsule(interactive: true, fallbackFill: Brand.tile, fallbackStroke: Brand.hair)
+                            .buttonStyle(PressedScaleButtonStyle())
+                            .hoverEffect(.lift)
+
+                            Button {
+                                showWhatsNew = true
+                            } label: {
+                                Label("What’s New", systemImage: "sparkles")
+                                    .font(.wd(14, weight: .medium))
+                                    .foregroundStyle(Brand.soft)
+                                    .padding(.horizontal, 18)
+                                    .frame(minHeight: 44)
+                                    .wdGlassCapsule(interactive: true, fallbackFill: Brand.tile, fallbackStroke: Brand.hair)
+                            }
+                            .buttonStyle(PressedScaleButtonStyle())
+                            .hoverEffect(.lift)
                         }
-                        .buttonStyle(PressedScaleButtonStyle())
-                        .hoverEffect(.lift)
                         .opacity(appeared ? 1 : 0)
                     }
                     .padding(.horizontal, wide ? 40 : 24)
@@ -392,6 +510,32 @@ struct StatusScreen: View {
         return info.wifiConnected ? "Wi-Fi" : "Wi-Fi off"
     }
 
+    private var heroStatusAsset: String {
+        switch info.stage {
+        case .starting:
+            return "AppIconArt"
+        case .waitingForMac, .connecting:
+            return "StatusIconWaiting"
+        case .connected:
+            return "StatusIconConnected"
+        case .failed:
+            return "StatusIconNoConnection"
+        }
+    }
+
+    private var heroStatusShadow: Color {
+        switch info.stage {
+        case .starting:
+            return Brand.blue.opacity(0.28)
+        case .waitingForMac, .connecting:
+            return Color.orange.opacity(0.28)
+        case .connected:
+            return Color(red: 0.44, green: 0.78, blue: 0.16).opacity(0.36)
+        case .failed:
+            return Color.black.opacity(0.24)
+        }
+    }
+
     private var heroTitle: String {
         switch info.stage {
         case .starting:
@@ -403,6 +547,8 @@ struct StatusScreen: View {
                 return info.macName.isEmpty ? "Waiting for the Mac" : "Waiting for \(info.macName)"
             }
             return info.macName.isEmpty ? "Connecting to Mac…" : "Connecting to \(info.macName)…"
+        case .connected:
+            return info.macName.isEmpty ? "Connected" : "Connected to \(info.macName)"
         case .failed:
             return "Unable to Start"
         }
@@ -425,8 +571,23 @@ struct StatusScreen: View {
                 return "Establishing encrypted USB-C session with your Mac."
             }
             return "Establishing encrypted session with your Mac."
+        case .connected:
+            return "Opening your Mac display…"
         case .failed(let reason):
             return reason
+        }
+    }
+
+    private var statusPillTint: Color {
+        switch info.stage {
+        case .starting:
+            return Brand.blue.opacity(0.18)
+        case .waitingForMac, .connecting:
+            return Color(red: 0.96, green: 0.62, blue: 0.08).opacity(0.20)
+        case .connected:
+            return Color(red: 0.44, green: 0.78, blue: 0.16).opacity(0.24)
+        case .failed:
+            return Color(red: 0.24, green: 0.38, blue: 0.46).opacity(0.24)
         }
     }
 
@@ -437,13 +598,22 @@ struct StatusScreen: View {
                 Image(systemName: "exclamationmark.circle.fill")
                     .font(.wd(12))
                     .foregroundStyle(.red)
+            case .connected:
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.wd(13, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.36, green: 0.78, blue: 0.18))
             case .connecting, .starting:
                 ProgressView().controlSize(.mini).tint(Brand.signal)
             case .waitingForMac:
                 WaitingDot()
             }
 
-            if info.stage == .connecting {
+            if info.stage == .connected {
+                let transport = info.activeTransport ?? "USB-C"
+                Text("Connected via \(transport)")
+                    .font(.wd(13, weight: .semibold))
+                    .foregroundStyle(Brand.text)
+            } else if info.stage == .connecting {
                 Image(systemName: isConnectingWiFi ? "wifi" : "cable.connector")
                     .font(.wd(12, weight: .semibold))
                     .foregroundStyle(Brand.signal)
@@ -481,11 +651,11 @@ struct StatusScreen: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
         .wdGlassCapsule(
-            tint: info.stage == .connecting ? Brand.signal.opacity(0.25) : nil,
+            tint: statusPillTint,
             interactive: false,
             fallbackFill: Brand.tileElevated,
             fallbackStroke: info.stage == .connecting ? Brand.signal.opacity(0.6)
-                : (info.stage == .waitingForMac ? Brand.hair : .red.opacity(0.45))
+                : (info.stage == .waitingForMac ? Color.orange.opacity(0.45) : .red.opacity(0.45))
         )
     }
 
@@ -570,104 +740,202 @@ struct StatusScreen: View {
     }
 }
 
-// MARK: - Onboarding (first launch)
+// MARK: - Onboarding (Apple editorial full-bleed Welcome screen)
 
 private struct OnboardingView: View {
     let onFinish: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var appeared = false
 
-    private let iconGradient = Brand.iconGradient
-
     var body: some View {
+        let isDark = colorScheme == .dark
+        let surface: Color = isDark ? Brand.bg : Color.white
+
         GeometryReader { geo in
             let wide = geo.size.width >= 760
-            ScrollView {
-                VStack(spacing: 0) {
-                    Spacer(minLength: 28)
+            ZStack(alignment: .bottom) {
+                // Full-bleed monochrome studio photo with selective-color WiredDisplay iPad
+                Image("WelcomeHero")
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
+                    .ignoresSafeArea()
 
-                    VStack(spacing: 24) {
-                        VStack(spacing: 12) {
-                            IconTile(size: 80)
-                                .shadow(color: Brand.blue.opacity(0.24), radius: 20, y: 8)
+                // Seamless editorial bottom fade scrim (matches Apple Freeform / Creator Studio Welcome)
+                LinearGradient(
+                    stops: [
+                        .init(color: surface.opacity(0.0), location: 0.32),
+                        .init(color: surface.opacity(0.55), location: 0.56),
+                        .init(color: surface.opacity(0.94), location: 0.72),
+                        .init(color: surface, location: 0.84)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea()
+
+                // Bottom editorial lockup + centered Liquid Glass Continue pill
+                VStack(spacing: 24) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 7) {
+                                IconTile(size: 20)
+                                Text("WiredDisplay")
+                                    .font(.wd(15, weight: .semibold))
+                                    .foregroundStyle(Brand.text.opacity(0.85))
+                            }
                             Text("Welcome to WiredDisplay")
-                                .font(.wd(wide ? 36 : 28, weight: .bold))
-                                .tracking(-0.7)
+                                .font(.wd(wide ? 32 : 26, weight: .bold))
+                                .tracking(-0.6)
                                 .foregroundStyle(Brand.text)
-                                .multilineTextAlignment(.center)
-                            Text("Use your iPad as a Retina Mac display over USB-C or encrypted local Wi-Fi.")
-                                .font(.wd(16))
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Image(systemName: "lock.shield.fill")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(Brand.iconGradient)
+                            Text("Your screen, audio, and input travel directly over your USB-C cable or encrypted local Wi-Fi (AES-256-GCM). Nothing is sent to external servers.")
+                                .font(.wd(13))
+                                .lineSpacing(2)
                                 .foregroundStyle(Brand.muted)
-                                .multilineTextAlignment(.center)
-                                .frame(maxWidth: 500)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        .opacity(appeared ? 1 : 0)
-                        .offset(y: appeared ? 0 : 10)
+                    }
+                    .frame(maxWidth: wide ? 640 : 480, alignment: .leading)
 
-                        // Balanced equal-height studio cards with harmonized Ocean-Blue glass medallions
-                        let cards: [(symbol: String, title: String, body: String)] = [
-                            ("display.2", "USB-C or local Wi-Fi",
-                             "Plug in a USB-C cable for lowest latency, or switch to encrypted local Wi-Fi when you want to move freely."),
-                            ("speaker.wave.2", "Mac + iPad speakers together",
-                             "Stream system audio to your iPad or play both speakers in sync, with 240 Hz Apple Pencil, touch, and keyboard."),
-                            ("lock.shield", "Private and encrypted",
-                             "Pair once with a 6-digit code. Video, audio, and input stay on your cable or local network with AES-256-GCM."),
-                        ]
-
-                        if wide {
-                            HStack(alignment: .top, spacing: 16) {
-                                ForEach(Array(cards.enumerated()), id: \.offset) { idx, item in
-                                    OnboardingFeatureCard(symbol: item.symbol, title: item.title, detail: item.body,
-                                                          gradient: iconGradient, equalHeight: true)
-                                        .opacity(appeared ? 1 : 0)
-                                        .offset(y: appeared ? 0 : 14)
-                                        .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.86).delay(Double(idx) * 0.07), value: appeared)
-                                }
-                            }
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: 820)
-                        } else {
-                            VStack(spacing: 12) {
-                                ForEach(Array(cards.enumerated()), id: \.offset) { idx, item in
-                                    OnboardingFeatureCard(symbol: item.symbol, title: item.title, detail: item.body,
-                                                          gradient: iconGradient, equalHeight: false)
-                                        .opacity(appeared ? 1 : 0)
-                                        .offset(y: appeared ? 0 : 12)
-                                        .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.86).delay(Double(idx) * 0.06), value: appeared)
-                                }
-                            }
-                            .frame(maxWidth: 520)
-                        }
-
-                        Button(action: onFinish) {
-                            HStack(spacing: 8) {
-                                Text("Start Connecting")
-                                Image(systemName: "arrow.right")
-                                    .font(.wd(14, weight: .semibold))
-                            }
+                    Button(action: onFinish) {
+                        Text("Continue")
                             .font(.wd(16, weight: .semibold))
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 28)
-                            .frame(minWidth: 220, minHeight: 50)
+                            .padding(.horizontal, 36)
+                            .frame(minWidth: 260, minHeight: 50)
                             .wdGlassCapsule(tint: Brand.blue, interactive: true, fallbackFill: Brand.blue, fallbackStroke: .clear)
-                        }
-                        .buttonStyle(PressedScaleButtonStyle())
-                        .hoverEffect(.lift)
-                        .padding(.top, 4)
-                        .opacity(appeared ? 1 : 0)
                     }
-                    .padding(.horizontal, wide ? 40 : 24)
-
-                    Spacer(minLength: 28)
+                    .buttonStyle(PressedScaleButtonStyle())
+                    .hoverEffect(.lift)
                 }
-                .frame(minWidth: geo.size.width, minHeight: geo.size.height)
+                .padding(.horizontal, wide ? 48 : 28)
+                .padding(.bottom, max(geo.safeAreaInsets.bottom, 28) + 12)
+                .opacity(appeared ? 1 : 0)
+                .offset(y: appeared ? 0 : 12)
             }
-            .scrollBounceBehavior(.basedOnSize)
         }
+        .ignoresSafeArea()
         .onAppear {
             if reduceMotion { appeared = true }
-            else { withAnimation(.spring(response: 0.6, dampingFraction: 0.86)) { appeared = true } }
+            else { withAnimation(.spring(response: 0.6, dampingFraction: 0.88)) { appeared = true } }
         }
+    }
+}
+
+// MARK: - What's New Sheet (Apple Freeform style)
+
+struct WhatsNewSheet: View {
+    let version: String
+    let onContinue: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+
+    private struct FeatureItem: Identifiable {
+        let id: String
+        let symbol: String
+        let title: String
+        let detail: String
+    }
+
+    private let items: [FeatureItem] = [
+        FeatureItem(
+            id: "glass",
+            symbol: "sparkles",
+            title: "Liquid Glass & Live Status Icons",
+            detail: "Native Liquid Glass controls and custom status icons that reflect your live Mac connection."
+        ),
+        FeatureItem(
+            id: "biometric",
+            symbol: "touchid",
+            title: "Touch ID & Face ID for Mac",
+            detail: "Approve sudo, Mac Lock Screen, and admin dialogs directly from your iPad’s Secure Enclave."
+        ),
+        FeatureItem(
+            id: "wifi",
+            symbol: "wifi",
+            title: "USB-C & Encrypted Local Wi-Fi",
+            detail: "Plug in USB-C for instant response, or switch to encrypted local Wi-Fi after pairing once."
+        ),
+        FeatureItem(
+            id: "audio",
+            symbol: "speaker.wave.2",
+            title: "Synced Speakers & Apple Pencil",
+            detail: "Play Mac and iPad speakers together in sync with 240 Hz Apple Pencil, touch, and keyboard."
+        )
+    ]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(spacing: 28) {
+                    IconTile(size: 76)
+                        .shadow(color: Brand.blue.opacity(colorScheme == .dark ? 0.34 : 0.22), radius: 18, y: 6)
+                        .padding(.top, 28)
+
+                    VStack(alignment: .leading, spacing: 24) {
+                        Text("What’s New in WiredDisplay")
+                            .font(.wd(26, weight: .bold))
+                            .tracking(-0.5)
+                            .foregroundStyle(Brand.text)
+
+                        VStack(alignment: .leading, spacing: 20) {
+                            ForEach(items) { item in
+                                HStack(alignment: .top, spacing: 16) {
+                                    Image(systemName: item.symbol)
+                                        .font(.system(size: 24, weight: .medium))
+                                        .foregroundStyle(Brand.iconGradient)
+                                        .frame(width: 34, height: 34, alignment: .center)
+
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(item.title)
+                                            .font(.wd(15, weight: .semibold))
+                                            .foregroundStyle(Brand.text)
+                                        Text(item.detail)
+                                            .font(.wd(14))
+                                            .lineSpacing(2)
+                                            .foregroundStyle(Brand.muted)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                            }
+                        }
+
+                        Text("Version \(version) · All features run locally over USB-C or local Wi-Fi.")
+                            .font(.wd(12.5))
+                            .foregroundStyle(Brand.muted.opacity(0.85))
+                            .padding(.top, 2)
+                    }
+                    .frame(maxWidth: 440, alignment: .leading)
+                }
+                .padding(.horizontal, 36)
+                .padding(.bottom, 24)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+
+            Button(action: onContinue) {
+                Text("Continue")
+                    .font(.wd(16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 36)
+                    .frame(minWidth: 260, minHeight: 50)
+                    .wdGlassCapsule(tint: Brand.blue, interactive: true, fallbackFill: Brand.blue, fallbackStroke: .clear)
+            }
+            .buttonStyle(PressedScaleButtonStyle())
+            .hoverEffect(.lift)
+            .padding(.top, 8)
+            .padding(.bottom, 32)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(colorScheme == .dark ? Brand.bg : Color(uiColor: .systemBackground))
+        .presentationCornerRadius(32)
     }
 }
 
@@ -1024,7 +1292,11 @@ struct ControlsContent: View {
     var close: () -> Void = {}
     var device: DeviceInfo? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var tab: Tab = .display
+
+    private var isDark: Bool { colorScheme == .dark }
+    private var panelDivider: Color { Color.primary.opacity(isDark ? 0.10 : 0.09) }
     @State private var confirmForget = false
     @State private var confirmSleep = false
     @State private var confirmRemoveBiometric = false
@@ -1044,13 +1316,13 @@ struct ControlsContent: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-                .padding(.horizontal, 16)
-                .padding(.top, 16)
-                .padding(.bottom, 12)
+                .padding(.horizontal, 12)
+                .padding(.top, 12)
+                .padding(.bottom, 10)
             tabBar
                 .padding(.horizontal, 16)
                 .padding(.bottom, 10)
-            Divider().overlay(.white.opacity(0.08))
+            Divider().overlay(panelDivider)
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     switch tab {
@@ -1063,7 +1335,7 @@ struct ControlsContent: View {
                 }
                 .padding(16)
             }
-            Divider().overlay(.white.opacity(0.08))
+            Divider().overlay(panelDivider)
             footer
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
@@ -1072,9 +1344,25 @@ struct ControlsContent: View {
 
     // MARK: header, tabs, footer
 
+    private var headerStatusTint: Color {
+        if summary.streaming {
+            return Color(red: 0.44, green: 0.78, blue: 0.16)   // matches lime-green Connected icon
+        }
+        if let err = summary.lastError, !err.isEmpty {
+            return Color(red: 0.24, green: 0.38, blue: 0.46)   // matches slate-teal No Connection icon
+        }
+        return Color(red: 0.96, green: 0.62, blue: 0.08)       // matches warm amber Waiting icon
+    }
+
+    private var headerStatusAsset: String {
+        if summary.streaming { return "StatusIconConnected" }
+        if let err = summary.lastError, !err.isEmpty { return "StatusIconNoConnection" }
+        return "StatusIconWaiting"
+    }
+
     private var header: some View {
         HStack(spacing: 12) {
-            IconTile(size: 38)
+            IconTile(assetName: headerStatusAsset, size: 44)
             VStack(alignment: .leading, spacing: 3) {
                 Text(summary.macName.isEmpty ? "WiredDisplay" : summary.macName)
                     .font(.headline)
@@ -1085,9 +1373,9 @@ struct ControlsContent: View {
             Button(action: close) {
                 Image(systemName: "xmark")
                     .font(.wd(12, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(Color.primary.opacity(0.82))
                     .frame(width: 30, height: 30)
-                    .background(.white.opacity(0.12), in: Circle())
+                    .background(Color.primary.opacity(isDark ? 0.14 : 0.08), in: Circle())
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
@@ -1095,6 +1383,9 @@ struct ControlsContent: View {
             .hoverEffect(.highlight)
             .accessibilityLabel("Close controls")
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .modifier(IPadHeaderStatusGlass(tintColor: headerStatusTint))
     }
 
     private var tabBar: some View {
@@ -1110,13 +1401,22 @@ struct ControlsContent: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                     }
-                    .foregroundStyle(selected ? .white : .white.opacity(0.65))
+                    .foregroundStyle(selected ? (isDark ? Color.white : Brand.blue) : Color.primary.opacity(0.68))
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .padding(.vertical, 6)
-                    .background(selected ? Brand.blue.opacity(0.28) : .white.opacity(0.04),
-                                in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .strokeBorder(selected ? Brand.blue.opacity(0.6) : .white.opacity(0.06)))
+                    .background(
+                        selected
+                            ? Brand.blue.opacity(isDark ? 0.28 : 0.14)
+                            : (isDark ? Color.white.opacity(0.05) : Color.white.opacity(0.55)),
+                        in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(
+                                selected ? Brand.blue.opacity(isDark ? 0.60 : 0.38) : Brand.hair,
+                                lineWidth: selected ? 1 : 0.5
+                            )
+                    )
                 }
                 .buttonStyle(PressedScaleButtonStyle())
                 .hoverEffect(.highlight)
@@ -1188,7 +1488,7 @@ struct ControlsContent: View {
                         .tint(Brand.blue)
                     Image(systemName: "sun.max.fill")
                         .font(.caption)
-                        .foregroundStyle(.white.opacity(0.85))
+                        .foregroundStyle(Color.primary.opacity(0.85))
                     Text("\(Int((brightness * 100).rounded()))%")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(Brand.secondaryText)
@@ -1199,16 +1499,16 @@ struct ControlsContent: View {
                 ToggleRow(symbol: "gauge.with.dots.needle.67percent", title: "Live stats HUD",
                           detail: "Show FPS and latency in the corner.", isOn: $showStatsHUD)
                 if let metalRenderer {
-                    Divider().overlay(.white.opacity(0.08))
+                    Divider().overlay(panelDivider)
                     ToggleRow(symbol: "bolt.horizontal", title: "Metal renderer",
                               detail: "Lower latency GPU path.", isOn: metalRenderer)
                     if !metalRenderer.wrappedValue {
-                        Divider().overlay(.white.opacity(0.08))
+                        Divider().overlay(panelDivider)
                         ToggleRow(symbol: "circle.lefthalf.filled", title: "Smooth gradients",
                                   detail: "GPU dithering for the system video layer.", isOn: $smoothGradients)
                     }
                 } else {
-                    Divider().overlay(.white.opacity(0.08))
+                    Divider().overlay(panelDivider)
                     ToggleRow(symbol: "circle.lefthalf.filled", title: "Smooth gradients",
                               detail: "GPU dithering against banding.", isOn: $smoothGradients)
                 }
@@ -1223,9 +1523,9 @@ struct ControlsContent: View {
                     Button { macMuted.toggle() } label: {
                         Image(systemName: macMuted || macVolume < 0.01 ? "speaker.slash.fill" : "speaker.wave.2.fill")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(macMuted ? .orange : .white)
+                            .foregroundStyle(macMuted ? Color.orange : Color.primary)
                             .frame(width: 32, height: 32)
-                            .background((macMuted ? Color.orange.opacity(0.2) : .white.opacity(0.12)), in: Circle())
+                            .background((macMuted ? Color.orange.opacity(0.2) : Color.primary.opacity(isDark ? 0.12 : 0.08)), in: Circle())
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
@@ -1245,7 +1545,7 @@ struct ControlsContent: View {
             card("iPad Audio") {
                 ToggleRow(symbol: "speaker.wave.2.fill", title: "Mac audio on iPad",
                           detail: "Plays Mac sound through this iPad.", isOn: $speaker)
-                Divider().overlay(.white.opacity(0.08))
+                Divider().overlay(panelDivider)
                 ToggleRow(symbol: "mic.fill", title: "iPad microphone to Mac",
                           detail: "Uses echo cancellation while active.", isOn: $microphone)
                 if microphone {
@@ -1283,7 +1583,7 @@ struct ControlsContent: View {
                         .foregroundStyle(Brand.secondaryText)
                         .padding(.leading, 34)
                     if cameraCenterStageSupported {
-                        Divider().overlay(.white.opacity(0.08))
+                        Divider().overlay(panelDivider)
                         ToggleRow(symbol: "person.and.background.dotted", title: "Center Stage",
                                   detail: "Keeps you centered in the frame as you move", isOn: $cameraCenterStage)
                     }
@@ -1311,11 +1611,11 @@ struct ControlsContent: View {
                 Button(action: showKeyboard) {
                     Label("Show Keyboard", systemImage: "keyboard.fill")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(isDark ? Color.white : Brand.blue)
                         .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(Brand.blue.opacity(0.28), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .background(Brand.blue.opacity(isDark ? 0.28 : 0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .strokeBorder(Brand.blue.opacity(0.6)))
+                            .strokeBorder(Brand.blue.opacity(isDark ? 0.60 : 0.35), lineWidth: 0.75))
                 }
                 .buttonStyle(PressedScaleButtonStyle())
                 .disabled(!summary.streaming)
@@ -1337,12 +1637,12 @@ struct ControlsContent: View {
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.82)
                             }
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color.primary)
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .padding(.vertical, 8)
                             .padding(.horizontal, 4)
-                            .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.white.opacity(0.08)))
+                            .background(Color.primary.opacity(isDark ? 0.08 : 0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Brand.hair, lineWidth: 0.5))
                         }
                         .buttonStyle(PressedScaleButtonStyle())
                         .hoverEffect(.highlight)
@@ -1350,15 +1650,15 @@ struct ControlsContent: View {
                         .opacity(summary.streaming ? 1 : 0.45)
                     }
                 }
-                Divider().overlay(.white.opacity(0.08))
+                Divider().overlay(panelDivider)
                 Button { confirmSleep = true } label: {
                     Label("Sleep Mac", systemImage: "moon.zzz.fill")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(isDark ? Color.white : Color.indigo)
                         .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(Color.indigo.opacity(0.32), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .background(Color.indigo.opacity(isDark ? 0.32 : 0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .strokeBorder(Color.indigo.opacity(0.65)))
+                            .strokeBorder(Color.indigo.opacity(isDark ? 0.65 : 0.35), lineWidth: 0.75))
                 }
                 .buttonStyle(PressedScaleButtonStyle())
                 .disabled(!summary.streaming)
@@ -1401,7 +1701,7 @@ struct ControlsContent: View {
                     Label("Keyboard shortcuts", systemImage: "keyboard").font(.subheadline.weight(.medium))
                 }
                 .tint(.primary)
-                Divider().overlay(.white.opacity(0.08))
+                Divider().overlay(panelDivider)
                 DisclosureGroup(isExpanded: $showGestures) {
                     VStack(alignment: .leading, spacing: 8) {
                         GestureRow(symbol: "hand.tap", gesture: "Tap", action: "Click")
@@ -1432,7 +1732,7 @@ struct ControlsContent: View {
                     InfoRow(symbol: bioKind.symbol, title: "\(bioKind.label) enrolled", value: String(fp.prefix(8)))
                     Text("Approve sudo or Mac Lock Screen using \(bioKind.label). Open Touch ID & Security in the Mac menu bar and click Install / Repair… to link this key.")
                         .font(.caption).foregroundStyle(Brand.secondaryText)
-                    Divider().overlay(.white.opacity(0.08))
+                    Divider().overlay(panelDivider)
                     HStack(spacing: 12) {
                         Button("Re-enroll Key") {
                             do {
@@ -1492,7 +1792,7 @@ struct ControlsContent: View {
                     ForEach(pairedMacs) { mac in
                         InfoRow(symbol: "lock.shield.fill", title: mac.name, value: String(mac.fingerprint.prefix(8)))
                     }
-                    Divider().overlay(.white.opacity(0.08))
+                    Divider().overlay(panelDivider)
                     Button("Forget Paired Macs…", role: .destructive) { confirmForget = true }
                         .font(.subheadline)
                         .confirmationDialog("Forget all paired Macs?", isPresented: $confirmForget) {
@@ -1525,8 +1825,14 @@ struct ControlsContent: View {
             VStack(alignment: .leading, spacing: 10) { content() }
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.09), lineWidth: 0.5))
+                .background(
+                    isDark ? Color.white.opacity(0.06) : Color.white.opacity(0.68),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(isDark ? Color.white.opacity(0.09) : Brand.hair, lineWidth: 0.5)
+                )
         }
     }
 }
@@ -1556,7 +1862,7 @@ private struct InfoRow: View {
         HStack(spacing: 10) {
             Image(systemName: symbol)
                 .font(.subheadline)
-                .foregroundStyle(secondary ? Brand.secondaryText : .white)
+                .foregroundStyle(secondary ? Brand.secondaryText : Color.primary)
                 .frame(width: 22)
             Text(title)
                 .font(.subheadline)
@@ -1580,7 +1886,7 @@ private struct ToggleRow: View {
             HStack(spacing: 10) {
                 Image(systemName: symbol)
                     .font(.subheadline)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color.primary)
                     .frame(width: 22)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).font(.subheadline)
@@ -1602,7 +1908,7 @@ private struct GestureRow: View {
         HStack(spacing: 10) {
             Image(systemName: symbol)
                 .font(.caption)
-                .foregroundStyle(.white.opacity(0.85))
+                .foregroundStyle(Color.primary.opacity(0.85))
                 .frame(width: 20)
             Text(gesture).font(.caption)
             Spacer(minLength: 8)
@@ -1620,7 +1926,7 @@ private struct ShortcutRow: View {
         HStack(spacing: 8) {
             Text(keys).font(.caption.monospaced().weight(.semibold))
                 .padding(.horizontal, 6).padding(.vertical, 2)
-                .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+                .background(Color.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 5))
             Image(systemName: "arrow.right").font(.caption2).foregroundStyle(Brand.secondaryText)
             Text(mac).font(.caption.monospaced()).foregroundStyle(Brand.secondaryText)
             Spacer(minLength: 6)

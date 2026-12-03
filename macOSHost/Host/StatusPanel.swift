@@ -26,8 +26,13 @@ struct PanelSnapshot {
         var approved: Bool
     }
 
+    enum ConnectionVisualState: Equatable {
+        case connected, waiting, disconnected
+    }
+
     var stateText = "Waiting for the iPad"
     var stateColor: Color = .orange
+    var connectionVisual: ConnectionVisualState = .waiting
     var connectedFor: String?
     /// Other iPads streaming at the same time (D-041).
     var otherIPads: [String] = []
@@ -158,6 +163,8 @@ final class PanelModel: ObservableObject {
 
 struct StatusPanelView: View {
     @ObservedObject var model: PanelModel
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoveredTab: PanelModel.Tab?
     @FocusState private var focusedTab: PanelModel.Tab?
     @State private var showLocalAuthDetails = false
@@ -195,16 +202,42 @@ struct StatusPanelView: View {
 
     // MARK: header and tabs
 
+    private static var cachedHeaderIcons: [String: NSImage] = [:]
+
+    private func headerAppIcon(for visual: PanelSnapshot.ConnectionVisualState) -> NSImage {
+        let resourceName: String
+        switch visual {
+        case .connected: resourceName = "StatusIcon-Connected"
+        case .waiting: resourceName = "StatusIcon-Waiting"
+        case .disconnected: resourceName = "StatusIcon-NoConnection"
+        }
+        if let cached = Self.cachedHeaderIcons[resourceName] {
+            return cached
+        }
+        if let url = Bundle.main.url(forResource: resourceName, withExtension: "png"),
+           let img = NSImage(contentsOf: url) {
+            Self.cachedHeaderIcons[resourceName] = img
+            return img
+        }
+        return NSApp?.applicationIconImage ?? NSImage(named: NSImage.applicationIconName) ?? NSImage()
+    }
+
     private var header: some View {
-        HStack(spacing: 10) {
-            Image(nsImage: NSApp?.applicationIconImage ?? NSImage(named: NSImage.applicationIconName) ?? NSImage())
+        HStack(spacing: 12) {
+            Image(nsImage: headerAppIcon(for: s.connectionVisual))
                 .resizable()
-                .frame(width: 30, height: 30)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("WiredDisplay").font(.system(size: 13, weight: .semibold))
+                .interpolation(.high)
+                .frame(width: 44, height: 44)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: s.connectionVisual)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("WiredDisplay").font(.system(size: 13.5, weight: .semibold))
                 HStack(spacing: 6) {
                     Circle().fill(s.stateColor).frame(width: 7, height: 7)
-                    Text(s.stateText).font(.system(size: 12)).foregroundStyle(Color.caption).lineLimit(1)
+                    Text(s.stateText)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.caption)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.88)
                 }
                 if let connectedFor = s.connectedFor {
                     Text(connectedFor).font(.system(size: 11)).foregroundStyle(Color.caption)
@@ -218,8 +251,9 @@ struct StatusPanelView: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 10).padding(.vertical, 7)
-        .groupBox()
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .modifier(HeaderStatusGlass(visual: s.connectionVisual))
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: s.connectionVisual)
     }
 
     /// 6-tab utility panel bar: 48 x 30 pt targets with hover feedback, keyboard focus ring,
@@ -1197,6 +1231,68 @@ private extension View {
     /// A section: a frosted, lighter layer on the clear glass panel (user
     /// request, like the system display menu's top section), 12 pt corners.
     func groupBox() -> some View { modifier(SectionBackground()) }
+}
+
+private struct HeaderStatusGlass: ViewModifier {
+    let visual: PanelSnapshot.ConnectionVisualState
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var tintColor: Color {
+        switch visual {
+        case .connected:
+            return Color(red: 0.44, green: 0.78, blue: 0.16)   // matches lime-green Connected icon
+        case .waiting:
+            return Color(red: 0.96, green: 0.62, blue: 0.08)   // matches warm amber Waiting icon
+        case .disconnected:
+            return Color(red: 0.24, green: 0.38, blue: 0.46)   // matches slate-teal No Connection icon
+        }
+    }
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let isDark = colorScheme == .dark
+        let tintOpacity: Double = {
+            switch visual {
+            case .connected: return isDark ? 0.24 : 0.17
+            case .waiting: return isDark ? 0.24 : 0.17
+            case .disconnected: return isDark ? 0.24 : 0.13
+            }
+        }()
+
+        if #available(macOS 26.0, *), !reduceTransparency {
+            content
+                .glassEffect(.regular.tint(tintColor.opacity(tintOpacity)), in: shape)
+                .overlay(
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(contrast == .increased ? 0.55 : (isDark ? 0.24 : 0.65)),
+                                tintColor.opacity(contrast == .increased ? 0.50 : 0.28)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: contrast == .increased ? 1 : 0.5
+                    )
+                )
+        } else {
+            let baseOpacity: Double = reduceTransparency ? 1.0 : (contrast == .increased ? 0.92 : 0.72)
+            content.background {
+                ZStack {
+                    shape.fill(Color(nsColor: .windowBackgroundColor).opacity(baseOpacity))
+                    shape.fill(tintColor.opacity(reduceTransparency ? 0.14 : tintOpacity))
+                }
+                .overlay(
+                    shape.strokeBorder(
+                        (contrast == .increased ? Color.primary : tintColor).opacity(contrast == .increased ? 0.45 : 0.30),
+                        lineWidth: contrast == .increased ? 1 : 0.5
+                    )
+                )
+            }
+        }
+    }
 }
 
 private struct SectionBackground: ViewModifier {
