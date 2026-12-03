@@ -193,6 +193,11 @@ Download the latest release assets from [Releases](https://github.com/sibawono/W
 3. Optional: double-click **Install Extras** in the DMG to install the iPad Speaker / Microphone audio driver and iPad Touch ID / Face ID modules.
 
 #### 2. Install on iPad using the bundled SignRelay.app
+
+<p align="center">
+  <img src="docs/images/signrelay.png" width="720" alt="SignRelay.app: sign and install WiredDisplay .ipa onto your iPad with a free Apple ID">
+</p>
+
 1. Connect your iPad to your Mac with a USB‑C data cable and tap **Trust** on the iPad if prompted.
 2. Open **`SignRelay.app`** on your Mac (on first launch, right-click → **Open** or allow in **System Settings › Privacy & Security**).
 3. Select your connected iPad in SignRelay, choose **`WiredDisplay-<version>.ipa`**, and sign in with your own Apple ID (free Apple ID works) to sign and install WiredDisplay directly onto the iPad.
