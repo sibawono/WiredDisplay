@@ -523,6 +523,7 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
         let submitted = CACurrentMediaTime()
         let sampleID = frame.sampleID
         let transitMS = frame.transitMS
+        #if !targetEnvironment(simulator)
         drawable.addPresentedHandler { [weak self] shown in
             let time = shown.presentedTime
             guard let self, time >= submitted else { return }
@@ -537,6 +538,9 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
             }
             self.notePresented(at: time, timing: timing)
         }
+        #else
+        _ = (enqueued, decoded, submitted, sampleID, transitMS, drawableAcquired, drawableRequested)
+        #endif
         commands.present(drawable)
         commands.addCompletedHandler { [weak self] completed in
             _ = (luma, chroma) // keep textures alive until done
