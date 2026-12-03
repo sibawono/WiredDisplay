@@ -22,6 +22,14 @@
       ],
       "versions": [
         {
+          "version": "0.5.10",
+          "date": "2026-12-03T13:37:56Z",
+          "downloadURL": "https://github.com/sibawono/WiredDisplay/releases/download/v0.5.10/WiredDisplay-0.5.10.ipa",
+          "minOSVersion": "17.0",
+          "localizedDescription": "## What's New in WiredDisplay 0.5.10 (build 21)\n\n- **Native Liquid Glass App Icon:** Redesigned in Apple Icon Composer 27 with native optical refractivity and specular lighting (`Assets.car` + `AppIcon.icns` on macOS; native `AppIcon.icon` on iPadOS).\n- **3-State Live Status Icons & Status-Tinted Liquid Glass Headers:** Dedicated Liquid Glass status icons for **Connected** (green check), **Waiting** (amber spinner), and **No Connection** (slate-teal) in both the macOS menu bar panel (44 pt) and iPadOS client, paired with status-tinted translucent Liquid Glass headers.\n- **iPadOS Liquid Glass UI & Accessibility Overhaul:** Harmonized Ocean-Cobalt / Sky-Cyan palette, tinted glass icon medallions, equal-height studio cards, native Liquid Glass floating Controls button & HUDs, and full Light/Dark adaptive Controls Panel.\n- **Editorial Welcome Screen & What's New Sheet:** Full-bleed Retina Welcome screen and Apple-style What's New modal sheet, plus zero-blink 4-stage status-synced connection transitions.\n- **macOS Host HIG & Accessibility Polish:** 6-tab bar with hover and keyboard focus rings, Reduce Transparency/Motion & Increase Contrast fallbacks, live RTT/bitrate telemetry, and copied feedback for SSH keys.\n- **Bundled `SignRelay.app`:** Included right inside `WiredDisplay-0.5.10.dmg` so you can sign and install `WiredDisplay-0.5.10.ipa` onto your iPad directly from your Mac with a free Apple ID.",
+          "size": 15433694
+        },
+        {
           "version": "0.5.9",
           "date": "2026-12-01T14:14:02Z",
           "downloadURL": "https://github.com/sibawono/WiredDisplay/releases/download/v0.5.9/WiredDisplay-0.5.9.ipa",
