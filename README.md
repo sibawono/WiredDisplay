@@ -27,18 +27,36 @@ main display of a Mac with no monitor attached.
 General).
 
 <p align="center">
-  <img src="docs/images/host-display.png" width="200" alt="Menu bar panel, Display tab: display size, encoding, iPad brightness and quality preset">
-  <img src="docs/images/host-input.png" width="200" alt="Menu bar panel, Input tab: allow input from the iPad and keyboard shortcuts">
-  <img src="docs/images/host-audio.png" width="200" alt="Menu bar panel, Audio tab: Mac sound on the iPad, the iPad microphone, automatic headphone switching">
-  <img src="docs/images/host-camera.png" width="200" alt="Menu bar panel, Camera tab: OBS Virtual Camera setup and how to use the iPad camera in video calls">
-  <img src="docs/images/host-general.png" width="200" alt="Menu bar panel, General tab: USB-C, Auto or Wi-Fi connection, permissions, keep the display on, keep the Mac awake, open at login">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/host-display-dark.png">
+    <img src="docs/images/host-display.png" width="200" alt="Menu bar panel, Display tab: display size, encoding, iPad brightness and quality preset">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/host-input-dark.png">
+    <img src="docs/images/host-input.png" width="200" alt="Menu bar panel, Input tab: allow input from the iPad and keyboard shortcuts">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/host-audio-dark.png">
+    <img src="docs/images/host-audio.png" width="200" alt="Menu bar panel, Audio tab: Mac sound on the iPad, the iPad microphone, automatic headphone switching">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/host-camera-dark.png">
+    <img src="docs/images/host-camera.png" width="200" alt="Menu bar panel, Camera tab: OBS Virtual Camera setup and how to use the iPad camera in video calls">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/host-general-dark.png">
+    <img src="docs/images/host-general.png" width="200" alt="Menu bar panel, General tab: USB-C, Auto or Wi-Fi connection, permissions, keep the display on, keep the Mac awake, open at login">
+  </picture>
 </p>
 
 **iPad:** the app while it waits for the Mac. Once connected, the whole
 screen is the Mac display.
 
 <p align="center">
-  <img src="docs/images/ipad-waiting.png" width="640" alt="iPad app waiting for the Mac, with the three setup steps">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/ipad-waiting-dark.png">
+    <img src="docs/images/ipad-waiting.png" width="640" alt="iPad app waiting for the Mac, with the three setup steps">
+  </picture>
 </p>
 
 ## Features
