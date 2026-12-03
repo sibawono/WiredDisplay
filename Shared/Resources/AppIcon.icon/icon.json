@@ -1,17 +1,19 @@
 {
+  "color-space-for-untagged-svg-colors" : "display-p3",
   "features" : [
     "refractivity",
     "specular-location"
   ],
   "fill" : {
     "linear-gradient" : [
-      "srgb:0.00000,0.43162,0.81697,1.00000",
-      "srgb:0.00000,0.29987,0.56760,1.00000"
+      "srgb:0.08824,0.59572,0.81981,1.00000",
+      "srgb:0.00000,0.15526,0.29484,1.00000"
     ]
   },
   "groups" : [
     {
-      "blur-material" : null,
+      "blend-mode" : "normal",
+      "blur-material" : 1,
       "hidden" : false,
       "layers" : [
         {
@@ -43,6 +45,7 @@
         }
       ],
       "lighting" : "individual",
+      "opacity" : 1,
       "refractivity" : {
         "depth" : 0.0376953125,
         "enabled" : true,
@@ -50,12 +53,12 @@
       },
       "shadow" : {
         "kind" : "layer-color",
-        "opacity" : 1
+        "opacity" : 2
       },
       "specular" : "outside",
       "translucency" : {
         "enabled" : true,
-        "value" : 0.5
+        "value" : 0.83
       }
     },
     {
@@ -90,14 +93,25 @@
       }
     },
     {
-      "blur-material" : 0.03,
+      "blur-material" : 0.11,
       "layers" : [
         {
+          "blend-mode" : "normal",
           "fill" : {
             "linear-gradient" : [
               "display-p3:0.32000,0.80000,1.00000,0.75597",
-              "srgb:0.00000,0.62466,1.00000,0.26000"
-            ]
+              "srgb:0.00000,0.62466,1.00000,0.35899"
+            ],
+            "orientation" : {
+              "start" : {
+                "x" : 0.8387317518248175,
+                "y" : 0.0791311553030303
+              },
+              "stop" : {
+                "x" : 0.791058394160584,
+                "y" : 0.714547821969697
+              }
+            }
           },
           "glass-specializations" : [
             {
@@ -114,19 +128,20 @@
           ],
           "hidden" : false,
           "image-name" : "ipad-display.svg",
-          "name" : "iPad Glass Display"
+          "name" : "iPad Glass Display",
+          "opacity" : 0.99
         }
       ],
-      "lighting" : "individual",
+      "lighting" : "combined",
       "opacity" : 1,
       "refractivity" : {
-        "depth" : 0.41,
+        "depth" : 0.6720703125,
         "enabled" : true,
-        "strength" : 0.62
+        "strength" : 0.31
       },
       "shadow" : {
         "kind" : "neutral",
-        "opacity" : 1.24
+        "opacity" : 0.78
       },
       "specular" : "outside",
       "translucency" : {
@@ -138,11 +153,22 @@
       "blur-material" : null,
       "layers" : [
         {
+          "blend-mode" : "normal",
           "fill" : {
             "linear-gradient" : [
               "display-p3:0.14000,0.60000,0.96000,0.68000",
-              "display-p3:0.06000,0.36000,0.82000,0.62000"
-            ]
+              "srgb:0.00000,0.20750,0.48638,0.80833"
+            ],
+            "orientation" : {
+              "start" : {
+                "x" : 0.6439324817518248,
+                "y" : 0.11259075126262626
+              },
+              "stop" : {
+                "x" : 0.6966240875912408,
+                "y" : 0.7063407512626263
+              }
+            }
           },
           "glass-specializations" : [
             {
@@ -155,24 +181,25 @@
           ],
           "hidden" : false,
           "image-name" : "mac-display.svg",
-          "name" : "Mac Glass Display"
+          "name" : "Mac Glass Display",
+          "opacity" : 0.65
         }
       ],
-      "lighting" : "individual",
+      "lighting" : "combined",
       "opacity" : 1,
       "refractivity" : {
-        "depth" : 0.3401953125,
+        "depth" : 0.6170703125,
         "enabled" : true,
-        "strength" : 0.5941796875
+        "strength" : -0.120625
       },
       "shadow" : {
         "kind" : "neutral",
-        "opacity" : 0.81
+        "opacity" : 0.59
       },
       "specular" : "outside",
       "translucency" : {
         "enabled" : true,
-        "value" : 0.19
+        "value" : 0
       }
     }
   ],
