@@ -52,6 +52,7 @@ struct PanelSnapshot {
     var screenRecording = false
     var speaker = false
     var microphone = false
+    var audioDriver = AudioDriverSetup(installed: false, loaded: false, matchesBundled: nil)
     var cameraEnabled = false
     var cameraCenterStage = true
     var cameraAvailability: CameraBridge.Availability = .obsNotInstalled
@@ -112,6 +113,9 @@ struct PanelActions {
     var getOBS: () -> Void = {}
     var openDisplaySettings: () -> Void = {}
     var openSoundSettings: () -> Void = {}
+    var installAudioDriver: () -> Void = {}
+    var uninstallAudioDriver: () -> Void = {}
+    var recheckAudioDriver: () -> Void = {}
     var openAccessibility: () -> Void = {}
     var openScreenRecording: () -> Void = {}
     var forgetPaired: () -> Void = {}
@@ -125,6 +129,7 @@ struct PanelActions {
     var recheckTouchIDHealth: () -> Void = {}
     var installTouchID: () -> Void = {}
     var uninstallTouchID: () -> Void = {}
+    var openSetupAssistant: () -> Void = {}
     var showLog: () -> Void = {}
     var quit: () -> Void = {}
 }
@@ -532,6 +537,52 @@ struct StatusPanelView: View {
                                              set: { model.snapshot.autoSwitchMicrophone = $0; model.actions.setAutoSwitchMicrophone($0) }))
                 }
             }
+            Card {
+                Text("Audio driver").font(.system(size: 11, weight: .semibold))
+                StatusLine(symbol: s.audioDriver.status == .installed ? "hifispeaker.2.fill" : "hifispeaker.2",
+                           title: Self.audioDriverTitle(s.audioDriver.status),
+                           detail: "Adds “iPad Speaker” and “iPad Microphone” to macOS Sound settings",
+                           on: s.audioDriver.status == .installed,
+                           badge: Self.audioDriverBadge(s.audioDriver.status))
+                if let note = Self.audioDriverNote(s.audioDriver.status) {
+                    Label {
+                        Text(note).foregroundStyle(Color.caption)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                    .font(.system(size: 11))
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 8) {
+                    switch s.audioDriver.status {
+                    case .notInstalled:
+                        Button("Install Audio Driver…", action: model.actions.installAudioDriver)
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                    case .notLoaded, .outdated:
+                        Button(s.audioDriver.status == .outdated ? "Update…" : "Install / Repair…",
+                               action: model.actions.installAudioDriver)
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        Button("Uninstall…", role: .destructive, action: model.actions.uninstallAudioDriver)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        Button("Re-check", action: model.actions.recheckAudioDriver)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    case .installed:
+                        Button("Uninstall…", role: .destructive, action: model.actions.uninstallAudioDriver)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        Button("Re-check", action: model.actions.recheckAudioDriver)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                }
+                Text("Install and Uninstall open Terminal and ask for your Mac password once. Mac sound stops for a second while Core Audio restarts.")
+                    .font(.system(size: 11)).foregroundStyle(Color.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             LinkRow(title: "Sound Settings…", symbol: "arrow.up.forward.app", action: model.actions.openSoundSettings)
         }
     }
@@ -611,8 +662,34 @@ struct StatusPanelView: View {
         switch status {
         case .notInstalled: return "Not installed"
         case .partial(let missing): return "Missing: " + missing.map(\.rawValue).joined(separator: ", ")
-        case .keyChanged: return "The iPad's key changed: run Install Extras again"
+        case .keyChanged: return "The iPad's key changed: install again"
         case .installed: return "Installed"
+        }
+    }
+
+    static func audioDriverTitle(_ status: AudioDriverSetup.Status) -> String {
+        switch status {
+        case .notInstalled: return "Not installed"
+        case .notLoaded: return "Installed, not active yet"
+        case .outdated: return "Update available"
+        case .installed: return "Installed"
+        }
+    }
+
+    static func audioDriverBadge(_ status: AudioDriverSetup.Status) -> String {
+        switch status {
+        case .notInstalled: return "Off"
+        case .notLoaded: return "Inactive"
+        case .outdated: return "Update"
+        case .installed: return "Active"
+        }
+    }
+
+    static func audioDriverNote(_ status: AudioDriverSetup.Status) -> String? {
+        switch status {
+        case .notLoaded: return "macOS has not loaded the driver. Install / Repair restarts Core Audio, or restart the Mac."
+        case .outdated: return "The installed driver is not the one that comes with this app. Update to install this app's version."
+        case .notInstalled, .installed: return nil
         }
     }
 
@@ -884,6 +961,7 @@ struct StatusPanelView: View {
                 PermissionLine(name: "Accessibility", purpose: "Input from the iPad and the brightness keys",
                                granted: s.accessibility, action: model.actions.openAccessibility)
             }
+            LinkRow(title: "Setup Assistant…", symbol: "sparkles", action: model.actions.openSetupAssistant)
             Card {
                 ToggleLine(title: "Keep the display on",
                            detail: s.keepDisplayAwake ? "The Mac's displays stay on while the iPad is connected"
@@ -961,6 +1039,8 @@ private struct StatusLine: View {
     let title: String
     let detail: String
     let on: Bool
+    /// The capsule's text; "On" / "Off" unless given.
+    var badge: String? = nil
 
     var body: some View {
         HStack(spacing: 10) {
@@ -974,7 +1054,7 @@ private struct StatusLine: View {
             // Primary text with a green dot: green text on its tint was 1.9:1 in light mode.
             HStack(spacing: 4) {
                 if on { Circle().fill(Color.green).frame(width: 6, height: 6) }
-                Text(on ? "On" : "Off")
+                Text(badge ?? (on ? "On" : "Off"))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(on ? Color.primary : .secondary)
             }

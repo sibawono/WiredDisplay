@@ -351,6 +351,13 @@ final class HostController: @unchecked Sendable {
         self.stateHandler = onState
         inputEnabled = OSAllocatedUnfairLock(initialState: options.allowInput)
         quality = OSAllocatedUnfairLock(initialState: (options.chroma, options.tenBit))
+        audioReleasedObserver = NotificationCenter.default.addObserver(
+            forName: Self.audioReleasedNotification, object: nil, queue: nil
+        ) { [weak self] _ in self?.retryPendingAudioRoute() }
+    }
+
+    deinit {
+        if let audioReleasedObserver { NotificationCenter.default.removeObserver(audioReleasedObserver) }
     }
 
     /// The preset matching the current chroma and depth, or nil for a custom
@@ -444,7 +451,28 @@ final class HostController: @unchecked Sendable {
     }
 
     private func releaseAudio() {
-        Self.audioOwner.withLock { if $0 == ObjectIdentifier(self) { $0 = nil } }
+        let released = Self.audioOwner.withLock { owner -> Bool in
+            guard owner == ObjectIdentifier(self) else { return false }
+            owner = nil
+            return true
+        }
+        // Another session (USB-C -> Wi-Fi switch) may have asked while this one still held it.
+        if released { NotificationCenter.default.post(name: Self.audioReleasedNotification, object: nil) }
+    }
+
+    private static let audioReleasedNotification = Notification.Name("dev.wireddisplay.host.audioReleased")
+    /// On `queue`: the iPad's last audio route that was refused because another
+    /// session owned the audio. Applied again once that session lets go.
+    private var pendingAudioRoute: (speaker: Bool, microphone: Bool)?
+    private var audioReleasedObserver: NSObjectProtocol?
+
+    private func retryPendingAudioRoute() {
+        queue.async { [weak self] in
+            guard let self, let route = self.pendingAudioRoute, let socket = self.socket, !socket.isClosed else { return }
+            self.pendingAudioRoute = nil
+            Log.info("audio: the other iPad let go; applying this iPad's audio route again")
+            try? self.handleControl(.audioRoute(speaker: route.speaker, microphone: route.microphone), socket: socket)
+        }
     }
 
     /// The one iPad whose camera feeds the shared `CameraBridge` (audit 2026-11-29 #8).
@@ -1491,7 +1519,8 @@ final class HostController: @unchecked Sendable {
             macSpeaker: { [weak audioRouter] in audioRouter?.preferredMacSpeaker() },
             localMirrorEnabled: Self.bothSpeakers,
             localMirrorDelayMs: Self.bothSpeakersDelayMs,
-            localMirrorGain: Float(Self.bothSpeakersBalance)
+            localMirrorGain: Float(Self.bothSpeakersBalance),
+            workQueue: audioQueue
         ) { [weak socket] packet in
             socket?.send(.speaker, payload: packet.encoded())
         }
@@ -1546,11 +1575,15 @@ final class HostController: @unchecked Sendable {
                 self.trusted = false
                 self.pendingControl = []
                 if ownsAudio { audioRouter.iPadRoute(speaker: false, microphone: false) }
+                pendingAudioRoute = nil
                 releaseAudio()
+                // Nothing of the ended session stays: the menu picks the iPad
+                // that streams by its name (a stale name kept the panel on
+                // "Waiting" after switching to Wi-Fi).
                 sessionStatus.withLock { s in
-                    s.speaker = false
-                    s.microphone = false
-                    s.camera = false
+                    let centerStage = s.cameraCenterStage
+                    s = SessionStatus()
+                    s.cameraCenterStage = centerStage
                 }
                 if releaseCamera() { cameraBridge.stop() }
             }
@@ -2177,12 +2210,15 @@ final class HostController: @unchecked Sendable {
         case .audioRoute(let speaker, let microphone):
             if speaker || microphone {
                 guard claimAudio() else {
-                    Log.info("audio stays with the other iPad; ignoring this one's audio route")
+                    pendingAudioRoute = (speaker, microphone)
+                    Log.info("audio stays with the other iPad for now; this iPad's audio route waits for it")
                     return
                 }
             } else {
+                pendingAudioRoute = nil
                 guard ownsAudio else { return }
             }
+            pendingAudioRoute = nil
             sessionStatus.withLock { $0.speaker = speaker; $0.microphone = microphone }
             audioRouter.iPadRoute(speaker: speaker, microphone: microphone)
             if !speaker && !microphone { releaseAudio() }

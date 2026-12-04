@@ -36,9 +36,25 @@ final class HostAudioBridge: @unchecked Sendable {
     private var localMirrorDelayMs: Double = 45
     private var localMirrorGain: Float = 1.0
 
+    // Core Audio restarts (the driver's Install / Update / Uninstall restarts
+    // coreaudiod) give the driver's devices new IDs: an IOProc or engine bound
+    // to the old ID goes silent and nothing reports it. The bridge watches the
+    // device list on `workQueue` (the owner's audio queue) and binds again.
+    private let workQueue: DispatchQueue?
+    private var listeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
+    private var revalidateScheduled = false
+    private var serviceRestarted = false
+    /// What the session asked for, kept while the device is missing so the
+    /// direction starts once the driver is back. Accessed on `workQueue`.
+    private var speakerWanted = false
+    private var microphoneWanted = false
+    private var microphoneDevice: AudioDeviceID = 0
+
     init(macSpeaker: @escaping @Sendable () -> AudioDeviceID? = { nil },
          localMirrorEnabled: Bool = false, localMirrorDelayMs: Double = 45, localMirrorGain: Float = 1.0,
+         workQueue: DispatchQueue? = nil,
          send: @escaping @Sendable (AudioPacket) -> Void) {
+        self.workQueue = workQueue
         self.macSpeakerProvider = macSpeaker
         self.localMirrorEnabled = localMirrorEnabled
         self.localMirrorDelayMs = localMirrorDelayMs
@@ -51,9 +67,125 @@ final class HostAudioBridge: @unchecked Sendable {
             let sent = counters.withLock { $0.sent += 1; return $0.sent }
             if sent == 1 || sent % 5000 == 0 { Log.info("audio: speaker packets sent to iPad: \(sent)") }
         }
+        if let workQueue { watchDevices(on: workQueue) }
     }
 
-    deinit { stopAll() }
+    deinit {
+        for (address, block) in listeners {
+            var address = address
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, workQueue, block)
+        }
+        stopAll()
+    }
+
+    // MARK: Core Audio restarts
+
+    private func watchDevices(on queue: DispatchQueue) {
+        for selector in [kAudioHardwarePropertyDevices, kAudioHardwarePropertyServiceRestarted] {
+            var address = AudioObjectPropertyAddress(mSelector: selector,
+                                                     mScope: kAudioObjectPropertyScopeGlobal,
+                                                     mElement: kAudioObjectPropertyElementMain)
+            let restart = selector == kAudioHardwarePropertyServiceRestarted
+            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                guard let self else { return }
+                if restart { self.serviceRestarted = true }
+                self.scheduleRevalidate()
+            }
+            if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, block) == noErr {
+                listeners.append((address, block))
+            }
+        }
+    }
+
+    /// The list changes several times while coreaudiod comes back: wait for it to settle.
+    private func scheduleRevalidate() {
+        guard !revalidateScheduled, let workQueue else { return }
+        revalidateScheduled = true
+        workQueue.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self else { return }
+            self.revalidateScheduled = false
+            self.revalidate()
+        }
+    }
+
+    /// Binds each wanted direction to the driver's current device again when
+    /// the device it runs on is gone, has a new ID, or Core Audio restarted.
+    /// Called on `workQueue`.
+    func revalidate() {
+        let restarted = serviceRestarted
+        serviceRestarted = false
+        var rebound = restarted
+        if speakerWanted {
+            let current = try? AudioDevices.find(.speakerTap)
+            if speakerProc == nil || current != speakerDevice || restarted {
+                if speakerProc != nil {
+                    Log.info("audio: speaker device \(speakerDevice) -> \(current.map { "\($0)" } ?? "missing")\(restarted ? " (Core Audio restarted)" : ""); binding again")
+                }
+                stopSpeakerProc()
+                if current != nil {
+                    rebound = true
+                    do { try startSpeakerProc() } catch { Log.warn("audio: speaker could not bind again: \(error)") }
+                }
+            }
+        }
+        if microphoneWanted {
+            let current = try? AudioDevices.find(.microphoneFeed)
+            if microphoneEngine == nil || current != microphoneDevice || restarted {
+                if microphoneEngine != nil {
+                    Log.info("audio: microphone device \(microphoneDevice) -> \(current.map { "\($0)" } ?? "missing")\(restarted ? " (Core Audio restarted)" : ""); binding again")
+                }
+                stopMicrophoneEngine()
+                if current != nil {
+                    rebound = true
+                    do { try startMicrophoneEngine() } catch { Log.warn("audio: microphone could not bind again: \(error)") }
+                }
+            }
+        }
+        // The Mac speaker's ID can change too, and a mirror stopped while the
+        // devices were gone is started again here.
+        if restarted { stopLocalMirror() }
+        reconcileLocalMirror()
+        if rebound { scheduleHealthCheck() }
+    }
+
+    /// Posted (any thread) when audio stays dead after Core Audio came back
+    /// although the driver is there: the host then relaunches itself.
+    static let audioStuckNotification = Notification.Name("dev.wireddisplay.host.audioStuck")
+    private var healthCheckScheduled = false
+
+    /// After binding again: the speaker IOProc must be cycling (it runs even in
+    /// silence) and the microphone engine running, whenever the session wants
+    /// them and the driver's device exists. A missing driver (uninstalled) is
+    /// not a failure.
+    private func scheduleHealthCheck() {
+        guard !healthCheckScheduled, let workQueue else { return }
+        healthCheckScheduled = true
+        workQueue.asyncAfter(deadline: .now() + 4) { [weak self] in
+            guard let self else { return }
+            let before = self.speakerFifo?.ioCycles
+            workQueue.asyncAfter(deadline: .now() + 1) { [weak self] in
+                guard let self else { return }
+                self.healthCheckScheduled = false
+                var problems: [String] = []
+                if self.speakerWanted, (try? AudioDevices.find(.speakerTap)) != nil {
+                    let after = self.speakerFifo?.ioCycles
+                    if self.speakerProc == nil || before == nil || after == before {
+                        problems.append("speaker IO not running (\(before.map(String.init) ?? "none") -> \(after.map(String.init) ?? "none") cycles)")
+                    }
+                }
+                if self.microphoneWanted, (try? AudioDevices.find(.microphoneFeed)) != nil,
+                   self.microphoneEngine?.isRunning != true {
+                    problems.append("microphone engine not running")
+                }
+                if problems.isEmpty {
+                    Log.info("audio: healthy after Core Audio changed (speaker \(self.speakerWanted ? "running" : "off"), microphone \(self.microphoneWanted ? "running" : "off"))")
+                } else {
+                    Log.warn("audio: still dead after Core Audio changed: \(problems.joined(separator: "; "))")
+                    NotificationCenter.default.post(name: Self.audioStuckNotification, object: nil)
+                }
+            }
+        }
+    }
 
     var isSpeakerRunning: Bool { speakerProc != nil }
     var isMicrophoneRunning: Bool { microphoneEngine != nil }
@@ -69,6 +201,11 @@ final class HostAudioBridge: @unchecked Sendable {
     private var speakerFifo: SpeakerFifo?
 
     func startSpeaker() throws {
+        speakerWanted = true
+        try startSpeakerProc()
+    }
+
+    private func startSpeakerProc() throws {
         guard speakerProc == nil else { return }
         let device = try AudioDevices.find(.speakerTap)
         let frames = AudioDevices.setBufferFrameSize(device, frames: Self.ioBufferFrames)
@@ -100,6 +237,11 @@ final class HostAudioBridge: @unchecked Sendable {
     }
 
     func stopSpeaker() {
+        speakerWanted = false
+        stopSpeakerProc()
+    }
+
+    private func stopSpeakerProc() {
         stopLocalMirror()
         guard let procID = speakerProc else { return }
         AudioDeviceStop(speakerDevice, procID)
@@ -208,6 +350,11 @@ final class HostAudioBridge: @unchecked Sendable {
     // MARK: microphone (iPad -> Mac)
 
     func startMicrophone() throws {
+        microphoneWanted = true
+        try startMicrophoneEngine()
+    }
+
+    private func startMicrophoneEngine() throws {
         guard microphoneEngine == nil else { return }
         let device = try AudioDevices.find(.microphoneFeed)
         let engine = AVAudioEngine()
@@ -220,14 +367,21 @@ final class HostAudioBridge: @unchecked Sendable {
                        format: AVAudioFormat(standardFormatWithSampleRate: SessionConstants.audioSampleRate, channels: 2))
         try engine.start()
         microphoneEngine = engine
+        microphoneDevice = device
         reconcileLocalMirror()
         Log.info("audio: microphone bridge started (iPad -> iPad Microphone)")
     }
 
     func stopMicrophone() {
+        microphoneWanted = false
+        stopMicrophoneEngine()
+    }
+
+    private func stopMicrophoneEngine() {
         guard let engine = microphoneEngine else { return }
         engine.stop()
         microphoneEngine = nil
+        microphoneDevice = 0
         microphoneBuffer.reset()
         reconcileLocalMirror()
         Log.info("audio: microphone bridge stopped; jitter stats \(microphoneBuffer.stats)")

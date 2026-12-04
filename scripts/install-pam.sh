@@ -18,8 +18,8 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --with-screensaver) WITH_SCREENSAVER=1 ;;
         --sudo-only) WITH_SCREENSAVER=0 ;;
-        # Use pam_wireddisplay.so and WiredDisplayAuth.bundle from DIR (the DMG's
-        # "Install Extras" does this), so the Mac needs neither clang nor python3.
+        # Use pam_wireddisplay.so and WiredDisplayAuth.bundle from DIR (the app's
+        # Install Touch ID button does this), so the Mac needs neither clang nor python3.
         --prebuilt) PREBUILT="${2:?--prebuilt needs a directory}"; shift ;;
         *) echo "unknown option: $1" >&2; exit 1 ;;
     esac
@@ -334,4 +334,4 @@ if [[ "${WITH_SCREENSAVER}" -eq 1 ]]; then
     echo "  Test Lock Screen:   Control+Command+Q -> press Enter -> Touch ID on iPad"
     echo "  Test Admin Dialog:  Unlock a System Settings lock or install a .pkg -> Touch ID on iPad"
 fi
-echo "  To remove later:    Uninstall Extras.command in the DMG, or sudo scripts/uninstall-pam.sh"
+echo "  To remove later:    Uninstall in the Touch ID & Security tab, or sudo scripts/uninstall-pam.sh"

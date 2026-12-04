@@ -25,7 +25,7 @@ cp "$BIN" "$APP/Contents/MacOS/WiredDisplayHost"
 # No debug map in shipped binaries: it holds absolute build paths (the
 # builder's home folder). Symbol names stay; only the debug entries go.
 strip -S "$APP/Contents/MacOS/WiredDisplayHost"
-mkdir -p "$APP/Contents/Resources/TouchID"
+mkdir -p "$APP/Contents/Resources/TouchID" "$APP/Contents/Resources/Audio"
 cp macOSHost/Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns" # scripts/make-icons.sh
 if [[ -f macOSHost/Resources/Assets.car ]]; then
   cp macOSHost/Resources/Assets.car "$APP/Contents/Resources/Assets.car"
@@ -35,6 +35,55 @@ for icon_png in StatusIcon-Connected.png StatusIcon-Waiting.png StatusIcon-NoCon
     cp "macOSHost/Resources/$icon_png" "$APP/Contents/Resources/$icon_png"
   fi
 done
+# The Setup Assistant's welcome photo (the iPad app's WelcomeHero, 1600 px JPEG).
+cp macOSHost/Resources/WelcomeHero.jpg "$APP/Contents/Resources/WelcomeHero.jpg"
+
+# The audio driver ("iPad Speaker", "iPad Microphone") and the scripts the
+# Audio tab's Install / Uninstall buttons open in Terminal.
+OUT="$STAGE/driver" ./scripts/build-audio-driver.sh >/dev/null
+ditto "$STAGE/driver/WiredDisplayAudio.driver" "$APP/Contents/Resources/Audio/WiredDisplayAudio.driver"
+cat > "$APP/Contents/Resources/Audio/InstallAudioDriver.command" <<'CMD'
+#!/bin/bash
+set -euo pipefail
+DIR="$(cd "$(dirname "$0")" && pwd)"
+SRC="$DIR/WiredDisplayAudio.driver"
+DEST=/Library/Audio/Plug-Ins/HAL/WiredDisplayAudio.driver
+echo "WiredDisplay: install the audio driver"
+echo
+echo "Adds \"iPad Speaker\" and \"iPad Microphone\" to macOS Sound settings."
+echo "macOS asks for your Mac password once. Mac sound stops for a second while Core Audio restarts."
+echo
+if [[ ! -d "$SRC" ]]; then
+    echo "The driver is missing from WiredDisplayHost.app. Re-install the app, then try again."
+    exit 1
+fi
+# Replace the whole bundle: copying over an older one could leave its files behind.
+sudo rm -rf "$DEST"
+sudo ditto "$SRC" "$DEST"
+sudo chown -R root:wheel "$DEST"
+sudo killall coreaudiod || true
+echo
+echo "Done. Open the WiredDisplay menu bar panel to see the driver's status."
+CMD
+cat > "$APP/Contents/Resources/Audio/UninstallAudioDriver.command" <<'CMD'
+#!/bin/bash
+set -euo pipefail
+DEST=/Library/Audio/Plug-Ins/HAL/WiredDisplayAudio.driver
+echo "WiredDisplay: uninstall the audio driver"
+echo
+if [[ ! -d "$DEST" ]]; then
+    echo "The audio driver is not installed. Nothing to remove."
+    exit 0
+fi
+echo "Removes \"iPad Speaker\" and \"iPad Microphone\" from macOS Sound settings."
+echo "macOS asks for your Mac password once. Mac sound stops for a second while Core Audio restarts."
+echo
+sudo rm -rf "$DEST"
+sudo killall coreaudiod || true
+echo
+echo "Done. Open the WiredDisplay menu bar panel to see the driver's status."
+CMD
+chmod +x "$APP/Contents/Resources/Audio/InstallAudioDriver.command" "$APP/Contents/Resources/Audio/UninstallAudioDriver.command"
 
 # Bundle prebuilt Touch ID / Face ID PAM + AuthorizationPlugin modules and scripts
 # so users can install, repair, or uninstall directly from the menu-bar Touch ID tab.
