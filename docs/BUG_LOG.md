@@ -269,3 +269,16 @@ The tap closure was main-actor isolated (defined inside a `@MainActor` class); S
 The previous plan, for reference:
 - iPad absent from the bus means a USB-C link or role problem outside the app's reach.
 - iPad present in another configuration means a software re-enumeration may be possible.
+
+## BUG-038 — No sound on the Mac or the iPad after updating the audio driver (S2)
+- **Report (owner, 2026-12-04):** "audio driver sudah saya update tetapi sekarang tidak ada suara yang keluar dari mac dan ipad".
+- **Evidence:** the host log shows the last "speaker packets sent" at 11:25:16 and "Mac speaker mirror stopped" at 11:26:07, around the installer's `killall coreaudiod`, with no restart afterwards. The default output was still "iPad Speaker".
+- **Root cause:** coreaudiod restarted and the driver's devices got new IDs (speaker tap 86 → 99). The speaker IOProc and the mirror engine stayed bound to the old ones, and nothing watched for it.
+- **Immediate relief:** the host was restarted, and audio flowed again.
+- **Fix:** P1-149. The bridge watches the device list and Core Audio restarts, and binds again.
+
+## BUG-039 — Host panel stayed on "Waiting" while the iPad streamed over Wi-Fi; that session had no audio (S2)
+- **Report (owner, 2026-12-04):** "ketika konek ke wifi, di host … ketika berhasil terkoneksi di host masih waiting".
+- **Root cause, panel:** the USB-C controller's ended session kept `iPadName` in its status. `HostFleet.focus` chose it over the streaming Wi-Fi controller.
+- **Root cause, audio:** the Wi-Fi session asked for audio while the USB-C session still owned it. The route was dropped and never applied again.
+- **Fix:** P1-151. The status is reset on teardown, and refused audio routes wait for the owner to let go.

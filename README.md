@@ -61,6 +61,16 @@ screen is the Mac display.
 
 ## Features
 
+- **Guided setup on the Mac.** On first launch a Setup Assistant, in the
+  same design as the iPad app's welcome screen, walks through:
+  - the connection: **USB‑C** (recommended), **Auto** or **Wi‑Fi**;
+  - the permissions: Screen Recording, Accessibility and Microphone, each
+    with its live status;
+  - the optional extras: the audio driver, Touch ID / Face ID, and OBS for
+    the iPad camera.
+
+  Each extra can be skipped and installed later from the menu bar panel.
+  Reopen the assistant from General › **Setup Assistant…**.
 - **USB‑C first, Wi‑Fi if you choose it.** The default is **USB‑C**: video,
   audio and input travel through `usbmuxd` over the cable, and the app does
   not switch to Wi‑Fi. Choose **Auto** or **Wi‑Fi** in the General tab to use
@@ -92,7 +102,10 @@ screen is the Mac display.
     connected.
 - **Audio both ways.** Mac sound plays on the iPad speakers, and the iPad
   microphone can be used on the Mac. Both are optional and use an included
-  audio driver.
+  audio driver, which the Audio tab installs, updates and removes, and whose
+  status it shows. When the driver is installed or updated, the audio
+  reconnects by itself. If it stays silent, the app restarts itself once.
+  **Both Speakers** plays on the Mac and the iPad together, in sync.
 - **iPad camera as a Mac webcam.** The front camera, with Center Stage where
   the iPad supports it, appears in video-call apps as **OBS Virtual Camera**.
   It needs OBS Studio installed and its virtual camera started once; OBS does
@@ -153,10 +166,10 @@ screen is the Mac display.
   - Input
   - Audio
   - Camera: the iPad webcam and Center Stage
-  - Security: connection code, and the paired iPads with their names and
-    models.
-  - General: USB‑C, Auto or Wi‑Fi, permissions, staying awake while
-    connected, and login.
+  - Touch ID & Security: Touch ID / Face ID install and status, connection
+    code, and the paired iPads with their names and models.
+  - General: USB‑C, Auto or Wi‑Fi, permissions, the Setup Assistant,
+    staying awake while connected, and login.
 - **Local cursor.** The pointer is drawn on the iPad from a separate position
   stream, about 1 ms behind the Mac, instead of travelling inside the video.
 - **Metal renderer.** The iPad decodes and shows each frame the moment it is
@@ -184,13 +197,13 @@ screen is the Mac display.
 ### Download from GitHub Releases (easiest — includes SignRelay)
 
 Download the latest release assets from [Releases](https://github.com/sibawono/WiredDisplay/releases):
-- **`WiredDisplay-<version>.dmg`** — contains `WiredDisplayHost.app` (Mac host), **`SignRelay.app`** (bundled iPad sideloader), and the optional **Install Extras** script (audio driver + Touch ID / Face ID modules).
+- **`WiredDisplay-<version>.dmg`** — contains `WiredDisplayHost.app` (Mac host), **`SignRelay.app`** (bundled iPad sideloader). The app carries the optional audio driver and Touch ID / Face ID modules, and installs them from its menu bar panel.
 - **`WiredDisplay-<version>.ipa`** — the iPad app.
 
 #### 1. Install on Mac
 1. Open `WiredDisplay-<version>.dmg` and drag **`WiredDisplayHost.app`** and **`SignRelay.app`** into `/Applications`.
 2. Open **`WiredDisplayHost.app`** from Applications (if macOS blocks it on first launch because it is ad-hoc signed, right-click → **Open** or allow it in **System Settings › Privacy & Security**). It runs in the menu bar.
-3. Optional: double-click **Install Extras** in the DMG to install the iPad Speaker / Microphone audio driver and iPad Touch ID / Face ID modules.
+3. The **Setup Assistant** opens on first launch. In it, choose the connection (USB‑C is recommended) and allow the permissions. It can also install the optional audio driver and Touch ID / Face ID, and help with OBS for the camera. Skipped items stay in the menu bar panel: **Audio › Install Audio Driver**, and **Touch ID & Security › Install Touch ID**.
 
 #### 2. Install on iPad using the bundled SignRelay.app
 
@@ -244,9 +257,10 @@ streams 1:1 to the panel. Measured on an iPad Air 13″: encode went from 16 to
 
 ### First run
 
-1. Open WiredDisplay on the Mac. It lives in the menu bar.
-2. Grant **Screen Recording**. Grant **Accessibility** too if you want input
-   from the iPad.
+1. Open WiredDisplay on the Mac. It lives in the menu bar, and the Setup
+   Assistant opens.
+2. In the assistant, choose the connection and allow **Screen Recording**.
+   Allow **Accessibility** too if you want input from the iPad.
 3. Connect the iPad and open the WiredDisplay app on it.
 4. Check that the 6-digit code is the same on both screens, then accept it on
    both.
@@ -254,15 +268,17 @@ streams 1:1 to the panel. Measured on an iPad Air 13″: encode went from 16 to
    iPad**.
 6. Optional: choose a **Quality** preset.
 
-For audio and Touch ID / Face ID, open **Install Extras.command** from the DMG.
-It asks which of the two to install, then for your admin password once.
+Audio and Touch ID / Face ID install from the menu bar panel. Each button opens
+Terminal and asks for your admin password once.
 
-- **Audio:** pick **iPad Speaker** or **iPad Microphone** in Sound settings.
+- **Audio:** Audio tab, **Install Audio Driver**. The tab shows whether the
+  driver is installed, needs an update, or is not active yet. Then pick
+  **iPad Speaker** or **iPad Microphone** in Sound settings.
 - **Touch ID / Face ID:** first tap **Controls › More › Enroll** on the
-  connected iPad. If you installed it from 0.5.6 or earlier, update the Mac
-  and iPad apps, then run **Install Extras.command** again.
+  connected iPad, then **Install Touch ID** in the Touch ID & Security tab.
 
-**Uninstall Extras.command** removes both and restores the macOS rules.
+Each tab also has **Uninstall**, which removes its part and, for Touch ID,
+restores the macOS rules. Uninstall both before you delete the app.
 
 ## How it works
 

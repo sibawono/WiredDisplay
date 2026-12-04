@@ -37,6 +37,7 @@ final class StatusMenu: NSObject {
     private var terminationObservers: [NSObjectProtocol] = []
     private var signalSources: [DispatchSourceSignal] = []
     private var shuttingDown = false
+    private let setupAssistant = SetupAssistantWindow()
 
     func attach(_ fleet: HostFleet) {
         self.fleet = fleet
@@ -218,6 +219,7 @@ final class StatusMenu: NSObject {
             waiting.bothSpeakers = HostController.bothSpeakers
             waiting.bothSpeakersDelayMs = HostController.bothSpeakersDelayMs
             waiting.bothSpeakersBalance = HostController.bothSpeakersBalance
+            waiting.audioDriver = AudioDriverProbe.current()
             if let camStatus = fleet?.cameraBridge.status {
                 waiting.cameraAvailability = camStatus.availability
                 waiting.cameraError = camStatus.lastError
@@ -315,6 +317,7 @@ final class StatusMenu: NSObject {
         s.screenRecording = CGPreflightScreenCaptureAccess()
         s.speaker = status.speaker
         s.microphone = status.microphone
+        s.audioDriver = AudioDriverProbe.current()
         let camStatus = controller.cameraBridge.status
         s.cameraEnabled = status.camera
         s.cameraCenterStage = status.cameraCenterStage
@@ -465,11 +468,27 @@ final class StatusMenu: NSObject {
             fleet.refreshTouchIDHealth()
             self?.refresh()
         }
+        a.installAudioDriver = { [weak self] in
+            AudioDriverProbe.invalidate()
+            self?.runBundledScript(folder: "Audio", scriptName: "InstallAudioDriver.command", label: "Audio driver")
+        }
+        a.uninstallAudioDriver = { [weak self] in
+            AudioDriverProbe.invalidate()
+            self?.runBundledScript(folder: "Audio", scriptName: "UninstallAudioDriver.command", label: "Audio driver")
+        }
+        a.recheckAudioDriver = { [weak self] in
+            AudioDriverProbe.invalidate()
+            self?.refresh()
+        }
         a.installTouchID = { [weak self] in
-            self?.runBundledTouchIDScript("InstallTouchID.command")
+            self?.runBundledScript(folder: "TouchID", scriptName: "InstallTouchID.command", label: "Touch ID")
         }
         a.uninstallTouchID = { [weak self] in
-            self?.runBundledTouchIDScript("UninstallTouchID.command")
+            self?.runBundledScript(folder: "TouchID", scriptName: "UninstallTouchID.command", label: "Touch ID")
+        }
+        a.openSetupAssistant = { [weak self] in
+            self?.popover.performClose()
+            self?.showSetupAssistant()
         }
         a.showLog = {
             let log = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/WiredDisplayHost.log")
@@ -568,7 +587,14 @@ final class StatusMenu: NSObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.handBackOnTermination(reason: "application terminating") }
         }
-        terminationObservers = [powerOff, willTerminate]
+        // Audio stayed dead after a driver install restarted Core Audio:
+        // relaunch the host, which binds everything fresh.
+        let audioStuck = NotificationCenter.default.addObserver(
+            forName: HostAudioBridge.audioStuckNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.relaunchForAudio() }
+        }
+        terminationObservers = [powerOff, willTerminate, audioStuck]
 
         for sig in [SIGTERM, SIGINT] {
             signal(sig, SIG_IGN)
@@ -582,6 +608,35 @@ final class StatusMenu: NSObject {
         }
     }
 
+    private static let lastAudioRelaunchKey = "lastAudioRelaunch"
+
+    /// Quits and opens this app again once it has exited. At most once per
+    /// 10 minutes, so a broken driver cannot make the host restart in a loop.
+    private func relaunchForAudio() {
+        guard !shuttingDown else { return }
+        let now = Date().timeIntervalSince1970
+        let last = UserDefaults.standard.double(forKey: Self.lastAudioRelaunchKey)
+        guard now - last > 600 else {
+            Log.warn("audio: not relaunching again (last relaunch \(Int(now - last)) s ago); restart WiredDisplay by hand")
+            return
+        }
+        UserDefaults.standard.set(now, forKey: Self.lastAudioRelaunchKey)
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let relauncher = Process()
+        relauncher.executableURL = URL(fileURLWithPath: "/bin/sh")
+        // Wait (up to 30 s) for this process to exit, then open the same bundle.
+        relauncher.arguments = ["-c", "for i in $(seq 60); do kill -0 \"$1\" 2>/dev/null || break; sleep 0.5; done; /usr/bin/open \"$0\"",
+                                Bundle.main.bundlePath, String(pid)]
+        do {
+            try relauncher.run()
+        } catch {
+            Log.warn("audio: could not start the relauncher: \(error)")
+            return
+        }
+        Log.info("audio: relaunching WiredDisplayHost so audio binds fresh after the driver change")
+        quit()
+    }
+
     private func handBackOnTermination(reason: String, exitAfter: Bool = false) {
         if !shuttingDown {
             shuttingDown = true
@@ -593,13 +648,104 @@ final class StatusMenu: NSObject {
         if exitAfter { exit(0) }
     }
 
-    private func runBundledTouchIDScript(_ scriptName: String) {
+    // MARK: Setup Assistant
+
+    /// What is set up already, read fresh (the assistant polls it every second).
+    static func setupReadiness(fleet: HostFleet?) -> SetupReadiness {
+        let health = fleet?.touchIDHealth ?? (sudoConfigActive: true, screensaverRuleActive: true)
+        let iPadKey = fleet?.focus?.biometricPublicKey.map { Data($0).base64EncodedString() }
+        let touchID = TouchIDSetup(
+            sudoModule: FileManager.default.fileExists(atPath: "/usr/local/lib/pam/pam_wireddisplay.so"),
+            lockScreenPlugin: FileManager.default.fileExists(atPath: "/Library/Security/SecurityAgentPlugins/WiredDisplayAuth.bundle"),
+            installedKey: try? String(contentsOfFile: "/Library/Application Support/WiredDisplay/pam_keys/\(NSUserName()).pub", encoding: .utf8),
+            iPadKey: iPadKey,
+            sudoConfigActive: health.sudoConfigActive,
+            screensaverRuleActive: health.screensaverRuleActive
+        )
+        let keyFile = PamBridgeServer.lastPublicKeyFile.path
+        let keySize = (try? FileManager.default.attributesOfItem(atPath: keyFile)[.size] as? Int) ?? 0
+        let camera: SetupReadiness.Camera
+        switch CameraBridge.probeAvailability() {
+        case .ready: camera = .ready
+        case .obsInstalledNotActivated: camera = .obsInstalled
+        case .obsNotInstalled: camera = .obsMissing
+        }
+        return SetupReadiness(
+            screenRecording: CGPreflightScreenCaptureAccess(),
+            accessibility: AXIsProcessTrusted(),
+            microphone: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+            audioDriver: AudioDriverProbe.current().status,
+            touchID: touchID.status,
+            touchIDKeyEnrolled: keySize > 0 || iPadKey != nil,
+            camera: camera
+        )
+    }
+
+    /// Keys remembering that the system prompt was shown once: after that,
+    /// "Allow…" opens System Settings, where the switch is.
+    static let askedScreenRecordingKey = "setupAssistant.askedScreenRecording"
+    private static let askedAccessibilityKey = "setupAssistant.askedAccessibility"
+
+    func showSetupAssistantIfNeeded() {
+        guard SetupAssistantLaunch.shouldShow(seenVersion: SetupAssistantWindow.seenVersion,
+                                              readiness: Self.setupReadiness(fleet: fleet)) else { return }
+        showSetupAssistant()
+    }
+
+    func showSetupAssistant() {
+        var a = SetupActions()
+        a.setTransportMode = { [weak self] mode in
+            self?.fleet?.setTransportMode(mode)
+            self?.refresh()
+        }
+        a.allowScreenRecording = {
+            let defaults = UserDefaults.standard
+            if !defaults.bool(forKey: Self.askedScreenRecordingKey) {
+                defaults.set(true, forKey: Self.askedScreenRecordingKey)
+                _ = CGRequestScreenCaptureAccess()
+            } else {
+                Self.open("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+            }
+        }
+        a.allowAccessibility = {
+            let defaults = UserDefaults.standard
+            if !defaults.bool(forKey: Self.askedAccessibilityKey) {
+                defaults.set(true, forKey: Self.askedAccessibilityKey)
+                _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+            } else {
+                Self.open("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+            }
+        }
+        a.allowMicrophone = {
+            if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+                AVCaptureDevice.requestAccess(for: .audio) { granted in
+                    Log.info("Microphone permission (Setup Assistant): \(granted ? "granted" : "denied")")
+                }
+            } else {
+                Self.open("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+            }
+        }
+        a.installAudioDriver = { [weak self] in
+            AudioDriverProbe.invalidate()
+            self?.runBundledScript(folder: "Audio", scriptName: "InstallAudioDriver.command", label: "Audio driver")
+        }
+        a.installTouchID = { [weak self] in
+            self?.runBundledScript(folder: "TouchID", scriptName: "InstallTouchID.command", label: "Touch ID")
+        }
+        a.openOBS = { NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/OBS.app")) }
+        a.getOBS = { Self.open("https://obsproject.com/download") }
+        let mode = fleet?.options.transportMode ?? HostController.savedTransportMode
+        setupAssistant.show(readiness: { [weak self] in Self.setupReadiness(fleet: self?.fleet) },
+                            transportMode: mode, actions: a)
+    }
+
+    private func runBundledScript(folder: String, scriptName: String, label: String) {
         popover.performClose()
-        guard let url = Bundle.main.resourceURL?.appendingPathComponent("TouchID/\(scriptName)"),
+        guard let url = Bundle.main.resourceURL?.appendingPathComponent("\(folder)/\(scriptName)"),
               FileManager.default.isExecutableFile(atPath: url.path) else {
             let alert = NSAlert()
-            alert.messageText = "Touch ID installer not found in app bundle"
-            alert.informativeText = "Re-install WiredDisplayHost.app or run Install Extras from the WiredDisplay DMG."
+            alert.messageText = "\(label) installer not found in app bundle"
+            alert.informativeText = "Re-install WiredDisplayHost.app to restore its bundled \(label) installer."
             alert.alertStyle = .warning
             alert.runModal()
             return
@@ -642,6 +788,7 @@ func renderPanelPreviews(to directory: String) {
     sample.accessibility = true
     sample.screenRecording = true
     sample.speaker = true
+    sample.audioDriver = AudioDriverSetup(installed: true, loaded: true, matchesBundled: true)
     sample.paired = [.init(name: "Alex’s iPad", model: "iPad Air 13-inch (M2)", key: "0d7238ca"), .init(name: "iPad", model: nil, key: "77c0e3a7")]
     sample.connectionCode = "190 333"
     sample.openAtLogin = true
@@ -687,6 +834,7 @@ func renderPanelLive(to directory: String) async {
     sample.accessibility = true
     sample.screenRecording = true
     sample.speaker = true
+    sample.audioDriver = AudioDriverSetup(installed: true, loaded: true, matchesBundled: true)
     sample.paired = [.init(name: "Alex’s iPad", model: "iPad Air 13-inch (M2)", key: "0d7238ca"), .init(name: "iPad", model: nil, key: "77c0e3a7")]
     sample.connectionCode = "190 333"
     sample.openAtLogin = true
@@ -740,6 +888,49 @@ func renderPanelLive(to directory: String) async {
     }
 }
 
+/// `--render-setup <dir>`: shows each Setup Assistant step in a real window
+/// (Liquid Glass renders only on screen), light and dark, with a "missing"
+/// and a "ready" sample, and captures it with ScreenCaptureKit. Nothing is
+/// requested or installed: the actions are empty.
+@MainActor
+func renderSetupLive(to directory: String) async {
+    let missing = SetupReadiness(screenRecording: true, accessibility: false, microphone: false,
+                                 audioDriver: .notInstalled, touchID: .notInstalled, touchIDKeyEnrolled: false,
+                                 camera: .obsInstalled)
+    let ready = SetupReadiness(screenRecording: true, accessibility: true, microphone: true,
+                               audioDriver: .installed, touchID: .installed, touchIDKeyEnrolled: true, camera: .ready)
+    for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+        for (label, sample) in [("missing", missing), ("ready", ready)] {
+            for step in SetupStep.allCases {
+                if label == "ready" && [.welcome, .connection].contains(step) { continue }
+                let model = SetupAssistantModel(readiness: sample, transportMode: .usbOnly)
+                model.step = step
+                let window = SetupAssistantWindow.makeWindow(model: model)
+                window.appearance = NSAppearance(named: appearance)
+                window.center()
+                NSApp.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil) // as people see it: the active window
+                try? await Task.sleep(for: .milliseconds(1200))
+                defer { window.orderOut(nil) }
+                guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+                      let target = content.windows.first(where: { $0.windowID == CGWindowID(window.windowNumber) }) else {
+                    Log.warn("render-setup: window not shareable (Screen Recording permission?)")
+                    continue
+                }
+                let configuration = SCStreamConfiguration()
+                configuration.width = Int(window.frame.width * window.backingScaleFactor)
+                configuration.height = Int(window.frame.height * window.backingScaleFactor)
+                configuration.showsCursor = false
+                guard let image = try? await SCScreenshotManager.captureImage(
+                    contentFilter: SCContentFilter(desktopIndependentWindow: target), configuration: configuration) else { continue }
+                let name = "\(directory)/setup-\(step.rawValue)-\(step)-\(label)-\(appearance == .aqua ? "light" : "dark").png"
+                try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?
+                    .write(to: URL(fileURLWithPath: name))
+            }
+        }
+    }
+}
+
 func parseOptions() -> HostController.Options {
     var options = HostController.Options()
     options.transportMode = HostController.savedTransportMode
@@ -771,7 +962,7 @@ func parseOptions() -> HostController.Options {
             CameraBridge.testDropEvery = n
         case "--test-camera-cycles": _ = value() // read below, after the fleet starts
         case "--trace-keys": continue // read by BrightnessKeys
-        case "--render-panel", "--render-panel-live", "--self-check-panel": _ = arguments.isEmpty ? "" : arguments.removeFirst()
+        case "--render-panel", "--render-panel-live", "--render-setup", "--self-check-panel": _ = arguments.isEmpty ? "" : arguments.removeFirst()
         case "--power-efficient": VideoEncoder.powerEfficient = true
         case "--periodic-keyframes": VideoEncoder.periodicKeyframes = true
         case "--own-downscale":
@@ -844,6 +1035,17 @@ if let index = CommandLine.arguments.firstIndex(of: "--render-panel-live"), inde
     app.run()
 }
 
+if let index = CommandLine.arguments.firstIndex(of: "--render-setup"), index + 1 < CommandLine.arguments.count {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let directory = CommandLine.arguments[index + 1]
+    Task { @MainActor in
+        await renderSetupLive(to: directory)
+        exit(0)
+    }
+    app.run()
+}
+
 if let index = CommandLine.arguments.firstIndex(of: "--render-panel"), index + 1 < CommandLine.arguments.count {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
@@ -853,15 +1055,22 @@ if let index = CommandLine.arguments.firstIndex(of: "--render-panel"), index + 1
 
 let options = parseOptions()
 Log.info("WiredDisplayHost starting; input \(options.allowInput ? "enabled" : "disabled"), codec \(options.codec.map { "\($0)" } ?? "h264"), \(options.bitrateMbps) Mbit/s, \(options.fpsOverride.map { "\($0) fps" } ?? "refresh follows the iPad (max 120)"), colour \(options.displayP3 ? "Display P3" : "sRGB")")
-if !CGPreflightScreenCaptureAccess() {
+// First launch: the Setup Assistant asks for each permission in context
+// instead of a row of system prompts at launch.
+let setupAssistantWillShow = MainActor.assumeIsolated {
+    SetupAssistantLaunch.shouldShow(seenVersion: SetupAssistantWindow.seenVersion,
+                                    readiness: StatusMenu.setupReadiness(fleet: nil))
+}
+if !CGPreflightScreenCaptureAccess() && !setupAssistantWillShow {
     Log.warn("Screen Recording not granted; requesting (sessions wait without video until granted)")
+    UserDefaults.standard.set(true, forKey: StatusMenu.askedScreenRecordingKey)
     _ = CGRequestScreenCaptureAccess()
 }
 
 // Recording the "iPad Speaker" loopback counts as microphone access. Ask once
 // at launch, while the Mac's screen is visible, instead of mid-session (BUG-024).
 switch AVCaptureDevice.authorizationStatus(for: .audio) {
-case .notDetermined:
+case .notDetermined where !setupAssistantWillShow:
     AVCaptureDevice.requestAccess(for: .audio) { granted in
         Log.info("Microphone permission (for Mac audio -> iPad): \(granted ? "granted" : "denied")")
     }
@@ -881,6 +1090,7 @@ MainActor.assumeIsolated {
     let fleet = HostFleet(options: options, confirmPairing: StatusMenu.confirmPairing)
     menu.attach(fleet)
     fleet.start()
+    if setupAssistantWillShow { menu.showSetupAssistantIfNeeded() }
     // Sleep, wake, lock, screensaver, user switching (docs/POWER_LOCK_WAKE.md).
     PowerMonitor.shared.onChange.append { old, new in
         for controller in fleet.controllers { controller.powerChanged(from: old, to: new) }

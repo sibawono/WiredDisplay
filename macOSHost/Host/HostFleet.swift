@@ -123,7 +123,7 @@ final class HostFleet: @unchecked Sendable {
                 let dispatched = OSAllocatedUnfairLock(initialState: 0)
                 for controller in snapshot {
                     if Self.hasMismatchedBiometricKey(controller: controller, username: session.username) {
-                        Log.warn("pam: skipping \(session.service) prompt on iPad (enrolled key changed; run Install Extras again)")
+                        Log.warn("pam: skipping \(session.service) prompt on iPad (enrolled key changed; install Touch ID again in the Touch ID & Security tab)")
                         continue
                     }
                     group.enter()
@@ -335,7 +335,7 @@ final class HostFleet: @unchecked Sendable {
             guard let session = self.activeLockscreen.withLock({ $0 }),
                   session.service == "lockscreen" else { return }
             if Self.hasMismatchedBiometricKey(controller: readyController, username: session.username) {
-                Log.warn("pam: skipping lockscreen prompt on reconnected iPad (enrolled key changed; run Install Extras again)")
+                Log.warn("pam: skipping lockscreen prompt on reconnected iPad (enrolled key changed; install Touch ID again in the Touch ID & Security tab)")
                 return
             }
             readyController.pushLockscreenChallenge(

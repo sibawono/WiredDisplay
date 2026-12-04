@@ -77,6 +77,13 @@ BAGIAN B: Pasang app Mac (host)
 3. App ini hidup di menu bar (ikon iPad), tidak ada ikon di Dock.
    Ia otomatis terbuka setiap login (bisa dimatikan: menu › Open at Login).
 
+   Saat pertama dibuka, jendela "Welcome to WiredDisplay" (Setup Assistant)
+   memandu langkah 4 dan 5: pilihan koneksi (USB-C, disarankan; Auto; atau
+   Wi-Fi), izin, driver audio, Touch ID / Face ID, dan kamera iPad (OBS).
+   Driver, Touch ID dan kamera boleh dilewati ("Skip for Now") dan dipasang
+   nanti dari panel menu bar. Buka lagi kapan saja: tab General ›
+   Setup Assistant….
+
 4. Beri izin yang diminta:
    - Screen Recording (wajib): untuk mengirim gambar layar ke iPad.
    - Accessibility: hanya bila ingin mengendalikan Mac dari iPad
@@ -85,27 +92,27 @@ BAGIAN B: Pasang app Mac (host)
    Setelah memberi izin Screen Recording, keluar lalu buka lagi app-nya bila
    diminta.
 
-5. Opsional, suara dan Touch ID / Face ID: di DMG klik dua kali
-   "Install Extras.command". Ia menanyakan dua hal, lalu meminta kata sandi
-   admin Mac sekali:
-   - Perangkat audio: "iPad Speaker" dan "iPad Microphone" muncul di
-     System Settings › Sound.
-   - Touch ID / Face ID di iPad untuk sudo, Lock Screen, Finder (operasi file
+5. Opsional, suara dan Touch ID / Face ID, langsung dari panel menu bar
+   WiredDisplay. Tiap tombol membuka Terminal dan meminta kata sandi admin
+   Mac sekali:
+   - Tab Audio › Install Audio Driver: "iPad Speaker" dan "iPad Microphone"
+     muncul di System Settings › Sound. Tab ini juga menunjukkan status
+     driver: terpasang, perlu update, atau belum aktif.
+   - Tab Touch ID & Security › Install Touch ID: Touch ID / Face ID di iPad untuk sudo, Lock Screen, Finder (operasi file
      yang butuh izin admin) dan banyak dialog admin. Sebelumnya ketuk
      Controls › More › Enroll di iPad saat tersambung. Kata sandi Mac tetap
      berfungsi: batalkan di iPad, dan dialog admin atau Finder menampilkan
      kolom kata sandi Mac.
      Privacy & Security memakai kata sandi Mac. Users & Groups meminta kata
      sandi Mac dulu, lalu bisa memunculkan satu Touch ID saat menyimpan.
-   Untuk melepas keduanya: "Uninstall Extras.command" (khusus Touch ID / Face ID
-   juga bisa dipasang, diperbaiki, atau dilepas langsung lewat tombol di tab
-   Touch ID & Face ID pada menu bar WiredDisplay).
+   Untuk melepas: tombol Uninstall di tab Audio dan di tab Touch ID &
+   Security. Lepas keduanya sebelum menghapus app.
    Sudah memasang Touch ID / Face ID dari 0.5.8 atau lebih lama?
    Perbarui app di Mac dan iPad, lalu jalankan "Install / Repair…" di tab
-   Touch ID & Face ID atau "Install Extras.command" sekali lagi: 0.5.10
+   Touch ID & Security sekali lagi: 0.5.10
    memakai modul Lock Screen baru yang lebih aman.
-   Sudah pernah memasang driver dari versi 0.1.0? Pasang ulang driver ini:
-   sejak versi 0.2.0 driver-nya baru.
+   Driver audio lama: bila tab Audio menulis "Update available", klik
+   Update di sana.
    Di Google Meet/Zoom pilih Microphone: "iPad Microphone" dan
    Speakers: "iPad Speaker".
 

@@ -2436,3 +2436,125 @@ Evidence: `mdmclient` requests stayed pending from 03:32 to 11:23 (P1-124). Also
 - Custom 3-state Liquid Glass status icons (`Connected`, `Waiting`, `No Connection`), status-tinted Liquid Glass headers in macOS Host & iPadOS Client, and Light/Dark adaptive Controls Panel (`P1-144`..`P1-145`).
 - Editorial Welcome screen (`WelcomeHero.png` 2752×2752 Retina), Apple-style `What's New` modal sheet, and zero-blink 4-stage status-synced connection transitions (`P1-146`).
 - Updated GitHub README with adaptive Light/Dark screenshots and bundled `SignRelay.app` installation guide.
+
+## CHANGE ID: P1-148 — Audio driver install, uninstall and status in the Audio tab; no more Install Extras in the DMG
+
+**WHAT:**
+- Audio tab, new "Audio driver" card, like the Touch ID & Security tab:
+  - status: Not installed / Installed / Update available / Installed, not active yet, with a badge (Off / Active / Update / Inactive) and a note for the last two;
+  - buttons: Install Audio Driver… / Update… or Install / Repair… / Uninstall… / Re-check. They open the bundled scripts in Terminal, which ask for the Mac password once.
+- `Shared/HostCore/AudioDriverSetup.swift` decides the status from three facts (unit-tested in `AudioDriverSetupTests`):
+  - on disk at `/Library/Audio/Plug-Ins/HAL/WiredDisplayAudio.driver`;
+  - loaded in Core Audio (any `dev.wireddisplay.audio.*` device);
+  - the same code as the copy inside the app. `macOSHost/Host/AudioDriverProbe.swift` compares the Mach-O LC_UUID, so a copy signed with another identity is not reported as an update. The answer is kept for 2 s because the panel refreshes every second.
+- The status is read with or without a connected iPad. The first draft set it only while an iPad was connected.
+- `scripts/build-host-app.sh` bundles `Resources/Audio/WiredDisplayAudio.driver`, `InstallAudioDriver.command` and `UninstallAudioDriver.command`. Install removes the old bundle first, copies, sets `root:wheel` and restarts coreaudiod. Uninstall does nothing when the driver is absent.
+- `scripts/build-dmg.sh` no longer builds `.extras`, "Install Extras.command" or "Uninstall Extras.command" (owner: "script extras tidak diperlukan lagi kedepannya"). The DMG README and its PANDUAN point to the Audio and Touch ID & Security tabs.
+- README, `docs/share/PANDUAN-INSTALASI.txt`, `scripts/install-pam.sh` and the host's texts and logs no longer mention Install Extras. The Touch ID "key changed" title reads "The iPad's key changed: install again".
+
+**VERIFIED:**
+- `swift build` and `swift test` pass, including the 4 new AudioDriverSetup tests.
+- App bundle built into a scratch folder (not installed). `--render-panel-live` shows the card in the Not installed, Update available and Installed states, light and dark.
+- On this Mac, the same checks report: installed, loaded, and a different LC_UUID from the bundled driver. The installed driver dates from 16 Nov, and `MacVirtualDevices/AudioDriver` changed since (P1-068, 0.5.5), so the tab will rightly show "Update available".
+- Both `.command` scripts pass `bash -n`.
+
+**NOT VERIFIED:** the Install and Uninstall buttons end to end (they need the owner's password in Terminal), and a DMG build.
+
+## CHANGE ID: P1-149 — Audio binds again after Core Audio restarts (no sound after a driver update)
+
+**WHAT:**
+- BUG-038: after the owner pressed Update in the Audio tab (P1-148), neither the Mac nor the iPad played sound. The installer restarts coreaudiod, and the driver's devices come back with new IDs. The host kept its speaker IOProc on the old "iPad Speaker" ID: packets to the iPad stopped at 11:25:16, and the Mac speaker mirror stopped at 11:26:07 without starting again. The default output was still "iPad Speaker", which nobody was reading.
+- `HostAudioBridge` now watches `kAudioHardwarePropertyDevices` and `kAudioHardwarePropertyServiceRestarted` on the controller's audio queue. 0.6 s after the last change, it binds each direction the session asked for again when:
+  - its device is gone;
+  - its device has a new ID;
+  - or Core Audio restarted.
+- It also restarts the "Both Speakers" mirror on the current Mac speaker.
+- The session's choice (`speakerWanted`, `microphoneWanted`) is kept while the driver is missing, so a driver installed during a session starts the iPad's speaker and microphone without a reconnect.
+- The display-sleep pause (PLW-06) is unchanged: it calls `stopSpeaker()`, which clears the speaker's wanted flag.
+
+**VERIFIED:**
+- `swift build` and `swift test` pass.
+- Installed to `/Applications` and restarted: the speaker bridge started on the new device ID 99, with 704 IO cycles and 0 overflows after 3 s, and the Mac mirror started on device 88.
+- The installed driver's LC_UUID equals the bundled one (20862C05…).
+
+**NOT VERIFIED:** an actual coreaudiod restart with this build. It needs `sudo killall coreaudiod` from the owner, or a driver Install / Uninstall.
+
+## CHANGE ID: P1-150 — Setup Assistant on first launch, in the iPad's welcome design
+
+**WHAT:**
+- A Setup Assistant window opens at launch (owner: "welcome home wizard ketika pertama kali app dibuka"). Its steps:
+  1. Welcome.
+  2. Connection: USB-C (Recommended), Auto or Wi-Fi (owner: "usb c menjadi rekomendasi"). The choice is applied at once through `HostFleet.setTransportMode`.
+  3. Permissions: Screen Recording (required), Accessibility and Microphone, each with a live status and "Allow…".
+  4. Audio driver.
+  5. Touch ID / Face ID.
+  6. iPad camera (OBS).
+  7. Done, with a summary.
+- The audio driver, Touch ID and camera steps can be skipped ("Skip for Now"). The step names the panel tab to use later.
+- The design follows the iPad app's welcome screen (owner: "menggunakan design welcomescreen app ipad"):
+  - the same WelcomeHero photo, full-bleed, fading into the page (`macOSHost/Resources/WelcomeHero.jpg`, 1600 px, about 0.5 MB);
+  - the icon-and-name lockup and the privacy line;
+  - the iPad `Brand` palette as AppKit dynamic colours (light, dark, Increase Contrast);
+  - `IconTile` symbol tiles and `OnboardingFeatureCard`-style cards and medallions;
+  - the centred Liquid Glass capsule, cobalt for Continue and Done, neutral for Skip.
+- Behaviour:
+  - It opens by itself only while `setupAssistant.seenVersion` < `SetupAssistantLaunch.currentVersion` and something is still missing. Finishing or closing it marks it as seen.
+  - General tab › "Setup Assistant…" reopens it.
+  - The status is read again every second, so a permission granted in System Settings or a finished install shows at once.
+  - "Allow…" shows the system prompt once, then opens the matching System Settings pane.
+  - When the assistant will open, launch no longer fires the Screen Recording and Microphone prompts; the assistant asks in context.
+  - Install buttons reuse the bundled Terminal scripts. Touch ID stays disabled until the iPad's key is enrolled, with the iPad steps shown.
+  - Return activates Continue or Done, never Skip. Command-[ goes back.
+- `Shared/HostCore/SetupAssistant.swift` (`SetupStep`, `SetupReadiness`, `SetupAssistantLaunch`) holds the pure decisions, with 5 tests in `SetupAssistantTests`.
+- `--render-setup <dir>` renders every step in a real key window (light and dark, "missing" and "ready" samples) for review.
+- The guide (PANDUAN) describes the assistant.
+
+**VERIFIED:**
+- `swift build` and `swift test` pass (8 suites).
+- 24 renders reviewed against Apple HIG (onboarding, buttons, layout, colour). Fixed during review:
+  - the title bar strip over the photo;
+  - a 28 pt gap at the bottom;
+  - "Skipped" shown for permissions;
+  - Return triggering Skip.
+- Installed to `/Applications`. On this Mac everything is already set up, so it correctly did not open by itself.
+
+**NOT VERIFIED:**
+- The live window opened from the General tab, the system prompts, and the install buttons from the assistant.
+- Better Design review: the MCP refused the call (sign-in needed via `/mcp`). The review used Apple HIG only.
+
+## CHANGE ID: P1-151 — Panel follows the Wi-Fi session; audio follows the iPad across a USB-C → Wi-Fi switch
+
+**WHAT:**
+- BUG-039. The owner reported: "ketika berhasil terkoneksi [Wi-Fi] di host masih waiting". The cause: session teardown kept the ended session's `SessionStatus`, including `iPadName`. `HostFleet.focus` picks the first controller with a name, so it kept the idle USB-C controller and the panel showed "Waiting". Teardown now resets the status, keeping only the Center Stage preference.
+- The same switch also lost the audio. The log at 11:32:39 shows that the Wi-Fi session's audio route arrived 130 ms before the USB-C session released the audio ("audio stays with the other iPad"), and it was never applied. A refused route is now kept as pending. `releaseAudio()` posts a notification, and the waiting controller applies its route again.
+
+**VERIFIED:** `swift build` and `swift test` pass. Installed to `/Applications`, and the USB-C session streams with audio after the restart.
+
+**NOT VERIFIED:** a live switch to Wi-Fi with this build. The owner switches in General › Connection.
+
+## CHANGE ID: P1-152 — The host restarts itself if audio stays dead after a driver install
+
+**WHAT:**
+- The owner asked: "jika dalam penginstalan driver diperlukan host di restart maka tolong jalankan secara otomatis setelah driver terinstall".
+- After P1-149 binds the audio again (the device moved or Core Audio restarted), `HostAudioBridge` checks the audio 4 s later:
+  - the speaker IOProc must be cycling. It cycles in silence too, so the check compares two IO counts 1 s apart;
+  - the microphone engine must be running.
+- Each check applies only when the session wants that direction and the driver's device exists. A driver that was uninstalled is not a failure.
+- When the check fails, the bridge posts `audioStuckNotification`. `StatusMenu.relaunchForAudio()` then:
+  1. starts a small `/bin/sh` helper that waits up to 30 s for this process to exit, then runs `open` on the same bundle;
+  2. quits cleanly, handing the audio back, through `quit()`.
+- It relaunches at most once per 10 minutes (`lastAudioRelaunch`), so a broken driver cannot cause a loop.
+- When nothing is wrong, nothing restarts: the log says "audio: healthy after Core Audio changed".
+
+**VERIFIED:**
+- `swift build` and `swift test` pass (8 suites).
+- The helper's wait-then-open logic, tested with a dummy process, opened after that process exited.
+- Installed to `/Applications`. Audio runs after the restart: 660 IO cycles in 3 s, and the Mac mirror is on.
+
+**VERIFIED LIVE (2026-12-04 12:03, owner ran `sudo killall coreaudiod`):**
+- The speaker moved from device 99 to 186 and bound again 0.1 s after the restart. The Mac mirror moved to device 193.
+- 681 IO cycles in 3 s, 0 overflows. "audio: healthy after Core Audio changed" was logged, and no relaunch was needed.
+- The packets to the iPad continued (20000 at 12:03:40), and the default output stayed "iPad Speaker".
+- This also verifies P1-149 live.
+
+**NOT VERIFIED:** the relaunch path itself. It runs only when audio stays dead, which did not happen.
