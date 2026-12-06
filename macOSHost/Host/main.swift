@@ -38,6 +38,8 @@ final class StatusMenu: NSObject {
     private var signalSources: [DispatchSourceSignal] = []
     private var shuttingDown = false
     private let setupAssistant = SetupAssistantWindow()
+    private let updates = UpdateChecker(
+        installed: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev")
 
     func attach(_ fleet: HostFleet) {
         self.fleet = fleet
@@ -47,6 +49,8 @@ final class StatusMenu: NSObject {
         item.button?.target = self
         item.button?.action = #selector(togglePanel)
         model.actions = makeActions(fleet)
+        updates.onChange = { [weak self] in self?.refresh() }
+        updates.start()
         popover.onShow = { [weak self] in self?.panelShown() }
         popover.onClose = { [weak self] in self?.panelClosed() }
         let host = NSHostingController(rootView: StatusPanelView(model: model))
@@ -225,6 +229,7 @@ final class StatusMenu: NSObject {
                 waiting.cameraError = camStatus.lastError
             }
             waiting.version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+            fillUpdates(&waiting)
             let health = fleet?.touchIDHealth ?? (sudoConfigActive: true, screensaverRuleActive: true)
             waiting.touchID = TouchIDSetup(
                 sudoModule: FileManager.default.fileExists(atPath: "/usr/local/lib/pam/pam_wireddisplay.so"),
@@ -254,6 +259,7 @@ final class StatusMenu: NSObject {
         snapshot.sshAgentFingerprint = fleet?.sshAgent.shortFingerprint
         snapshot.clipboardSyncEnabled = fleet?.clipboardSync.isEnabled ?? true
         snapshot.otherIPads = (fleet?.controllers ?? []).filter { $0 !== controller }.compactMap { $0.status.iPadName }
+        fillUpdates(&snapshot)
         model.snapshot = snapshot
     }
 
@@ -295,6 +301,10 @@ final class StatusMenu: NSObject {
             let minutes = Int(Date().timeIntervalSince(since) / 60)
             s.connectedFor = minutes < 1 ? "Connected just now"
                 : "Connected for " + (minutes >= 60 ? "\(minutes / 60) h \(minutes % 60) min" : "\(minutes) min")
+            // Which Wi-Fi path: the direct link is the Sidecar-like one (P1-156).
+            if status.activeTransport == .wifi, let direct = status.wifiDirect {
+                s.connectedFor? += direct ? " · direct link" : " · via router"
+            }
         }
         s.looksLike = status.pointSize
         s.displaySpace = status.displaySpace
@@ -312,6 +322,7 @@ final class StatusMenu: NSObject {
         s.canResetDecodeLimits = controller.canResetDecodeLimits
         s.brightness = controller.brightness
         s.quality = controller.qualityPreset
+        s.qualityLimitedByWiFi = status.activeTransport == .wifi && (s.quality?.chroma ?? .c420) != .c420
         s.inputEnabled = controller.isInputEnabled
         s.accessibility = AXIsProcessTrusted()
         s.screenRecording = CGPreflightScreenCaptureAccess()
@@ -355,6 +366,13 @@ final class StatusMenu: NSObject {
         s.loginNeedsApproval = LoginItem.needsApproval
         s.version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
         return s
+    }
+
+    private func fillUpdates(_ s: inout PanelSnapshot) {
+        s.updateCheckEnabled = UpdateChecker.isEnabled
+        s.updateCanCheck = updates.canCheck
+        s.updateState = updates.state
+        s.updateLastCheck = updates.lastCheck
     }
 
     private static func androidUSBDevicesSnapshot() -> [PanelSnapshot.AndroidUSBDevice] {
@@ -486,6 +504,13 @@ final class StatusMenu: NSObject {
         a.uninstallTouchID = { [weak self] in
             self?.runBundledScript(folder: "TouchID", scriptName: "UninstallTouchID.command", label: "Touch ID")
         }
+        a.setUpdateCheck = { [weak self] in self?.updates.setEnabled($0) }
+        a.checkForUpdates = { [weak self] in self?.updates.check(manual: true) }
+        a.openUpdate = { [weak self] in
+            self?.popover.performClose()
+            self?.updates.openRelease()
+        }
+        a.skipUpdate = { [weak self] in self?.updates.skipCurrent() }
         a.openSetupAssistant = { [weak self] in
             self?.popover.performClose()
             self?.showSetupAssistant()
@@ -839,6 +864,9 @@ func renderPanelLive(to directory: String) async {
     sample.connectionCode = "190 333"
     sample.openAtLogin = true
     sample.version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+    // Shows the update row too (a sample: no request is made).
+    sample.updateLastCheck = Date().addingTimeInterval(-3 * 3600)
+    sample.updateState = .available(.init(version: "0.6.0", url: URL(string: "https://github.com/sibawono/WiredDisplay/releases")!))
     let screen = NSScreen.screens.first { $0.localizedName.contains("WiredDisplay") } ?? NSScreen.main
     for appearance in [NSAppearance.Name.aqua, .darkAqua] {
         for tab in PanelModel.Tab.allCases {

@@ -216,7 +216,7 @@ private struct SetupWelcomePage: View {
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(SetupBrand.iconGradient)
                             .accessibilityHidden(true)
-                        Text("Your screen, audio, and input travel directly over your USB-C cable or encrypted local Wi-Fi (AES-256-GCM). Nothing is sent to external servers.")
+                        Text("Your screen, audio, and input travel directly over your USB-C cable or encrypted local Wi-Fi (AES-256-GCM). They never reach a server. The only internet request is a daily update check with GitHub, which you can turn off in General.")
                             .font(.system(size: 12))
                             .foregroundStyle(SetupBrand.muted)
                             .fixedSize(horizontal: false, vertical: true)

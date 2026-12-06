@@ -103,38 +103,66 @@ final class CaptureSizingTests: XCTestCase {
 }
 
 final class AdaptiveBitrateTests: XCTestCase {
-    func testDecreasesOnDropAndRecoversGraduallyWhenStable() {
-        var controller = AdaptiveBitrateController(config: .wifi(ceilingMbps: 40))
-        XCTAssertEqual(controller.currentMbps, 25)
+    private func feed(_ c: inout AdaptiveBitrateController, rtt: Double, at now: Double,
+                      dropped: Int = 0, skipped: Int = 0, queue: Int = 0) -> Int? {
+        c.observe(rttMs: rtt, droppedFrames: dropped, skippedFrames: skipped, queueDepth: queue, now: now)
+    }
 
-        // Frame drop triggers multiplicative decrease.
-        let lowered = controller.observe(rttMs: 12, droppedFrames: 1, queueDepth: 1, now: 1.0)
-        XCTAssertEqual(lowered, 18)
+    func testWiFiStartsHighWithAReadableFloor() {
+        let c = AdaptiveBitrateController(config: .wifi(ceilingMbps: 80))
+        XCTAssertEqual(c.currentMbps, 30)
+        XCTAssertEqual(c.config.minMbps, 12)
+        XCTAssertEqual(AdaptiveBitrateController(config: .wifi(ceilingMbps: 4)).config.maxMbps, 12)
+    }
 
-        // Within 1s cooldown, another drop does not oscillate further.
-        XCTAssertNil(controller.observe(rttMs: 40, droppedFrames: 2, queueDepth: 3, now: 1.5))
+    /// The 2026-12-04 log: RTT 7 ms with lone radio spikes of 72-283 ms took the
+    /// old controller from 25 to 6 Mbit/s in 7 s. A lone spike changes nothing now.
+    func testLoneRadioSpikeDoesNotLowerTheBitrate() {
+        var c = AdaptiveBitrateController(config: .wifi(ceilingMbps: 50))
+        XCTAssertNil(feed(&c, rtt: 7, at: 0.0))
+        XCTAssertNil(feed(&c, rtt: 283, at: 0.5))
+        XCTAssertEqual(c.lastQueuingDelayMs, 276)
+        XCTAssertNil(feed(&c, rtt: 8, at: 1.0))
+        XCTAssertNil(feed(&c, rtt: 72, at: 1.5))
+        XCTAssertNil(feed(&c, rtt: 7, at: 2.0))
+        XCTAssertEqual(c.currentMbps, 30)
+    }
 
-        // After cooldown, sustained high RTT decreases again.
-        let loweredAgain = controller.observe(rttMs: 45, droppedFrames: 0, queueDepth: 1, now: 2.5)
-        XCTAssertEqual(loweredAgain, 15)
+    func testLastingDelayLowersTheBitrate() {
+        var c = AdaptiveBitrateController(config: .wifi(ceilingMbps: 50))
+        XCTAssertNil(feed(&c, rtt: 7, at: 0.0))
+        XCTAssertNil(feed(&c, rtt: 60, at: 0.5))
+        XCTAssertEqual(feed(&c, rtt: 70, at: 1.0), 25) // 30 * 0.85
+    }
 
-        // Healthy window starts stability timer; after 3s it steps up by 2 Mbps.
-        XCTAssertNil(controller.observe(rttMs: 8, droppedFrames: 0, queueDepth: 0, now: 3.0))
-        XCTAssertNil(controller.observe(rttMs: 8, droppedFrames: 0, queueDepth: 0, now: 5.5))
-        XCTAssertEqual(controller.observe(rttMs: 8, droppedFrames: 0, queueDepth: 0, now: 6.1), 17)
+    func testDropsAndBacklogLowerTheBitrateWithCooldown() {
+        var c = AdaptiveBitrateController(config: .wifi(ceilingMbps: 50))
+        XCTAssertEqual(feed(&c, rtt: 7, at: 0.0, dropped: 3), 22) // 30 * 0.75
+        XCTAssertNil(feed(&c, rtt: 7, at: 0.5, skipped: 2), "cooldown")
+        XCTAssertEqual(feed(&c, rtt: 7, at: 1.0, skipped: 2), 18) // 22 * 0.85
+        XCTAssertEqual(feed(&c, rtt: 7, at: 2.0, queue: 2), 15)
+    }
+
+    func testRecoversEverySecondWhileHealthy() {
+        var c = AdaptiveBitrateController(config: .init(minMbps: 12, maxMbps: 50, initialMbps: 12))
+        XCTAssertNil(feed(&c, rtt: 7, at: 0.0))
+        XCTAssertNil(feed(&c, rtt: 7, at: 0.5))
+        XCTAssertEqual(feed(&c, rtt: 8, at: 1.0), 14)
+        XCTAssertNil(feed(&c, rtt: 7, at: 1.5))
+        XCTAssertEqual(feed(&c, rtt: 7, at: 2.0), 16)
+        // A spike above the target pauses the climb without lowering the bitrate.
+        XCTAssertNil(feed(&c, rtt: 30, at: 2.5))
+        XCTAssertNil(feed(&c, rtt: 7, at: 3.0))
+        XCTAssertNil(feed(&c, rtt: 7, at: 3.5))
+        XCTAssertEqual(feed(&c, rtt: 7, at: 4.0), 18)
     }
 
     func testRespectsMinAndMaxBounds() {
-        var controller = AdaptiveBitrateController(config: .init(minMbps: 6, maxMbps: 10, initialMbps: 8, decreaseCooldown: 0, increaseInterval: 1))
-        for i in 0..<10 {
-            _ = controller.observe(rttMs: 100, droppedFrames: 3, queueDepth: 4, now: Double(i))
-        }
-        XCTAssertEqual(controller.currentMbps, 6)
-
-        for i in 10..<25 {
-            _ = controller.observe(rttMs: 5, droppedFrames: 0, queueDepth: 0, now: Double(i))
-        }
-        XCTAssertEqual(controller.currentMbps, 10)
+        var c = AdaptiveBitrateController(config: .init(minMbps: 6, maxMbps: 10, initialMbps: 8, decreaseCooldown: 0, increaseInterval: 1))
+        for i in 0..<10 { _ = feed(&c, rtt: 100, at: Double(i), dropped: 3, queue: 4) }
+        XCTAssertEqual(c.currentMbps, 6)
+        for i in 10..<25 { _ = feed(&c, rtt: 5, at: Double(i)) }
+        XCTAssertEqual(c.currentMbps, 10)
     }
 }
 

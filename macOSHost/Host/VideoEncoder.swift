@@ -173,6 +173,20 @@ final class VideoEncoder: @unchecked Sendable {
     private var inFlightGPU = 0
     private var waitingSubmit: (job: Job, time: CMTime)?
 
+    /// Send backpressure (Wi-Fi, P1-154): video frames still waiting to be
+    /// sent. While `backlogLimit` or more wait, a new frame is held here
+    /// (newest wins, its keyframe request carried over) instead of encoded,
+    /// so the sender never has to drop its queue and ask for a keyframe.
+    /// Set once, before the first frame.
+    var sendBacklog: (@Sendable () -> Int)?
+    static let backlogLimit = 2
+    private var heldForBacklog: (job: Job, time: CMTime)?
+    private var backlogRetryScheduled = false
+    private let skippedLock = OSAllocatedUnfairLock(initialState: 0)
+
+    /// Frames held back for send backpressure since the last call.
+    func takeSkippedForBacklog() -> Int { skippedLock.withLock { v in defer { v = 0 }; return v } }
+
     init(codec: VideoCodec, width: Int, height: Int, fps: Int, bitrateMbps: Int, displayP3: Bool,
          chroma requested: ChromaMode = .c420, tenBit requestedTenBit: Bool = false, cursorInVideo: Bool = true,
          onUnit: @escaping @Sendable (SampleBuffers.EncodedFrame, UInt64) -> Void) throws {
@@ -425,6 +439,17 @@ final class VideoEncoder: @unchecked Sendable {
     /// Hands a job to the submit queue; a job already waiting there is
     /// replaced by this newer one (its keyframe request carries over).
     private func schedule(_ job: Job, presentationTime: CMTime) {
+        if let backlog = sendBacklog, backlog() >= Self.backlogLimit {
+            let retry: Bool = stateLock.withLock {
+                heldForBacklog = (job.forcing(heldForBacklog?.job.force ?? false), presentationTime)
+                guard !backlogRetryScheduled else { return false }
+                backlogRetryScheduled = true
+                return true
+            }
+            skippedLock.withLock { $0 += 1 }
+            if retry { retryHeldFrame() }
+            return
+        }
         let start: Bool = stateLock.withLock {
             if submitting || inFlightGPU >= 2 {
                 let replaced = waitingSubmit
@@ -437,6 +462,28 @@ final class VideoEncoder: @unchecked Sendable {
         }
         guard start else { return }
         submitQueue.async { [weak self] in self?.drainSubmits(job, presentationTime) }
+    }
+
+    /// Polls every 4 ms (a quarter frame) until the send queue has room, then
+    /// encodes the newest held frame, so the iPad never stays behind the Mac.
+    private func retryHeldFrame() {
+        repeatQueue.asyncAfter(deadline: .now() + 0.004) { [weak self] in
+            guard let self else { return }
+            if self.invalidated.withLock({ $0 }) {
+                self.stateLock.withLock { self.heldForBacklog = nil; self.backlogRetryScheduled = false }
+                return
+            }
+            if let backlog = self.sendBacklog, backlog() >= Self.backlogLimit {
+                self.retryHeldFrame()
+                return
+            }
+            let held: (job: Job, time: CMTime)? = self.stateLock.withLock {
+                self.backlogRetryScheduled = false
+                defer { self.heldForBacklog = nil }
+                return self.heldForBacklog
+            }
+            if let held { self.schedule(held.job, presentationTime: held.time) }
+        }
     }
 
     private func drainSubmits(_ first: Job, _ time: CMTime) {

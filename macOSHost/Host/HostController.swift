@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreMedia
 import Foundation
 import IOKit.pwr_mgt
+import Network
 import os
 import WDHostCore
 import WDMacAudio
@@ -308,6 +309,8 @@ final class HostController: @unchecked Sendable {
     private var encoder: VideoEncoder?
     private var socket: (any FramedTransport)?
     private var abrController: AdaptiveBitrateController?
+    /// Encodes held back for send backpressure this session (log only).
+    private var skippedForBacklog = 0
     private var lastObservedVideoDrops = 0
     private var smoothedRTTMs: Double?
     private var peerHello: Hello?
@@ -385,6 +388,8 @@ final class HostController: @unchecked Sendable {
         var camera = false
         var cameraCenterStage = true
         var activeTransport: ActiveTransportKind?
+        /// Wi-Fi only: true over the direct Mac-iPad link (AWDL), false through the router.
+        var wifiDirect: Bool?
         var streamingSince: Date?
         var rttMs: Double?
         var bitrateMbps: Int?
@@ -644,10 +649,13 @@ final class HostController: @unchecked Sendable {
     }
 
     /// The quality actually encoded: the user's preset, within the iPad's limits.
-    private func effectiveQuality() -> (chroma: ChromaMode, tenBit: Bool) {
+    /// On Wi-Fi every preset streams 4:2:0 (P1-154): 4:4:4 frames are about
+    /// twice the size, and Balanced's switch to its 4:4:4 lane sends a keyframe
+    /// each time the screen settles. The chosen preset is kept for USB-C.
+    private func effectiveQuality(over transport: ActiveTransportKind?) -> (chroma: ChromaMode, tenBit: Bool) {
         var current = quality.withLock { $0 }
         let limits = peerLimits.withLock { $0.effective }
-        if limits.contains(.no444) { current.chroma = .c420 }
+        if limits.contains(.no444) || transport == .wifi { current.chroma = .c420 }
         if limits.contains(.no10Bit) { current.tenBit = false }
         return current
     }
@@ -656,7 +664,7 @@ final class HostController: @unchecked Sendable {
     /// for the current session, and restart the encoder. On `queue`.
     private func handleDecodeFailure(socket: any FramedTransport) {
         guard Date().timeIntervalSince(lastDecodeStepDown) > 3 else { return } // a switch is under way
-        let current = effectiveQuality()
+        let current = effectiveQuality(over: socket.transportKind)
         let limits = peerLimits.withLock { $0.effective }
         guard let next = DecodeLimits.next(after: limits, uses444: current.chroma != .c420, tenBit: current.tenBit) else {
             Log.warn("iPad cannot decode 4:2:0 8-bit either; nothing left to step down to")
@@ -1156,17 +1164,35 @@ final class HostController: @unchecked Sendable {
             }
 
             // Local Wi-Fi fallback or Wi-Fi-only mode (unbound controller only).
-            if !sessionRan, allowsWiFiHere, let peers = bonjour?.peers, !peers.isEmpty {
+            if !sessionRan, allowsWiFiHere, var peers = bonjour?.peers, !peers.isEmpty {
                 onState(.connecting)
-                for peer in peers where !isStopping && !systemAsleep.withLock({ $0 }) {
+                let discoveryStarted = ProcessInfo.processInfo.systemUptime
+                func candidates() -> [WiFiConnectionPriority.Candidate] {
+                    peers.map { .init(id: $0.id, hasDirectLink: $0.directInterface != nil) }
+                }
+                while WiFiConnectionPriority.shouldWaitForDirect(candidates(),
+                          elapsed: ProcessInfo.processInfo.systemUptime - discoveryStarted),
+                      !isStopping, !systemAsleep.withLock({ $0 }), transportMode == mode {
+                    Thread.sleep(forTimeInterval: 0.1)
+                    peers = bonjour?.peers ?? []
+                }
+                guard !isStopping, !systemAsleep.withLock({ $0 }), transportMode == mode else { continue }
+                for peer in peers {
+                    Log.info("Bonjour: \(peer.name) \(peer.directInterface.map { "on the direct link \($0.name)" } ?? "only through the router")")
+                }
+                let attempts = WiFiConnectionPriority.attempts(for: candidates())
+                for attempt in attempts {
+                    guard !isStopping, !systemAsleep.withLock({ $0 }), transportMode == mode else { break }
+                    guard let peer = peers.first(where: { $0.id == attempt.peerID }) else { continue }
+                    let direct = attempt.direct ? peer.directInterface : nil
+                    if attempt.direct && direct == nil { continue }
                     do {
-                        try runWiFiSession(peer)
+                        try runWiFiSession(peer, via: direct)
                         sessionRan = true
                         onState(.backingOff("Wi-Fi session ended"))
                         break
                     } catch {
-                        Log.warn("Wi-Fi session to \(peer.name) ended: \(error)")
-                        // Try remaining discovered peers if this one failed before streaming.
+                        Log.warn("\(attempt.direct ? "direct Wi-Fi" : "Wi-Fi fallback") to \(peer.name) ended: \(error)")
                     }
                 }
             }
@@ -1470,8 +1496,8 @@ final class HostController: @unchecked Sendable {
                                 identityResult: identityResult, identityRead: identityRead)
     }
 
-    private func runWiFiSession(_ bonjourPeer: BonjourPeer) throws {
-        Log.info("connecting to \(bonjourPeer.name) over local Wi-Fi (\(bonjourPeer.id))")
+    private func runWiFiSession(_ bonjourPeer: BonjourPeer, via direct: NWInterface?) throws {
+        Log.info("connecting to \(bonjourPeer.name) over local Wi-Fi (\(bonjourPeer.id))\(direct.map { ", direct link \($0.name)" } ?? "")")
         sessionDeviceSerial = "wifi-\(bonjourPeer.id)"
 
         let identityResult = OSAllocatedUnfairLock<DeviceIdentity?>(initialState: nil)
@@ -1484,7 +1510,7 @@ final class HostController: @unchecked Sendable {
         let verified = DispatchSemaphore(value: 0)
         let channel = SecureChannel(role: .host, identity: try trust.identity())
         let socket = NWFramedConnection(
-            endpoint: bonjourPeer.endpoint, sessionID: generator.next(), maxVideoFrames: 4,
+            endpoint: bonjourPeer.endpoint(via: direct), requiredInterface: direct, sessionID: generator.next(), maxVideoFrames: 4,
             channel: channel, transportKind: .wifi,
             onVerified: { [weak self] peer, origin in
                 guard let self else { return }
@@ -1538,6 +1564,7 @@ final class HostController: @unchecked Sendable {
             self.audio = audio
             self.abrController = abr
             self.lastObservedVideoDrops = 0
+            self.skippedForBacklog = 0
             self.smoothedRTTMs = nil
             self.lastSentVolume = nil
             peerHello = nil
@@ -1612,6 +1639,11 @@ final class HostController: @unchecked Sendable {
         if isStopping || socket.isClosed { throw SessionError.closedDuringSetup }
         guard let peer = queue.sync(execute: { verifiedPeer }) else { throw SessionError.notAuthenticated }
         Log.info("iPad authenticated over \(socket.transportKind.rawValue): key \(peer.fingerprint), pairing code \(peer.pairingCode)")
+        if let wifi = socket as? NWFramedConnection {
+            let direct = wifi.isPeerToPeer
+            sessionStatus.withLock { $0.wifiDirect = direct }
+            Log.info("Wi-Fi path: \(direct ? "direct (peer-to-peer)" : "through the router") via \(wifi.pathInterfaces?.joined(separator: ",") ?? "?")")
+        }
         // Purge any legacy persisted decode limits so capable iPads are never permanently stuck.
         if UserDefaults.standard.object(forKey: Self.decodeLimitsKey) != nil {
             UserDefaults.standard.removeObject(forKey: Self.decodeLimitsKey)
@@ -1837,7 +1869,10 @@ final class HostController: @unchecked Sendable {
     private func startEncoding(_ pipeline: VideoPipeline) throws {
         guard let socket = pipeline.socket, let hello = pipeline.hello else { return }
         let config = pipeline.config, fps = pipeline.fps
-        let current = effectiveQuality()
+        let current = effectiveQuality(over: socket.transportKind)
+        if socket.transportKind == .wifi, quality.withLock({ $0.chroma }) != .c420 {
+            Log.info("Wi-Fi: streaming 4:2:0; the chosen 4:4:4 quality applies over USB-C")
+        }
         // Diagnostics for stutter: capture cadence vs encoded output.
         let captureMeter = FrameRateMeter(), encodeMeter = FrameRateMeter()
         let onUnit: @Sendable (SampleBuffers.EncodedFrame, UInt64) -> Void = { [weak self, weak socket] unit, sent in
@@ -1867,6 +1902,9 @@ final class HostController: @unchecked Sendable {
                                        tenBit: current.tenBit, cursorInVideo: !localCursor, onUnit: onUnit)
         }
         pipeline.config.codec = codec
+        if socket.transportKind == .wifi {
+            encoder.sendBacklog = { [weak socket] in socket?.queuedVideoFrames ?? 0 }
+        }
         pipeline.encoder = encoder
         queue.sync { self.encoder = encoder }
         // Config before the first frame can be captured (D-042): the iPad
@@ -2164,8 +2202,12 @@ final class HostController: @unchecked Sendable {
             let totalDrops = socket.congestionDroppedVideoFrames
             let deltaDrops = max(0, totalDrops - lastObservedVideoDrops)
             lastObservedVideoDrops = totalDrops
+            let skipped = encoder?.takeSkippedForBacklog() ?? 0
+            skippedForBacklog += skipped
             if var abr = abrController {
-                if let nextMbps = abr.observe(rttMs: ewma, droppedFrames: deltaDrops,
+                // The raw sample: the controller keeps its own baseline and
+                // ignores lone radio spikes (P1-154).
+                if let nextMbps = abr.observe(rttMs: rtt, droppedFrames: deltaDrops, skippedFrames: skipped,
                                               queueDepth: socket.queuedVideoFrames,
                                               now: ProcessInfo.processInfo.systemUptime) {
                     encoder?.updateBitrate(nextMbps)
@@ -2178,7 +2220,8 @@ final class HostController: @unchecked Sendable {
                 $0.bitrateMbps = currentMbps
             }
             if Int.random(in: 0..<30) == 0 {
-                Log.info(String(format: "control RTT %.2f ms (ewma %.2f), video dropped %d", rtt, ewma, socket.droppedVideoFrames))
+                Log.info(String(format: "control RTT %.2f ms (ewma %.2f), video dropped %d, held for backlog %d",
+                                rtt, ewma, socket.droppedVideoFrames, skippedForBacklog))
             }
         case .bye(let reason):
             socket.close("client said bye: \(reason)")

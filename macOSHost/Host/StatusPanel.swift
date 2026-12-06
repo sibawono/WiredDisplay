@@ -47,6 +47,8 @@ struct PanelSnapshot {
     var canResetDecodeLimits = false
     var brightness: Float?
     var quality: QualityPreset?
+    /// Streaming over Wi-Fi with a 4:4:4 preset, which is sent as 4:2:0 there.
+    var qualityLimitedByWiFi = false
     var inputEnabled = false
     var accessibility = false
     var screenRecording = false
@@ -87,6 +89,11 @@ struct PanelSnapshot {
     var androidUSBDevices: [AndroidUSBDevice] = []
     var loginNeedsApproval = false
     var version = "0.0"
+    var updateCheckEnabled = true
+    /// False for a development build, which has no version to compare.
+    var updateCanCheck = true
+    var updateState: UpdateChecker.State = .idle
+    var updateLastCheck: Date?
 }
 
 struct PanelActions {
@@ -130,6 +137,10 @@ struct PanelActions {
     var installTouchID: () -> Void = {}
     var uninstallTouchID: () -> Void = {}
     var openSetupAssistant: () -> Void = {}
+    var setUpdateCheck: (Bool) -> Void = { _ in }
+    var checkForUpdates: () -> Void = {}
+    var openUpdate: () -> Void = {}
+    var skipUpdate: () -> Void = {}
     var showLog: () -> Void = {}
     var quit: () -> Void = {}
 }
@@ -399,6 +410,12 @@ struct StatusPanelView: View {
                     .frame(maxWidth: .infinity)
                 if let quality = s.quality {
                     Text("\(quality.formatTitle) · \(quality.detail)").font(.system(size: 10.5)).foregroundStyle(Color.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if s.qualityLimitedByWiFi {
+                    Label("Over Wi-Fi, the stream uses 4:2:0 to keep motion smooth. Your choice applies again over USB-C.",
+                          systemImage: "wifi")
+                        .font(.system(size: 10.5)).foregroundStyle(Color.caption)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -980,9 +997,70 @@ struct StatusPanelView: View {
                            detail: s.loginNeedsApproval ? "Approve WiredDisplay in Login Items" : "The iPad shows the Mac right after a restart",
                            isOn: Binding(get: { s.openAtLogin },
                                          set: { model.snapshot.openAtLogin = $0; model.actions.setOpenAtLogin($0) }))
-                CardDivider()
-                Text("WiredDisplay \(s.version)").font(.system(size: 11)).foregroundStyle(Color.caption)
             }
+            updatesCard(s)
+        }
+    }
+
+    @ViewBuilder
+    private func updatesCard(_ s: PanelSnapshot) -> some View {
+        Card {
+            if case .available(let release) = s.updateState {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "arrow.down.circle.fill").foregroundStyle(Color.accentColor).frame(width: 18)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("WiredDisplay \(release.version) Is Available").font(.system(size: 12, weight: .semibold))
+                        Text("Get the new Mac app and iPad app from GitHub. You have \(s.version).")
+                            .font(.system(size: 10.5)).foregroundStyle(Color.caption)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("Skip This Version", action: model.actions.skipUpdate)
+                        .buttonStyle(.bordered).controlSize(.small)
+                    Button("Download…", action: model.actions.openUpdate)
+                        .buttonStyle(.borderedProminent).controlSize(.small)
+                }
+                CardDivider()
+            }
+            ToggleLine(title: "Check for updates",
+                       detail: "Asks GitHub once a day for a newer version. Nothing about this Mac is sent.",
+                       isOn: Binding(get: { s.updateCheckEnabled },
+                                     set: { model.snapshot.updateCheckEnabled = $0; model.actions.setUpdateCheck($0) }))
+            CardDivider()
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("WiredDisplay \(s.version)").font(.system(size: 12))
+                    Text(updateStatus(s)).font(.system(size: 10.5)).foregroundStyle(Color.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                if s.updateCanCheck {
+                    if s.updateState == .checking {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Button("Check Now", action: model.actions.checkForUpdates)
+                            .buttonStyle(.bordered).controlSize(.small)
+                    }
+                }
+            }
+        }
+    }
+
+    private func updateStatus(_ s: PanelSnapshot) -> String {
+        guard s.updateCanCheck else { return "A development build is not checked for updates." }
+        switch s.updateState {
+        case .checking: return "Checking GitHub…"
+        case .available:
+            guard let last = s.updateLastCheck else { return "An update is available." }
+            return "Checked \(last.formatted(.relative(presentation: .named)))."
+        case .failed(let reason): return "Last check failed. \(reason)"
+        case .upToDate(let date):
+            let when = date.formatted(.relative(presentation: .named))
+            return "Up to date. Checked \(when)."
+        case .idle:
+            return s.updateCheckEnabled ? "Not checked yet." : "Automatic checks are off."
         }
     }
 

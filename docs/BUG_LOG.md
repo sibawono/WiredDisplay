@@ -282,3 +282,10 @@ The previous plan, for reference:
 - **Root cause, panel:** the USB-C controller's ended session kept `iPadName` in its status. `HostFleet.focus` chose it over the streaming Wi-Fi controller.
 - **Root cause, audio:** the Wi-Fi session asked for audio while the USB-C session still owned it. The route was dropped and never applied again.
 - **Fix:** P1-151. The status is reset on teardown, and refused audio routes wait for the owner to let go.
+
+## BUG-040 — Host crashed when switching from Wi-Fi to USB-C (S1)
+- **Report (owner, 2026-12-04):** "ketika saya berpindah dari wifi ke type c di host. app tidak bisa konek. ini saja saya harus pakai remote desktop".
+- **What happened:** at 12:55:57 the host logged "transport mode changed: wifi -> usb" and then stopped. Crash report `WiredDisplayHost-2026-12-04-125600.ips`: `EXC_BREAKPOINT`, "BUG IN CLIENT OF LIBDISPATCH: Release of an inactive object", thread `wireddisplay.nw.transport`, in `NWFramedConnection.drainSendQueue()`. The host was gone, so the headless Mac had no display.
+- **Root cause:** `drainSendQueue()` creates the write-deadline timer before it checks whether the connection is still open. When the Wi-Fi session closed during a send, the timer was cancelled and released without ever being resumed, and libdispatch traps on that. `start()` after `close()` had the same flaw with its dial timer. The code dates from 0.5.4 (P1-079); the switch made the race likely, because it closes the connection while video is being sent.
+- **Fix:** P1-155. Timers that never ran are cancelled and then resumed before release.
+- **Regression tests:** `NWFramedConnectionLifecycleTests`. Without the fix the test process exits with signal 5, the same trap; with it both tests pass.

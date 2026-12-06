@@ -7,12 +7,28 @@ public struct BonjourPeer: Sendable, Equatable, Hashable {
     public let name: String
     public let fingerprintPrefix: String?
     public let endpoint: NWEndpoint
+    /// The direct Mac-iPad link (AWDL, as Sidecar uses) when Bonjour found
+    /// the iPad on it: one hop through the air instead of two via the router.
+    public let directInterface: NWInterface?
 
-    public init(id: String, name: String, fingerprintPrefix: String?, endpoint: NWEndpoint) {
+    public init(id: String, name: String, fingerprintPrefix: String?, endpoint: NWEndpoint,
+                directInterface: NWInterface? = nil) {
         self.id = id
         self.name = name
         self.fingerprintPrefix = fingerprintPrefix
         self.endpoint = endpoint
+        self.directInterface = directInterface
+    }
+
+    /// AWDL interfaces are named `awdl0`; `llw0` is its low-latency companion.
+    public static func isDirect(_ interface: NWInterface) -> Bool {
+        interface.name.hasPrefix("awdl")
+    }
+
+    public func endpoint(via interface: NWInterface?) -> NWEndpoint {
+        // A router-scoped Bonjour result must be resolved again on AWDL.
+        guard case .service(let name, let type, let domain, _) = endpoint else { return endpoint }
+        return .service(name: name, type: type, domain: domain, interface: interface)
     }
 }
 
@@ -35,11 +51,12 @@ public final class BonjourBrowser: @unchecked Sendable {
         guard shouldStart else { return }
         let params = NWParameters()
         params.preferNoProxies = true
+        params.includePeerToPeer = true // find the iPad on AWDL too (P1-156)
         let descriptor = NWBrowser.Descriptor.bonjourWithTXTRecord(type: TransportConstants.wifiServiceType, domain: nil)
         let nwBrowser = NWBrowser(for: descriptor, using: params)
         nwBrowser.browseResultsChangedHandler = { [weak self] results, _ in
             guard let self else { return }
-            var found: [BonjourPeer] = []
+            var byID: [String: BonjourPeer] = [:]
             for result in results {
                 guard case .service(let name, _, _, _) = result.endpoint else { continue }
                 var fpPrefix: String?
@@ -47,8 +64,15 @@ public final class BonjourBrowser: @unchecked Sendable {
                     fpPrefix = txt["id"]
                 }
                 let id = fpPrefix ?? name
-                found.append(BonjourPeer(id: id, name: name, fingerprintPrefix: fpPrefix, endpoint: result.endpoint))
+                let direct = result.interfaces.first(where: BonjourPeer.isDirect)
+                // A receiver may be reported on both paths. Keep its direct
+                // interface even when the router result is enumerated last.
+                if byID[id] == nil || direct != nil {
+                    byID[id] = BonjourPeer(id: id, name: name, fingerprintPrefix: fpPrefix, endpoint: result.endpoint,
+                                           directInterface: direct)
+                }
             }
+            var found = Array(byID.values)
             found.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
             self.lock.withLock { self.currentPeers = found }
             self.onChange(found)

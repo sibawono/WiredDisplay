@@ -84,6 +84,12 @@ BAGIAN B: Pasang app Mac (host)
    nanti dari panel menu bar. Buka lagi kapan saja: tab General ›
    Setup Assistant….
 
+   Update: sekali sehari host bertanya ke GitHub apakah ada versi baru
+   (tidak ada data Mac yang dikirim). Bila ada, muncul notifikasi dan
+   kartu Updates di tab General dengan tombol "Download…" dan "Skip This
+   Version". Matikan lewat "Check for updates", atau cek manual dengan
+   "Check Now".
+
 4. Beri izin yang diminta:
    - Screen Recording (wajib): untuk mengirim gambar layar ke iPad.
    - Accessibility: hanya bila ingin mengendalikan Mac dari iPad
@@ -219,3 +225,7 @@ Bila tidak tersambung
 - Cek kabel (harus kabel data) dan pastikan app di iPad sedang terbuka.
 - Wi-Fi (Connection: Auto atau Wi-Fi di menu Mac) hanya untuk iPad yang sudah
   dipasangkan lewat kabel USB-C. iPad atau Mac baru harus dipasangkan lewat kabel dulu.
+  Koneksi langsung Mac–iPad (peer-to-peer) dicoba lebih dulu. Jika jalur langsung
+  tidak ditemukan atau gagal, app mencoba jalur jaringan lokal melalui router.
+  Setiap percobaan koneksi memberi waktu hingga 3 detik untuk menemukan jalur
+  langsung. Pada mode Auto, USB-C tetap diprioritaskan jika kabel tersedia.

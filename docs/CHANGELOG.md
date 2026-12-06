@@ -1,5 +1,22 @@
 # Change Reports
 
+## CHANGE ID: P1-158 — Prefer direct peer-to-peer Wi-Fi on every connection attempt
+
+**Request:** prioritize the direct Mac–iPad link instead of requiring a router connection.
+
+**Change:**
+- Start the 3-second direct-discovery grace when a peer is found on each connection attempt, including reconnects. Previously the grace expired 3 seconds after browser creation, even if the iPad appeared much later.
+- Try all discovered AWDL candidates before any system-selected fallback path. A receiver found only through the router no longer delays an already available direct candidate.
+- Merge Bonjour results for the same peer without losing its direct interface when a router result is enumerated later.
+- Resolve the Bonjour service on the selected AWDL interface; clear an old interface scope for fallback. USB-C still takes priority in Auto, and Wi-Fi still requires prior USB-C pairing.
+- Stop waiting/dialing when transport mode changes, the host stops, or the Mac sleeps. Update the installation guide.
+
+**Verification:** host compile and iPad Release unsigned build; 254 Swift tests pass, 0 failures/skip, including 5 new policy tests covering late discovery, reconnect grace, immediate direct availability, direct-before-fallback ordering and fallback after direct failure/unavailability.
+
+**Installation (owner requested, 2026-12-04):** Release host installed in `~/Applications/WiredDisplayHost.app`, signed with the existing identity; the iPad client was updated under its existing bundle ID. Both apps were restarted. iPad logs confirm USB-C authentication, 4:4:4 10-bit Metal decode and displayed video. Local development version remains 0.5.10 (21); this is not a new public release. Evidence: `docs/evidence/install-2026-12-04/`.
+
+**Remaining:** physical Mac–iPad connection without a router, AWDL reconnect behavior on hardware, and fallback timing on hardware are not verified. Audio startup remains blocked in Core Audio (`AudioDeviceStart` / `HALB_IOThread::StartAndWaitForState`); no speaker IO packet delivery was verified after restart. Core Audio was not restarted because sudo is owner-operated. No Android build/test, commit, push or release was performed.
+
 ## CHANGE ID: P0-001 — Phase 0 feasibility scaffold and probes
 
 **OBJECTIVE:** Establish what is feasible on this exact hardware/OS and build the smallest hardware-testable pieces of the critical path, without touching the live display arrangement.
@@ -2558,3 +2575,160 @@ Evidence: `mdmclient` requests stayed pending from 03:32 to 11:23 (P1-124). Also
 - This also verifies P1-149 live.
 
 **NOT VERIFIED:** the relaunch path itself. It runs only when audio stays dead, which did not happen.
+
+## CHANGE ID: P1-153 — Update notification from GitHub releases
+
+**WHAT:**
+- The owner asked whether an update check needs its own server ("kalo di host ada fitur auto update & notifikasi ada update terbaru apakah memerlukan server khusus?") and chose "Yes, notification". No server is needed: the host reads GitHub's public `GET /repos/sibawono/WiredDisplay/releases/latest`, which leaves out drafts and pre-releases.
+- `WDHostCore.UpdateCheck` (pure, tested) holds the decisions:
+  - numeric version comparison ("v0.5.10" > "0.5.9", 0.6 == 0.6.0; "dev" and "-beta" tags are never newer);
+  - a 24-hour interval, with a clock set back counted as due;
+  - skip one version;
+  - notify once per version.
+- `UpdateChecker` (host):
+  - first check 20 s after launch, then an hourly tick that asks GitHub only when a day has passed;
+  - an ephemeral `URLSession` (no cookies, no cache) with a 15 s timeout;
+  - the release URL is built from the checked version, never taken from GitHub's answer;
+  - the latest tag is remembered, so a relaunch still shows the update without asking again.
+- When a newer version is found, a system notification "WiredDisplay X Is Available" is posted. Notification permission is asked only then, not at launch. Clicking it opens only `https://github.com/sibawono/WiredDisplay/releases/…`.
+- General tab › new Updates card:
+  - when there is an update: "Download…" and "Skip This Version";
+  - a "Check for updates" switch (on by default);
+  - the installed version, the last check and "Check Now". The version line moved here from the Open at Login card.
+- The Setup Assistant's welcome privacy text now names the daily GitHub update check.
+- It only notifies. It does not download or install anything (no Sparkle).
+
+**VERIFIED:**
+- `swift build` and `swift test` pass. `UpdateCheckTests` has 7 tests.
+- `--render-panel-live` (light and dark) and `--render-setup` render the new card and welcome text.
+- Installed to `/Applications` and restarted. 20 s later the log said "updates: up to date (installed 0.5.10, latest v0.5.10)", and `updateCheck.lastCheck` / `updateCheck.latestVersion` were stored.
+
+**NOT VERIFIED:**
+- A real "update available" notification: GitHub's latest is the installed 0.5.10. It will be seen at the next release.
+- The prominent "Download…" style in the panel: offscreen renders draw an inactive window, which greys it.
+
+## CHANGE ID: P1-154 — Wi-Fi: steadier bitrate, no keyframe spiral, 4:2:0
+
+**WHAT:**
+- The owner said Wi-Fi was very laggy ("kenapa kalau pakai wifi laggy banget ya.. coba audit dan apa yang bisa di optimize?") and then chose "Yes, fix all three".
+- **What the audit found (host log 2026-12-04):**
+  - The Mac mini is on Wi-Fi too (`en1`, 5 GHz ch 44, −59 dBm, MCS 5; Ethernet inactive; `awdl0` active), so each frame crosses the air twice.
+  - While streaming, the RTT rose from about 7 ms to 72–283 ms in single spikes.
+  - The old controller lowered the bitrate on the smoothed RTT (above 30 ms). It went 25 → 6 Mbit/s in 7 s at 12:46 and could not climb back: that needed 3 s at ≤ 15 ms, +2 Mbit/s per step.
+  - When 4 frames waited, the sender dropped them all and waited for a keyframe. A 3180×2384 keyframe sent into the same congestion caused the next drop. Output fell to 4.8–14.7 fps, with gaps up to 836 ms.
+  - The session also started on Ultra (4:4:4).
+- **Bitrate controller (`WDHostCore.AdaptiveBitrateController`):**
+  - It reads the raw RTT against its minimum over the last ~10 s (the queuing delay). A lone spike changes nothing. A delay over 40 ms for 2 samples lowers the bitrate ×0.85.
+  - Frames waiting to be sent (≥ 2) or encodes held for that reason lower it ×0.85. Dropped frames lower it ×0.75. There is a 1 s cooldown.
+  - It climbs every 1 s while healthy (queuing delay ≤ 10 ms, ≤ 1 frame waiting), by 10% or at least 2 Mbit/s.
+  - Wi-Fi starts at 30 Mbit/s with a 12 Mbit/s floor (it was 25 and 6).
+- **Send backpressure (`VideoEncoder.sendBacklog`, Wi-Fi only):**
+  - While 2 or more video frames wait to be sent, a new frame is held instead of encoded: the newest wins, and a keyframe request carries over.
+  - Every 4 ms the encoder checks again, and encodes the held frame once there is room, so the iPad never stays behind.
+  - The sender's drop-all at 4 frames remains only as a last resort.
+- **Quality on Wi-Fi:**
+  - Every preset streams 4:2:0 (keeping its 10-bit setting). Balanced's still lane would send a keyframe each time the screen settles.
+  - The saved preset is unchanged and applies again over USB-C.
+  - The Display tab says so under Quality while streaming over Wi-Fi with a 4:4:4 preset.
+- The RTT log line also counts the encodes held for backlog.
+
+**VERIFIED:**
+- `swift build` and `swift test` pass. `AdaptiveBitrateTests` has 6 tests, including the 12:46 spike pattern (7 / 283 / 8 / 72 / 7 ms keeps 30 Mbit/s).
+- Installed to `/Applications`. A USB-C session is unchanged: Ultra 4:4:4 at 80 Mbit/s.
+
+**NOT VERIFIED:**
+- A Wi-Fi session with this build. It needs the owner to switch to Wi-Fi.
+- The new caption under Quality was not rendered: it only shows during a Wi-Fi session.
+- Better Design review: the server needs sign-in via `/mcp`.
+
+## CHANGE ID: P1-155 — Fix the host crash when switching from Wi-Fi to USB-C (BUG-040)
+
+**WHAT:**
+- The owner switched from Wi-Fi to USB-C and the iPad did not connect. He had to use Remote Desktop to reach the Mac.
+- The host had crashed. `NWFramedConnection` released a dispatch timer that was never resumed when the Wi-Fi connection closed during a send, and libdispatch traps on that ("Release of an inactive object"). See BUG-040.
+- `NWFramedConnection.discard(_:)` cancels and then resumes such a timer, so it is released as a cancelled source and its handler never runs. It is used for the write timer in `drainSendQueue()` and the dial timer in `start()`.
+- Only the host is affected. The iPad app does not use `NWFramedConnection`: it drives its own `NWConnection` for Wi-Fi.
+
+**WI-FI RESULTS OF P1-154 (12:55, before the crash):**
+- The bitrate started at 30 Mbit/s and moved between 12 and 42 Mbit/s, climbing back after each dip. The old controller stayed at 6.
+- 6 frames dropped in 55 s (15–55 per session before). 41 encodes were held for backlog.
+- RTT spikes of 75–80 ms still came about every 20 s.
+- With motion, 51–55 fps. Other 5 s windows had 7–37 fps with gaps up to 500 ms. Some had little screen change, but at 12:55:48 (97% of the screen changing) capture itself delivered only 25.9 fps. This is not explained yet.
+
+**VERIFIED:**
+- `NWFramedConnectionLifecycleTests` crash (signal 5) without the fix and pass with it. `swift build` and `swift test` pass.
+- Installed to `/Applications`. A USB-C session started at 13:00:19 and streamed at 60 Hz.
+- The iPad app was rebuilt and installed (Release) at 13:01. That was not needed: it does not contain the fixed code. It reconnected over USB-C at 13:01:53.
+- A Wi-Fi to USB-C switch at 13:04:16 worked: the USB-C session streamed at 13:04:17 and the host did not crash.
+
+**NOT VERIFIED:**
+
+**NOTED:** at 13:00:20 the first stream config said "looks like 1×1 pt", and capture stopped ("Failed to find any displays") and recovered 1 s later. At 13:00:23 the mode changed to 1366×1024 pt. Remote Desktop was connected at that time. Neither has been looked into.
+
+## CHANGE ID: P1-156 — Wi-Fi over the direct Mac-iPad link (peer-to-peer, as Sidecar)
+
+**WHAT:**
+- The owner asked why wireless Sidecar has no lag ("kenapa kalo pakai sidecar tidak terasa lag sama sekali?") and then: "buatkan sekarang dengan kualitas 1:1 dengan wireless sidecar".
+- Sidecar uses AWDL, a direct Wi-Fi link between the two devices: one hop through the air. WiredDisplay went through the router: Mac → router → iPad, two hops. The Mac mini's Wi-Fi to the router keeps working alongside AWDL.
+- **iPad:**
+  - The Wi-Fi listener sets `includePeerToPeer`, so it is advertised and accepts on AWDL as well as on the router network.
+  - TCP sets `disableAckStretching`.
+  - The client log says which path a Wi-Fi session took.
+- **Host:**
+  - `BonjourBrowser` browses with `includePeerToPeer` and keeps the AWDL interface of each iPad (`BonjourPeer.directInterface`).
+  - A Wi-Fi session dials over that interface first (`NWParameters.requiredInterface`). If that fails, it dials again with the system's choice (the router).
+  - `NWFramedConnection` sets `includePeerToPeer` and `disableAckStretching`, and records the ready path's interfaces (`pathInterfaces`, `isPeerToPeer`).
+  - The log says "Wi-Fi path: direct (peer-to-peer)" or "through the router".
+  - Before dialing, the host waits up to 3 s after the browser starts for the AWDL result. The first live try dialed 25 ms after the browser started, before Bonjour had reported `awdl0`, and so went through the router.
+  - The panel's "Connected for …" line adds "· direct link" or "· via router".
+- **Not Sidecar parity in every respect:** video, cursor and input still share one TCP connection. A lost packet still delays what follows it, which Sidecar (very likely UDP) does not suffer from.
+
+**VERIFIED:**
+- `swift build` and `swift test` pass. Host and iPad app installed (iPad: Release).
+- After the install, Bonjour lists the iPad on `awdl0/wifi` as well as `en1/wifi` (it was `en1` only before).
+- The panel header with a long iPad name and the router label renders in light mode without truncation.
+
+- Live, 2026-12-04 13:20: "Bonjour: WiredDisplay on the direct link awdl0", then "Wi-Fi path: direct (peer-to-peer) via awdl0" and streaming.
+- Direct session (about 80 s) against the router session just before it (13:17 to 13:20), same iPad, same 3180×2384 at 60 Hz:
+  - logged RTT 5.9 to 16.3 ms, EWMA 6.8 to 12.5 ms (router: up to 96 ms, EWMA 34 to 57 ms);
+  - bitrate climbed to the 80 Mbit/s cap and stayed there (router: swinging between 31 and 41 Mbit/s);
+  - frames held for backlog: 3 (router: 42); dropped: 0.
+- Encoded fps follows captured fps (38 to 57 fps by screen activity), as it does over USB-C, so the link is not what limits the frame rate.
+
+- The owner, after using it: "ya sekarang koneksi seperti jauh lebih stabil dan pergerakan kursor tidak seperti sebelumnya" (the connection feels much more stable and the cursor no longer lags as before).
+
+**NOT VERIFIED:**
+- A side-by-side comparison with Sidecar, and a long session (only about 80 s was measured in the log).
+- A test dial from a separate command-line probe timed out on `awdl0` and on `en1` alike. The probe was most likely blocked by Local Network privacy, so it proves nothing either way.
+
+## CHANGE ID: P1-157 — Caps Lock from the iPad's Magic Keyboard; left/right modifiers; key repeat
+
+**Report (owner):** "capslock di magic keyboard saya tidak berguna.. indikator menyala di magic keyboard tapi huruf tidak berubah besar ketika menggunakan wired display" (the Caps Lock light comes on, but letters typed on the Mac stay lowercase).
+
+**Cause:** the host toggled Caps Lock by posting a Caps Lock `flagsChanged` event and read the result back from `CGEventSource.flagsState(.hidSystemState)`. A posted event does not change the Mac's lock state, and the headless Mac mini has no keyboard to hold one (`IOHIDSetModifierLockState(kIOHIDCapsLockState)` returns success but the state stays off, checked on macOS 27). So `.maskAlphaShift` was never set on injected keys.
+
+**Change:**
+- `CapsLockSync` (WDSession, new): each press of the iPad keyboard's Caps Lock key toggles, and the iPad sends the resulting state as `.key(usage: 0x39, down: on)` ("Caps Lock is now on/off"), not as a press. Releases and other keys do not change it. `UIKey.modifierFlags.alphaShift` is not read (see the device tests below). `resetTouches()` (session end, app leaving the foreground) sends "off" if it was on, so both sides start the next session off.
+- `InputInjector`: keeps that state and adds `.maskAlphaShift` to every injected key, mouse and scroll event, from that state only (no longer from the Mac's HID state, see the third device test). Logs "INPUT caps lock on/off".
+- `InputInjector`: modifier flags now carry the left/right device bits a real keyboard sends (`NX_DEVICE*KEYMASK`, `KeyMap.deviceModifierMask`), so apps can tell right Shift/Command/Option/Control from left.
+- `InputInjector`: releasing an earlier key no longer stops the auto-repeat of the key pressed after it (only the repeating key's release stops it), as on a Mac keyboard.
+- Compatibility: install host and iPad app together. An older iPad app with this host gives Caps Lock only while the key is held; this iPad app with an older host toggles on "on" and ignores "off".
+
+**Audit of the rest of the Magic Keyboard path (code review):** letters, digits and punctuation (positional; the Mac's layout picks the character), Return/Escape/Delete/Tab/Space, F1–F12 and the navigation keys (with the secondary-fn flag), arrows and keypad (numeric-pad flag), ISO §, JIS Eisu/Kana, all eight modifiers, Control-for-Command shortcuts (D-030) and host-side key repeat are mapped. Not passed on, by iPadOS design: the top-row brightness, media, volume and Globe functions (iPadOS handles them for the iPad and gives apps no key event; Mac volume is in the iPad Controls panel).
+
+**VERIFIED:**
+- `swift build --product WiredDisplayHost` and `swift test` pass (new `CapsLockSyncTests`, 6 tests; `KeyMapDeviceMaskTests`).
+- `NSEvent(cgEvent:)` of a key-down for "a" with `.maskAlphaShift` gives "A" (with no flags, "a").
+- Device mask values match `IOLLEvent.h`.
+- Host app and iPad app (Release) built and installed.
+
+- First device test (owner, 13:33): Caps Lock came on but would not turn off ("tulisannya besar semua walopun caps lock sudah saya matikan"). The host log showed every "off" followed 29–113 ms later by "on": the flags on the Caps Lock key's own release still show the old state, and the first version re-read them there. The release was then ignored.
+- Second device test (owner, 13:35): still uppercase after turning Caps Lock off. The host log showed an "off" from the Caps Lock key followed 0.2–0.7 s later by an "on" (13:35:48.689 → 49.337, 49.699 → 50.316): the flag on the letters typed right after Caps Lock was stale too, and the re-check turned Caps Lock back on. The Mac's own state stayed off (`flagsState` HID and combined session: 0). Fixed: the flag is not read at all; only Caps Lock presses toggle (`testOtherKeysNeverChangeTheState`).
+- A temporary self-test in the host binary (opened with `open -n` so the host's Accessibility permission applies; removed afterwards) typed "a", Caps Lock on, "a", Caps Lock off, "a" into the host's own text view and got "aAa" for all four ways of posting Caps Lock. So posting was not the fault.
+- Third device test (owner, TextEdit, 13:45), with a temporary log of the kind of key and the flags (never which key; removed afterwards): after "caps lock off" every letter still carried flag 0x10000. The host also OR-ed in `CGEventSource.flagsState(.hidSystemState)`, which in the host process read Caps Lock on after the first posted Caps Lock event and never cleared (another process read it off at the same time). Fixed: the host uses only the state from the iPad.
+- Known limit: if the iPad keyboard's light is already on when a session starts, the Mac starts off; one press of Caps Lock lines them up.
+
+- Fourth device test (owner, TextEdit, 13:47–13:48): "Sudah benar". Log: 11 letters with Caps Lock on carried 0x10000, 17 letters with it off carried 0x0.
+
+**NOT VERIFIED:**
+- Shift together with Caps Lock, and right-hand modifiers in an app that tells them apart, on the device.
