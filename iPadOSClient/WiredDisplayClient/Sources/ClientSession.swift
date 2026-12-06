@@ -388,9 +388,15 @@ final class ClientSession: @unchecked Sendable {
         tcp.keepaliveInterval = 2
         tcp.keepaliveCount = 3
         tcp.connectionTimeout = 5
+        // ACK every segment: stretched ACKs hold the Mac's TCP window open
+        // longer on Wi-Fi, which delays the cursor behind video (P1-156).
+        tcp.disableAckStretching = true
         let parameters = NWParameters(tls: nil, tcp: tcp)
         parameters.allowLocalEndpointReuse = true
         parameters.serviceClass = .interactiveVideo
+        // Advertise and accept over the direct Mac-iPad link (AWDL, as
+        // Sidecar uses) as well as the router (P1-156).
+        parameters.includePeerToPeer = true
         do {
             let created = try NWListener(using: parameters, on: port)
             var txt = NWTXTRecord()
@@ -499,6 +505,12 @@ final class ClientSession: @unchecked Sendable {
             guard let self, let incoming, self.connection === incoming else { return }
             switch state {
             case .ready:
+                if !isUSB {
+                    let path = incoming.currentPath
+                    let names = path?.availableInterfaces.map(\.name).joined(separator: ",") ?? "?"
+                    let direct = names.hasPrefix("awdl") || names.contains(",awdl")
+                    ClientLog.write("Wi-Fi path: \(direct ? "direct (peer-to-peer)" : "through the router") via \(names), local \(path?.localEndpoint.map { "\($0)" } ?? "?")")
+                }
                 self.ui { $0.phase = .connecting; $0.hostNotice = nil }
                 // Handshake first (D-023); our hello follows once we trust the Mac.
                 self.send(stream: .control, payload: channel.authHelloPayload, on: incoming)

@@ -19,6 +19,7 @@ public final class NWFramedConnection: FramedTransport, @unchecked Sendable {
     private var isReady = false
     private var sending = false
     private var dialTimer: DispatchSourceTimer?
+    private var readyInterfaces: [String]?
     private var writeTimer: DispatchSourceTimer?
 
     private let channel: SecureChannel?
@@ -27,9 +28,13 @@ public final class NWFramedConnection: FramedTransport, @unchecked Sendable {
     private let onClose: @Sendable (String) -> Void
     public let transportKind: ActiveTransportKind
 
-    public static func tcpParameters() -> NWParameters {
+    /// - Parameter requiredInterface: dial only over this interface (the direct
+    ///   AWDL link); nil lets the system pick, the router path included.
+    public static func tcpParameters(requiredInterface: NWInterface? = nil) -> NWParameters {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
+        // ACK every segment so the window reopens sooner on Wi-Fi (P1-156).
+        tcp.disableAckStretching = true
         // TCP Fast Open causes .preparing hangs on hotspots and middleboxes.
         tcp.enableFastOpen = false
         tcp.enableKeepalive = true
@@ -42,15 +47,25 @@ public final class NWFramedConnection: FramedTransport, @unchecked Sendable {
         // Bypass local proxy apps (e.g. Clash/Surge) that hijack LAN Bonjour connections.
         params.preferNoProxies = true
         params.serviceClass = .interactiveVideo
+        // Allow the direct Mac-iPad link (AWDL), as Sidecar uses (P1-156).
+        params.includePeerToPeer = true
+        if let requiredInterface { params.requiredInterface = requiredInterface }
         return params
     }
 
-    public convenience init(endpoint: NWEndpoint, sessionID: UInt64, maxVideoFrames: Int = 4,
+    /// The interfaces of the established path, e.g. "awdl0" (direct) or "en1"
+    /// (through the router). Nil until the connection is ready.
+    public var pathInterfaces: [String]? { lock.withLock { readyInterfaces } }
+    /// True when the established path is the direct Mac-iPad link.
+    public var isPeerToPeer: Bool { pathInterfaces?.contains { $0.hasPrefix("awdl") } ?? false }
+
+    public convenience init(endpoint: NWEndpoint, requiredInterface: NWInterface? = nil,
+                            sessionID: UInt64, maxVideoFrames: Int = 4,
                             channel: SecureChannel? = nil, transportKind: ActiveTransportKind = .wifi,
                             onVerified: @escaping @Sendable (SecureChannel.Peer, NWFramedConnection) -> Void = { _, _ in },
                             onFrame: @escaping @Sendable (Frame, NWFramedConnection) -> Void,
                             onClose: @escaping @Sendable (String) -> Void) {
-        let conn = NWConnection(to: endpoint, using: Self.tcpParameters())
+        let conn = NWConnection(to: endpoint, using: Self.tcpParameters(requiredInterface: requiredInterface))
         self.init(connection: conn, sessionID: sessionID, maxVideoFrames: maxVideoFrames,
                   channel: channel, transportKind: transportKind,
                   onVerified: onVerified, onFrame: onFrame, onClose: onClose)
@@ -100,7 +115,7 @@ public final class NWFramedConnection: FramedTransport, @unchecked Sendable {
             return true
         }
         guard shouldStart else {
-            timer.cancel()
+            Self.discard(timer)
             return
         }
         timer.resume()
@@ -109,9 +124,11 @@ public final class NWFramedConnection: FramedTransport, @unchecked Sendable {
             guard let self else { return }
             switch state {
             case .ready:
+                let interfaces = self.connection.currentPath?.availableInterfaces.map(\.name) ?? []
                 let shouldProceed = self.lock.withLock { () -> Bool in
                     guard !self.closed else { return false }
                     self.isReady = true
+                    self.readyInterfaces = interfaces
                     self.dialTimer?.cancel()
                     self.dialTimer = nil
                     return true
@@ -214,7 +231,9 @@ public final class NWFramedConnection: FramedTransport, @unchecked Sendable {
                 return true
             }
             guard armed else {
-                wt.cancel()
+                // The connection closed while this frame was being framed
+                // (a transport switch): the timer never ran (P1-155).
+                Self.discard(wt)
                 return
             }
             wt.resume()
@@ -233,6 +252,15 @@ public final class NWFramedConnection: FramedTransport, @unchecked Sendable {
             })
             return
         }
+    }
+
+    /// Releasing a dispatch source that was never resumed traps in libdispatch
+    /// ("Release of an inactive object"), which crashed the host when a Wi-Fi
+    /// session closed during a send (P1-155). Cancel, then activate, so the
+    /// source is released as a cancelled one; its handler never runs.
+    private static func discard(_ timer: DispatchSourceTimer) {
+        timer.cancel()
+        timer.resume()
     }
 
     private func receiveNext() {

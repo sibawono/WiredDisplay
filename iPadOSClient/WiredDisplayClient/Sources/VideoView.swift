@@ -376,6 +376,8 @@ final class VideoView: UIView, UIPointerInteractionDelegate, UIGestureRecognizer
     /// Control stands in for Command for the shortcuts iPadOS keeps
     /// (Command-Tab, Command-Space, Command-Shift-3/4/5; D-030).
     private var shortcuts = ShortcutRemapper()
+    /// Mirrors the iPad keyboard's Caps Lock light onto the Mac (P1-157).
+    private var capsLock = CapsLockSync()
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if softKeyboard.isFirstResponder {
@@ -388,6 +390,8 @@ final class VideoView: UIView, UIPointerInteractionDelegate, UIGestureRecognizer
             let usage = UInt16(clamping: key.keyCode.rawValue)
             guard KeyMap.usageRange.contains(usage) else { unhandled.insert(press); continue }
             heldKeys.insert(usage)
+            // Caps Lock travels as a state ("now on/off"), not a press.
+            guard usage != KeyMap.capsLockUsage else { emit(capsLock.key(usage: usage, down: true)); continue }
             emit(shortcuts.key(usage: usage, down: true))
         }
         if !unhandled.isEmpty { super.pressesBegan(unhandled, with: event) }
@@ -408,7 +412,9 @@ final class VideoView: UIView, UIPointerInteractionDelegate, UIGestureRecognizer
                 unhandled.insert(press)
                 continue
             }
-            emit(shortcuts.key(usage: UInt16(clamping: key.keyCode.rawValue), down: false))
+            let usage = UInt16(clamping: key.keyCode.rawValue)
+            if usage == KeyMap.capsLockUsage { continue } // only the press toggles
+            emit(shortcuts.key(usage: usage, down: false))
         }
         guard !unhandled.isEmpty else { return }
         if cancelled { super.pressesCancelled(unhandled, with: event) } else { super.pressesEnded(unhandled, with: event) }
@@ -649,6 +655,7 @@ final class VideoView: UIView, UIPointerInteractionDelegate, UIGestureRecognizer
         endPointerPresses(Set(pointerPresses.keys))
         if !heldKeys.isEmpty {
             // Release regular keys before modifiers so macOS does not see stray unmodified keys.
+            heldKeys.remove(KeyMap.capsLockUsage) // a state, not a held key
             let ordered = heldKeys.sorted {
                 (KeyMap.modifier(forUsage: $0) != nil ? 1 : 0) < (KeyMap.modifier(forUsage: $1) != nil ? 1 : 0)
             }
@@ -656,6 +663,7 @@ final class VideoView: UIView, UIPointerInteractionDelegate, UIGestureRecognizer
             heldKeys.removeAll()
             shortcuts.reset()
         }
+        emit(capsLock.reset()) // off on both sides; a new host session starts off
         cancelLongPress()
         primaryTouch = nil
         emit(interpreter.cancelled())

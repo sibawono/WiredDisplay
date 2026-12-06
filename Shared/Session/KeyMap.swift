@@ -23,6 +23,22 @@ public enum KeyMap {
         }
     }
 
+    /// The device-dependent bit a real Mac keyboard sets for this modifier key
+    /// (IOLLEvent.h NX_DEVICE*KEYMASK), so apps can tell left from right.
+    public static func deviceModifierMask(forUsage usage: UInt16) -> UInt64 {
+        switch usage {
+        case 0xE0: return 0x0000_0001 // left control
+        case 0xE1: return 0x0000_0002 // left shift
+        case 0xE5: return 0x0000_0004 // right shift
+        case 0xE3: return 0x0000_0008 // left command
+        case 0xE7: return 0x0000_0010 // right command
+        case 0xE2: return 0x0000_0020 // left option
+        case 0xE6: return 0x0000_0040 // right option
+        case 0xE4: return 0x0000_2000 // right control
+        default: return 0
+        }
+    }
+
     /// Navigation keys carry the "secondary fn" flag on a real Mac keyboard;
     /// arrows and keypad keys also carry "numeric pad". Some apps check them.
     public static func isFunctionCluster(_ usage: UInt16) -> Bool { (0x49...0x52).contains(usage) || (0x3A...0x45).contains(usage) }

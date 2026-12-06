@@ -45,8 +45,12 @@ final class InputInjector: @unchecked Sendable {
     // Keyboard state.
     private let queue: DispatchQueue
     private var heldKeys = Set<UInt16>()       // HID usages currently down (incl. modifiers)
+    /// Caps Lock as the iPad keyboard reports it (CapsLockSync, P1-157). The
+    /// Mac's own lock state cannot be toggled by a posted event, and a headless
+    /// Mac has no keyboard to hold it, so every injected event carries it.
     private var capsLock = false
     private var repeatTimer: DispatchSourceTimer?
+    private var repeatUsage: UInt16?
     private var keysSinceLog = 0
 
     /// The Mac's power/lock state (docs/POWER_LOCK_WAKE.md).
@@ -487,10 +491,12 @@ final class InputInjector: @unchecked Sendable {
             case .command: flags.insert(.maskCommand)
             case nil: break
             }
+            // Left/right bits (NX_DEVICE*KEYMASK), as a real keyboard sends them.
+            flags.insert(CGEventFlags(rawValue: KeyMap.deviceModifierMask(forUsage: usage)))
         }
-        if CGEventSource.flagsState(.hidSystemState).contains(.maskAlphaShift) {
-            flags.insert(.maskAlphaShift)
-        }
+        // Only the iPad's state: the Mac's HID state latched "on" after the
+        // first posted Caps Lock event and never cleared (P1-157, 13:45 log).
+        if capsLock { flags.insert(.maskAlphaShift) }
         return flags
     }
 
@@ -499,11 +505,11 @@ final class InputInjector: @unchecked Sendable {
         keysSinceLog += 1
         if keysSinceLog == 1 || keysSinceLog % 200 == 0 { Log.info("INPUT keyboard events: \(keysSinceLog)") }
         if usage == KeyMap.capsLockUsage {
-            // Toggle on press, like the real key; the release does nothing.
-            guard down else { return }
-            let nextCaps = !CGEventSource.flagsState(.hidSystemState).contains(.maskAlphaShift)
-            capsLock = nextCaps
-            postKey(virtualKey, down: nextCaps, usage: usage)
+            // A state from the iPad ("Caps Lock is now on/off"), not a press.
+            guard down != capsLock else { return }
+            capsLock = down
+            Log.info("INPUT caps lock \(down ? "on" : "off")")
+            postKey(virtualKey, down: down, usage: usage)
             return
         }
         if down {
@@ -513,7 +519,11 @@ final class InputInjector: @unchecked Sendable {
         }
         postKey(virtualKey, down: down, usage: usage)
         guard KeyMap.modifier(forUsage: usage) == nil else { return }
-        if down { startRepeat(usage: usage, virtualKey: virtualKey) } else { stopRepeat() }
+        if down {
+            startRepeat(usage: usage, virtualKey: virtualKey)
+        } else if usage == repeatUsage {
+            stopRepeat() // releasing an earlier key leaves the newest one repeating
+        }
     }
 
     private func postKey(_ virtualKey: UInt16, down: Bool, usage: UInt16, autorepeat: Bool = false) {
@@ -535,6 +545,7 @@ final class InputInjector: @unchecked Sendable {
     /// is released or another key goes down (as a real keyboard does).
     private func startRepeat(usage: UInt16, virtualKey: UInt16) {
         stopRepeat()
+        repeatUsage = usage
         let timer = DispatchSource.makeTimerSource(queue: queue)
         let interval = max(NSEvent.keyRepeatInterval, 0.015)
         timer.schedule(deadline: .now() + max(NSEvent.keyRepeatDelay, 0.1), repeating: interval)
@@ -550,6 +561,7 @@ final class InputInjector: @unchecked Sendable {
     private func stopRepeat() {
         repeatTimer?.cancel()
         repeatTimer = nil
+        repeatUsage = nil
     }
 
     /// Lifts every held key, modifiers last, so nothing stays stuck on the Mac.
