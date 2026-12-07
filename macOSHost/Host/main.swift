@@ -38,6 +38,7 @@ final class StatusMenu: NSObject {
     private var signalSources: [DispatchSourceSignal] = []
     private var shuttingDown = false
     private let setupAssistant = SetupAssistantWindow()
+    private let fileNotifier = FileTransferNotifier()
     private let updates = UpdateChecker(
         installed: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev")
 
@@ -74,13 +75,21 @@ final class StatusMenu: NSObject {
         fleet.onControllerRemoved = { controller in
             BrightnessKeys.shared.remove(controller)
         }
+        fileNotifier.prepare()
+        fleet.onFileTransferEvent = { [weak self] title, detail, progress, url in
+            MainActor.assumeIsolated {
+                self?.fileNotifier.notify(title: title, detail: detail, progress: progress, url: url)
+            }
+        }
         refresh()
     }
 
     private func fleetChanged() {
         let streaming = fleet?.controllers.contains { $0.status.iPadName != nil } ?? false
         item.button?.image = MenuBarGlyph.image(streaming: streaming)
-        refresh()
+        if popover.isShown {
+            refresh()
+        }
     }
 
     @objc private func togglePanel() {
@@ -98,6 +107,7 @@ final class StatusMenu: NSObject {
             popover.contentSize = view.fittingSize
         }
         popover.show(below: button)
+        ticker?.invalidate()
         ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
         }
@@ -310,6 +320,23 @@ final class StatusMenu: NSObject {
         s.displaySpace = status.displaySpace
         s.canChangeDisplaySpace = controller.canChangeDisplaySpace
         s.displaySpaceError = status.displaySpaceError
+        s.isExtendedDisplay = status.isExtendedDisplay
+        s.displayPosition = status.displayPosition
+        s.iPadBatteryLevel = status.iPadBatteryLevel
+        s.iPadBatteryCharging = status.iPadBatteryCharging
+        switch status.activeTransport {
+        case .usb: s.transportLabel = "USB-C"
+        case .wifi: s.transportLabel = (status.wifiDirect == true) ? "Direct Wi-Fi" : "Wi-Fi"
+        case nil: s.transportLabel = nil
+        }
+        s.liveFPS = status.liveFPS
+        s.liveEncodeP50Ms = status.liveEncodeP50Ms
+        s.liveRTTMs = status.rttMs
+        s.liveBitrateMbps = status.bitrateMbps
+        s.videoDropped = status.videoDropped
+        s.fileTransferStatus = status.fileTransferStatus
+        s.fileTransferProgress = status.fileTransferProgress
+        s.lastReceivedFileURL = status.lastReceivedFileURL
         s.pixels = [status.pixelSize.map { "\($0) px" }, status.refreshHz.map { "\($0) Hz" }]
             .compactMap { $0 }.joined(separator: " · ")
         if let codec = status.codec, let encoding = status.encoding { s.encoding = "\(codec) · \(encoding)" }
@@ -390,6 +417,42 @@ final class StatusMenu: NSObject {
     private func makeActions(_ fleet: HostFleet) -> PanelActions {
         var a = PanelActions()
         a.setDisplaySpace = { fleet.focus?.setDisplaySpace($0) }
+        a.setDisplayPosition = { [weak self] position in
+            fleet.setDisplayPosition(position)
+            self?.refresh()
+        }
+        a.sendFileToiPad = { [weak self] in
+            self?.pickAndSendFile(fleet: fleet)
+        }
+        a.revealReceivedFile = { url in
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+        a.openDownloadsFolder = {
+            let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
+            let folder = downloads.appendingPathComponent("WiredDisplay", isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            NSWorkspace.shared.open(folder)
+        }
+        a.copyDiagnostics = { [weak self] in
+            guard let self else { return }
+            let snap = self.model.snapshot
+            let lines = [
+                "WiredDisplay \(snap.version)",
+                "State: \(snap.stateText)",
+                "Transport: \(snap.transportLabel ?? "n/a")",
+                "Display: \(snap.looksLike ?? "n/a") (\(snap.pixels ?? "n/a"))",
+                "Encoding: \(snap.encoding ?? "n/a")",
+                String(format: "Performance: %.1f fps · encode p50 %.1f ms · RTT %@ · drops %d",
+                       snap.liveFPS,
+                       snap.liveEncodeP50Ms,
+                       snap.liveRTTMs.map { String(format: "%.1f ms", $0) } ?? "n/a",
+                       snap.videoDropped),
+                snap.iPadBatteryLevel.map { "iPad Battery: \($0)%\(snap.iPadBatteryCharging ? " (Charging)" : "")" } ?? "iPad Battery: n/a"
+            ]
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
+        }
         a.setBrightness = { fleet.focus?.setBrightness($0) }
         a.setQuality = { [weak self] preset in
             fleet.setQuality(preset)
@@ -526,6 +589,20 @@ final class StatusMenu: NSObject {
 
     private static func open(_ url: String) {
         if let url = URL(string: url) { NSWorkspace.shared.open(url) }
+    }
+
+    private func pickAndSendFile(fleet: HostFleet) {
+        popover.performClose()
+        let panel = NSOpenPanel()
+        panel.title = "Send File to iPad"
+        panel.prompt = "Send"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        fleet.sendFile(url: url)
+        refresh()
     }
 
     private func forgetPaired() {

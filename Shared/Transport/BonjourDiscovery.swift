@@ -22,7 +22,7 @@ public struct BonjourPeer: Sendable, Equatable, Hashable {
 
     /// AWDL interfaces are named `awdl0`; `llw0` is its low-latency companion.
     public static func isDirect(_ interface: NWInterface) -> Bool {
-        interface.name.hasPrefix("awdl")
+        interface.name.hasPrefix("awdl") || interface.name.hasPrefix("llw")
     }
 
     public func endpoint(via interface: NWInterface?) -> NWEndpoint {

@@ -187,6 +187,9 @@ final class VideoEncoder: @unchecked Sendable {
     /// Frames held back for send backpressure since the last call.
     func takeSkippedForBacklog() -> Int { skippedLock.withLock { v in defer { v = 0 }; return v } }
 
+    /// Latest live telemetry (FPS and encode p50 ms) for the Host Diagnostics UI.
+    var liveTelemetry: (fps: Double, encodeP50Ms: Double) { stats.currentSummary() }
+
     init(codec: VideoCodec, width: Int, height: Int, fps: Int, bitrateMbps: Int, displayP3: Bool,
          chroma requested: ChromaMode = .c420, tenBit requestedTenBit: Bool = false, cursorInVideo: Bool = true,
          onUnit: @escaping @Sendable (SampleBuffers.EncodedFrame, UInt64) -> Void) throws {
@@ -218,9 +221,15 @@ final class VideoEncoder: @unchecked Sendable {
             motion = motionLane
         }
         still?.warmUp(displayP3: displayP3, tenBit: tenBit)
+        let rcDescription: String = {
+            if chroma == .c444 { return "standard (4:4:4)" }
+            if codec == .hevc { return "standard (HEVC speed-priority)" }
+            if fps > 60 { return "standard (high refresh)" }
+            return chroma == .hybrid ? "low-latency, standard on the 4:4:4 lane" : "low-latency"
+        }()
         Log.info("encoder ready: \(codec) \(width)x\(height) \(fps) fps \(bitrateMbps) Mbit/s, " +
                  "\(displayP3 ? "P3" : "sRGB") tags, chroma \(chroma.rawValue), \(tenBit ? 10 : 8)-bit, " +
-                 "rate control \(chroma == .c444 ? "standard (4:4:4)" : fps > 60 ? "standard (high refresh)" : chroma == .hybrid ? "low-latency, standard on the 4:4:4 lane" : "low-latency"), " +
+                 "rate control \(rcDescription), " +
                  "periodic keyframes \(Self.periodicKeyframes)")
     }
 
@@ -229,11 +238,11 @@ final class VideoEncoder: @unchecked Sendable {
         // Low-latency rate control only produces 4:2:0 (measured: it silently
         // falls back to Main 4:2:0), so the 4:4:4 lane uses the standard one.
         var specification: [CFString: Any] = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true]
-        // Above 60 fps (ProMotion, D-036) the low-latency rate controller is
-        // the bottleneck: measured on this Mac it dropped every frame at
-        // 2752x2064 and reached ~83 fps (57 ms latency) at 2420x1668, while
-        // the standard one sustained 120 fps at 7-9 ms. So use it there.
-        let lowLatency = !full444 && c.fps <= 60
+        // On Apple Silicon, EnableLowLatencyRateControl on HEVC 4:2:0/10 paced at ~15 ms
+        // (with 130 ms burst stalls) and rejected PrioritizeEncodingSpeedOverQuality (-12900),
+        // whereas standard hardware RC with MaxFrameDelayCount=0 + ExpectedFrameRate>=120 +
+        // PrioritizeEncodingSpeedOverQuality sustains 60-120 fps at ~5-9 ms (D-036 / P1-164).
+        let lowLatency = !full444 && c.codec == .h264 && c.fps <= 60
         if lowLatency { specification[kVTVideoEncoderSpecification_EnableLowLatencyRateControl] = true }
         var created: VTCompressionSession?
         var status = VTCompressionSessionCreate(
@@ -261,11 +270,11 @@ final class VideoEncoder: @unchecked Sendable {
             kVTCompressionPropertyKey_AverageBitRate: bitsPerSecond,
             // Cap bursts at 1.5x the average over one second.
             kVTCompressionPropertyKey_DataRateLimits: [min(bitsPerSecond / 8 * 3 / 2, Int(Int32.max)), 1] as CFArray,
-            // On Apple Silicon the 4:4:4 standard-RC encoder uses ExpectedFrameRate for
-            // Media Engine DVFS P-state pacing: at 60 it clocks down to ~16-17 ms after ~5 s
-            // of light frames (BN-01). Hinting 120 keeps the Media Engine at its fast P-state
-            // (~7.5-8.5 ms) while AverageBitRate / DataRateLimits still bound actual bandwidth.
-            kVTCompressionPropertyKey_ExpectedFrameRate: full444 ? max(c.fps, 120) : c.fps,
+            // On Apple Silicon standard-RC HEVC uses ExpectedFrameRate for Media Engine
+            // DVFS P-state pacing: at 60 it clocks down to ~16 ms after ~5 s of light frames
+            // (BN-01). Hinting 120 keeps the Media Engine in its fast P-state while
+            // AverageBitRate / DataRateLimits still bound actual bandwidth.
+            kVTCompressionPropertyKey_ExpectedFrameRate: lowLatency ? c.fps : max(c.fps, 120),
             // Latency over battery: do not let the media engine slow down to
             // just meet the frame rate (D-037).
             kVTCompressionPropertyKey_MaximizePowerEfficiency: VideoEncoder.powerEfficient,
@@ -282,15 +291,15 @@ final class VideoEncoder: @unchecked Sendable {
             kVTCompressionPropertyKey_TransferFunction: kCVImageBufferTransferFunction_ITU_R_709_2,
             kVTCompressionPropertyKey_YCbCrMatrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2,
         ]
-        // Low-latency rate control already holds no frames and rejects this key (-12900, measured);
-        // the standard 4:2:0 lane (above 60 fps, or the fallback) takes it.
+        // Low-latency rate control already holds no frames and rejects this key (-12900);
+        // Apple Silicon HEVC standard RC also rejects it (-12900, flushed via CompleteFrames).
         let usesLowLatency = specification[kVTVideoEncoderSpecification_EnableLowLatencyRateControl] != nil
-        if !full444 && !usesLowLatency {
+        if c.codec == .h264 && !usesLowLatency {
             properties[kVTCompressionPropertyKey_MaxFrameDelayCount] = 0
         }
-        // 4:4:4 10-bit at the panel size took ~29 ms a frame and held Ultra near 36 fps; speed
-        // priority measured 19 ms and 52 fps with the same still-frame picture (audit PERF-01).
-        if full444 { properties[kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality] = true }
+        // Prioritize encoding speed over quality on both 4:4:4 and 4:2:0 HEVC lanes
+        // to keep hardware encode latency well below one 60 Hz frame budget (16.67 ms).
+        if c.codec == .hevc { properties[kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality] = true }
         if !full444 { // 4:4:4: the encoder picks HEVC RExt from the source format
             properties[kVTCompressionPropertyKey_ProfileLevel] = c.codec == .hevc
                 ? (c.tenBit ? kVTProfileLevel_HEVC_Main10_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel)
@@ -450,18 +459,23 @@ final class VideoEncoder: @unchecked Sendable {
             if retry { retryHeldFrame() }
             return
         }
-        let start: Bool = stateLock.withLock {
+        let pendingJob: Job? = stateLock.withLock {
+            // Supersede any older frame held for backlog so retryHeldFrame() cannot
+            // later submit a stale frame out of order after this newer one.
+            let staleHeld = heldForBacklog
+            heldForBacklog = nil
+            let effectiveJob = job.forcing(staleHeld?.job.force ?? false)
             if submitting || inFlightGPU >= 2 {
                 let replaced = waitingSubmit
-                waitingSubmit = (job.forcing(replaced?.job.force ?? false), presentationTime)
+                waitingSubmit = (effectiveJob.forcing(replaced?.job.force ?? false), presentationTime)
                 if replaced != nil { stats.coalesced() }
-                return false
+                return nil
             }
             submitting = true
-            return true
+            return effectiveJob
         }
-        guard start else { return }
-        submitQueue.async { [weak self] in self?.drainSubmits(job, presentationTime) }
+        guard let pendingJob else { return }
+        submitQueue.async { [weak self] in self?.drainSubmits(pendingJob, presentationTime) }
     }
 
     /// Polls every 4 ms (a quarter frame) until the send queue has room, then
@@ -540,10 +554,10 @@ final class VideoEncoder: @unchecked Sendable {
     /// window drags) stay on 4:2:0; smaller updates encode on the 4:4:4 lane
     /// at p50 ~16 ms, p95 ~24 ms (measured).
     private static let motionDirtyShare = 0.1
-    private static let cursorWindowNanos: UInt64 = 300_000_000
-    /// Typing cadence is ~150-300 ms per key; 0.5 s keeps a typing burst on the
-    /// fast lane and refines to 4:4:4 once it pauses (no lane flapping).
-    private static let inputWindowNanos: UInt64 = 500_000_000
+    private static let cursorWindowNanos: UInt64 = 200_000_000
+    /// Typing cadence is ~150-300 ms per key; 320 ms keeps rapid typing on the
+    /// fast 4:2:0 lane while sharpening to 4:4:4 10-bit promptly once typing pauses.
+    private static let inputWindowNanos: UInt64 = 320_000_000
 
     /// Called for every input event the iPad sends.
     func noteInput() {
@@ -774,10 +788,10 @@ final class VideoEncoder: @unchecked Sendable {
             if job.force { requestKeyframe() }
             return
         }
-        // HEVC 4:4:4 rejects MaxFrameDelayCount=0 (-12900) and can hold 1 frame in its
-        // lookahead buffer (100+ ms latency on low-FPS typing/clicks). Complete immediately
-        // on encodeQueue so the last frame of a burst is delivered without waiting for new capture.
-        if lane.label.hasPrefix("4:4:4") {
+        // Apple Silicon HEVC standard RC rejects MaxFrameDelayCount=0 (-12900) and can hold
+        // 1 frame in its lookahead buffer (100+ ms latency on low-FPS typing/clicks). Complete
+        // immediately on encodeQueue so the last frame of a burst is delivered without waiting.
+        if codec == .hevc {
             VTCompressionSessionCompleteFrames(lane.session, untilPresentationTimeStamp: presentationTime)
         }
     }
@@ -787,9 +801,9 @@ final class VideoEncoder: @unchecked Sendable {
     /// quality the rate controller gave it mid-motion. Re-encode the still frame
     /// a few times so it converges to full quality. In hybrid mode the first
     /// refinement switches to the 4:4:4 lane with a keyframe.
-    /// First step 0.5 s (was 0.1, BUG-036): an animation at ~10 fps has 100 ms
-    /// gaps, and a 0.1 s switch flipped lanes (with a keyframe) on every frame.
-    private static let refinementDelays: [Double] = [0.5, 0.75, 1.2]
+    /// First step 0.18 s: safely above 10 fps (100 ms) animation gaps so lanes do not
+    /// flap, while snapping still text to 4:4:4 10-bit nearly 3x faster than 0.5 s.
+    private static let refinementDelays: [Double] = [0.18, 0.45, 0.9]
 
     private func scheduleRefinement(step: Int) {
         guard step < Self.refinementDelays.count else { return }
@@ -829,7 +843,12 @@ final class VideoEncoder: @unchecked Sendable {
         defer { submitLock.unlock() }
         motion.invalidate()
         still?.invalidate()
-        stateLock.withLock { lastSource = nil }
+        stateLock.withLock {
+            lastSource = nil
+            waitingSubmit = nil
+            heldForBacklog = nil
+            pendingEncode = nil
+        }
     }
 }
 
@@ -844,6 +863,24 @@ private final class LaneStats: @unchecked Sendable {
     private var reasons: [String: Int] = [:]
     private var switches = 0
     private var windowStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+    private var lastEncodedNanos: UInt64 = 0
+    private var cachedSummary: (fps: Double, encodeP50Ms: Double) = (0, 0)
+
+    func currentSummary() -> (fps: Double, encodeP50Ms: Double) {
+        lock.withLock {
+            let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            if lastEncodedNanos == 0 || now &- lastEncodedNanos > 2_000_000_000 {
+                return (0, cachedSummary.encodeP50Ms)
+            }
+            let all = latencies.values.flatMap { $0 }
+            if all.count >= 5 {
+                let elapsed = max(Double(now &- windowStart) / 1e9, 0.1)
+                let sorted = all.sorted()
+                return (Double(all.count) / elapsed, sorted[sorted.count / 2])
+            }
+            return cachedSummary
+        }
+    }
 
     func frame(dirty share: Double, motion: Bool, reason: String) {
         lock.withLock {
@@ -864,7 +901,9 @@ private final class LaneStats: @unchecked Sendable {
     func coalesced() { lock.withLock { replaced += 1 } } // leaf lock, like laneSwitch
 
     func encoded(label: String, nanos: UInt64, bytes count: Int) {
+        let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         lock.withLock {
+            lastEncodedNanos = now
             latencies[label, default: []].append(Double(nanos) / 1e6)
             bytes[label, default: 0] += count
         }
@@ -874,15 +913,23 @@ private final class LaneStats: @unchecked Sendable {
         let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         let snapshot: (latencies: [String: [Double]], bytes: [String: Int], dirty: [Double],
                        conversions: [Double], motionFrames: Int, switches: Int,
-                       reasons: [String: Int], replaced: Int)? = lock.withLock {
-            guard now &- windowStart >= 5_000_000_000 else { return nil }
+                       reasons: [String: Int], replaced: Int, elapsedSec: Double)? = lock.withLock {
+            let elapsedNanos = now &- windowStart
+            guard elapsedNanos >= 5_000_000_000 else { return nil }
+            let elapsedSec = max(Double(elapsedNanos) / 1e9, 0.1)
             windowStart = now
-            let snap = (latencies, bytes, dirty, conversions, motionFrames, switches, reasons, replaced)
+            let snap = (latencies, bytes, dirty, conversions, motionFrames, switches, reasons, replaced, elapsedSec)
             latencies = [:]; bytes = [:]; dirty = []; conversions = []
             motionFrames = 0; switches = 0; reasons = [:]; replaced = 0
             return snap
         }
         guard let s = snapshot else { return }
+        let allLatencies = s.latencies.values.flatMap { $0 }.sorted()
+        if !allLatencies.isEmpty {
+            let fps = Double(allLatencies.count) / s.elapsedSec
+            let p50 = allLatencies[allLatencies.count / 2]
+            lock.withLock { cachedSummary = (fps, p50) }
+        }
         var parts: [String] = []
         for (label, values) in s.latencies.sorted(by: { $0.key < $1.key }) where !values.isEmpty {
             let sorted = values.sorted()

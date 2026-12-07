@@ -45,6 +45,15 @@ public struct AdaptiveBitrateController: Sendable {
             return Config(minMbps: 12, maxMbps: cap, initialMbps: min(30, cap))
         }
 
+        /// Direct peer-to-peer Wi-Fi (AWDL / llw): single wireless hop with lower
+        /// base RTT and higher sustained bandwidth than a 2-hop router path.
+        public static func wifiDirect(ceilingMbps: Int = 60) -> Config {
+            let cap = max(18, min(ceilingMbps, 80))
+            return Config(minMbps: 18, maxMbps: cap, initialMbps: min(40, cap),
+                          targetDelayMs: 8, highDelayMs: 35, highDelaySamples: 2,
+                          decreaseCooldown: 1.0, increaseInterval: 0.75, increaseStepMbps: 3)
+        }
+
         public static func usb(ceilingMbps: Int = 80) -> Config {
             let cap = max(30, min(ceilingMbps, 200))
             return Config(minMbps: 30, maxMbps: cap, initialMbps: cap,

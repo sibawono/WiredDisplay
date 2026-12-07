@@ -194,11 +194,11 @@ screen is the Mac display.
 
 ## Install
 
-### Download from GitHub Releases (easiest — includes SignRelay)
+### Download from GitHub Releases (easiest, includes SignRelay)
 
 Download the latest release assets from [Releases](https://github.com/sibawono/WiredDisplay/releases):
-- **`WiredDisplay-<version>.dmg`** — contains `WiredDisplayHost.app` (Mac host), **`SignRelay.app`** (bundled iPad sideloader). The app carries the optional audio driver and Touch ID / Face ID modules, and installs them from its menu bar panel.
-- **`WiredDisplay-<version>.ipa`** — the iPad app.
+- **`WiredDisplay-<version>.dmg`**: contains `WiredDisplayHost.app` (Mac host) and **`SignRelay.app`** (bundled iPad sideloader). The app carries the optional audio driver and Touch ID / Face ID modules, and installs them from its menu bar panel.
+- **`WiredDisplay-<version>.ipa`**: the iPad app.
 
 #### 1. Install on Mac
 1. Open `WiredDisplay-<version>.dmg` and drag **`WiredDisplayHost.app`** and **`SignRelay.app`** into `/Applications`.

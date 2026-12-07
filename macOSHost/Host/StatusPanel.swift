@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+@preconcurrency import UserNotifications
 import WDHostCore
 import WDTransport
 
@@ -40,6 +41,19 @@ struct PanelSnapshot {
     var displaySpace: VirtualDisplayController.Space?
     var canChangeDisplaySpace = false
     var displaySpaceError = false
+    var isExtendedDisplay = false
+    var displayPosition: DisplayPosition?
+    var iPadBatteryLevel: Int?
+    var iPadBatteryCharging = false
+    var transportLabel: String?
+    var liveFPS: Double = 0
+    var liveEncodeP50Ms: Double = 0
+    var liveRTTMs: Double?
+    var liveBitrateMbps: Int?
+    var videoDropped = 0
+    var fileTransferStatus: String?
+    var fileTransferProgress: Double?
+    var lastReceivedFileURL: URL?
     var pixels: String?
     var encoding: String?
     var liveTelemetry: String?
@@ -98,6 +112,11 @@ struct PanelSnapshot {
 
 struct PanelActions {
     var setDisplaySpace: (VirtualDisplayController.Space) -> Void = { _ in }
+    var setDisplayPosition: (DisplayPosition) -> Void = { _ in }
+    var sendFileToiPad: () -> Void = {}
+    var revealReceivedFile: (URL) -> Void = { _ in }
+    var openDownloadsFolder: () -> Void = {}
+    var copyDiagnostics: () -> Void = {}
     var setBrightness: (Float) -> Void = { _ in }
     var setQuality: (QualityPreset) -> Void = { _ in }
     var resetDecodeLimits: () -> Void = {}
@@ -148,7 +167,7 @@ struct PanelActions {
 @MainActor
 final class PanelModel: ObservableObject {
     enum Tab: String, CaseIterable, Identifiable {
-        case display, input, audio, camera, security, general
+        case display, input, audio, camera, files, security, general
         var id: String { rawValue }
         var symbol: String {
             switch self {
@@ -156,6 +175,7 @@ final class PanelModel: ObservableObject {
             case .input: return "keyboard"
             case .audio: return "speaker.wave.2"
             case .camera: return "video"
+            case .files: return "paperplane"
             case .security: return "touchid"
             case .general: return "gearshape"
             }
@@ -166,6 +186,7 @@ final class PanelModel: ObservableObject {
             case .input: return "Input"
             case .audio: return "Audio"
             case .camera: return "Camera"
+            case .files: return "Files"
             case .security: return "Touch ID & Security"
             case .general: return "General"
             }
@@ -186,6 +207,7 @@ struct StatusPanelView: View {
     @State private var showLocalAuthDetails = false
     @State private var copiedSSHKey = false
     @State private var copiedSSHSock = false
+    @State private var copiedDiagnostics = false
 
     private var s: PanelSnapshot { model.snapshot }
 
@@ -238,6 +260,36 @@ struct StatusPanelView: View {
         return NSApp?.applicationIconImage ?? NSImage(named: NSImage.applicationIconName) ?? NSImage()
     }
 
+    private static func batterySymbol(level: Int, charging: Bool) -> String {
+        if charging { return "battery.100percent.bolt" }
+        switch level {
+        case ..<15: return "battery.0percent"
+        case ..<35: return "battery.25percent"
+        case ..<65: return "battery.50percent"
+        case ..<90: return "battery.75percent"
+        default: return "battery.100percent"
+        }
+    }
+
+    private static func batteryColor(level: Int, charging: Bool) -> Color {
+        if charging { return .green }
+        if level <= 20 { return .orange }
+        return .primary.opacity(0.8)
+    }
+
+    private func diagnosticMetric(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(label)
+                .font(.system(size: 10))
+                .foregroundStyle(Color.caption)
+            Text(value)
+                .font(.system(size: 11.5, weight: .semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private var header: some View {
         HStack(spacing: 12) {
             Image(nsImage: headerAppIcon(for: s.connectionVisual))
@@ -266,6 +318,19 @@ struct StatusPanelView: View {
                 }
             }
             Spacer(minLength: 0)
+            if let level = s.iPadBatteryLevel {
+                HStack(spacing: 4) {
+                    Image(systemName: Self.batterySymbol(level: level, charging: s.iPadBatteryCharging))
+                        .font(.system(size: 13))
+                        .foregroundStyle(Self.batteryColor(level: level, charging: s.iPadBatteryCharging))
+                    Text("\(level)%")
+                        .font(.system(size: 11, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.caption)
+                }
+                .help(s.iPadBatteryCharging ? "iPad battery \(level)% (Charging)" : "iPad battery \(level)%")
+                .accessibilityLabel(s.iPadBatteryCharging ? "iPad battery \(level) percent, charging" : "iPad battery \(level) percent")
+            }
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
         .modifier(HeaderStatusGlass(visual: s.connectionVisual))
@@ -282,9 +347,9 @@ struct StatusPanelView: View {
                 let focused = focusedTab == tab
                 Button { model.tab = tab } label: {
                     Image(systemName: tab.symbol)
-                        .font(.system(size: 14.5, weight: selected ? .semibold : .regular))
+                        .font(.system(size: 14, weight: selected ? .semibold : .regular))
                         .foregroundStyle(Color.primary.opacity(selected ? 1 : (hovered ? 0.9 : 0.7)))
-                        .frame(width: 48, height: 30)
+                        .frame(width: 40, height: 30)
                         .background {
                             if selected {
                                 GlassPlate()
@@ -323,6 +388,7 @@ struct StatusPanelView: View {
         case .input: inputTab
         case .audio: audioTab
         case .camera: cameraTab
+        case .files: filesTab
         case .security: securityTab
         case .general: generalTab
         }
@@ -357,6 +423,27 @@ struct StatusPanelView: View {
                     .accessibilityLabel("Display space")
                     if s.displaySpaceError {
                         Text("Couldn’t change display space.").font(.system(size: 11)).foregroundStyle(Color.caption)
+                    }
+                    if s.isExtendedDisplay {
+                        CardDivider()
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Position relative to main display")
+                                .font(.system(size: 11, weight: .semibold))
+                            NativeSegmented(
+                                segments: DisplayPosition.allCases.map { .title($0.title) },
+                                selection: Binding(
+                                    get: { s.displayPosition.flatMap { DisplayPosition.allCases.firstIndex(of: $0) } ?? -1 },
+                                    set: { index in
+                                        let positions = DisplayPosition.allCases
+                                        guard positions.indices.contains(index) else { return }
+                                        model.snapshot.displayPosition = positions[index]
+                                        model.actions.setDisplayPosition(positions[index])
+                                    }),
+                                controlSize: .regular, fontSize: 11, isEnabled: true
+                            )
+                            .frame(maxWidth: .infinity)
+                            .accessibilityLabel("Display position")
+                        }
                     }
                     if let encoding = s.encoding {
                         CardDivider()
@@ -432,7 +519,115 @@ struct StatusPanelView: View {
                            isOn: Binding(get: { s.localCursor },
                                          set: { model.snapshot.localCursor = $0; model.actions.setLocalCursor($0) }))
             }
+            if s.looksLike != nil {
+                Card {
+                    HStack {
+                        Label("Live Performance", systemImage: "gauge.with.dots.needle.67percent")
+                            .font(.system(size: 11, weight: .semibold))
+                        Spacer()
+                        Button {
+                            model.actions.copyDiagnostics()
+                            copiedDiagnostics = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                copiedDiagnostics = false
+                            }
+                        } label: {
+                            Label(copiedDiagnostics ? "Copied" : "Copy",
+                                  systemImage: copiedDiagnostics ? "checkmark" : "doc.on.doc")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    let fpsText = s.liveFPS > 0 ? String(format: "%.1f fps", s.liveFPS) : "--"
+                    let encText = s.liveEncodeP50Ms > 0 ? String(format: "%.1f ms", s.liveEncodeP50Ms) : "--"
+                    let rttText = s.liveRTTMs.map { String(format: "%.1f ms", $0) } ?? "--"
+                    let bitrateText = s.liveBitrateMbps.map { "\($0) Mb/s" } ?? "--"
+                    let columns = Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .leading), count: 3)
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+                        diagnosticMetric(label: "Transport", value: s.transportLabel ?? "--")
+                        diagnosticMetric(label: "FPS", value: fpsText)
+                        diagnosticMetric(label: "Encode", value: encText)
+                        diagnosticMetric(label: "RTT", value: rttText)
+                        diagnosticMetric(label: "Drops", value: "\(s.videoDropped)")
+                        diagnosticMetric(label: "Bitrate", value: bitrateText)
+                    }
+                }
+            }
             LinkRow(title: "Display Settings…", symbol: "arrow.up.forward.app", action: model.actions.openDisplaySettings)
+        }
+    }
+
+    private var filesTab: some View {
+        let connected = s.connectionVisual == .connected
+        return VStack(spacing: 8) {
+            Card {
+                Text("Send to iPad").font(.system(size: 11, weight: .semibold))
+                Button {
+                    model.actions.sendFileToiPad()
+                } label: {
+                    Label("Send File to iPad…", systemImage: "paperplane.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.regular)
+                .disabled(!connected)
+                if let progress = s.fileTransferProgress {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(s.fileTransferStatus ?? "Transferring…")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Color.caption)
+                                .lineLimit(1)
+                            Spacer()
+                            Text("\(Int((progress * 100).rounded()))%")
+                                .font(.system(size: 11, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(Color.caption)
+                        }
+                        ProgressView(value: progress, total: 1.0)
+                            .progressViewStyle(.linear)
+                            .controlSize(.small)
+                    }
+                } else if let status = s.fileTransferStatus {
+                    let isSuccess = status.hasPrefix("Sent ") || status.hasPrefix("Saved ")
+                    Label {
+                        Text(status)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.caption)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: isSuccess ? "checkmark.circle.fill" : "info.circle")
+                            .font(.system(size: 11))
+                            .foregroundStyle(isSuccess ? Color.green : Color.secondary)
+                    }
+                } else {
+                    Text(connected
+                         ? "Send any file up to 100 MB directly over the encrypted link."
+                         : "Connect an iPad to send and receive files.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Card {
+                Text("Received from iPad").font(.system(size: 11, weight: .semibold))
+                if let url = s.lastReceivedFileURL {
+                    HStack(spacing: 8) {
+                        InfoLine(symbol: "doc.fill", title: url.lastPathComponent,
+                                 detail: "Saved in Downloads/WiredDisplay")
+                        Spacer(minLength: 4)
+                        Button("Reveal") {
+                            model.actions.revealReceivedFile(url)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                } else {
+                    InfoLine(symbol: "tray", title: "No files received yet",
+                             detail: "Files and photos sent from your iPad save to ~/Downloads/WiredDisplay")
+                }
+            }
+            LinkRow(title: "Open Downloads/WiredDisplay…", symbol: "folder", action: model.actions.openDownloadsFolder)
         }
     }
 
@@ -901,7 +1096,7 @@ struct StatusPanelView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .foregroundStyle(s.paired.isEmpty ? Color.secondary : Color.red)
+                .foregroundStyle(s.paired.isEmpty ? Color.secondary : Color.destructiveText)
                 .disabled(s.paired.isEmpty)
             }
         }
@@ -978,7 +1173,6 @@ struct StatusPanelView: View {
                 PermissionLine(name: "Accessibility", purpose: "Input from the iPad and the brightness keys",
                                granted: s.accessibility, action: model.actions.openAccessibility)
             }
-            LinkRow(title: "Setup Assistant…", symbol: "sparkles", action: model.actions.openSetupAssistant)
             Card {
                 ToggleLine(title: "Keep the display on",
                            detail: s.keepDisplayAwake ? "The Mac's displays stay on while the iPad is connected"
@@ -999,6 +1193,7 @@ struct StatusPanelView: View {
                                          set: { model.snapshot.openAtLogin = $0; model.actions.setOpenAtLogin($0) }))
             }
             updatesCard(s)
+            LinkRow(title: "Setup Assistant…", symbol: "checklist", action: model.actions.openSetupAssistant)
         }
     }
 
@@ -1078,6 +1273,13 @@ struct StatusPanelView: View {
 extension Color {
     /// Secondary text on the section cards: measured at least 4.5:1 in light and dark.
     static let caption = Color.primary.opacity(0.82)
+    /// WCAG AA destructive text on bordered buttons (4.81:1 light, 4.94:1 dark).
+    static let destructiveText = Color(nsColor: NSColor(name: nil) { appearance in
+        switch appearance.bestMatch(from: [.aqua, .darkAqua]) {
+        case .darkAqua?: return NSColor(red: 1.0, green: 0.412, blue: 0.380, alpha: 1)    // #ff6961
+        default:         return NSColor(red: 0.784, green: 0.118, blue: 0.118, alpha: 1) // #c81e1e
+        }
+    })
 }
 
 private struct Card<Content: View>: View {
@@ -1225,24 +1427,41 @@ private struct ShortcutLine: View {
     }
 }
 
-/// macOS 27 kit "Buttons" (push, content area): AppKit's own bordered
-/// button, stretched to the width it is given.
+/// Utility panel action row: uses the same frosted section surface as Card so it blends
+/// naturally in both Light and Dark Mode instead of flashing as a bright pill.
 private struct LinkRow: View {
     let title: String
     let symbol: String
     let action: () -> Void
+    @State private var hovered = false
 
     var body: some View {
         Button(action: action) {
-            HStack {
-                Text(title)
-                Spacer()
+            HStack(spacing: 8) {
                 Image(systemName: symbol)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18)
+                Text(title)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(.primary)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
             .frame(maxWidth: .infinity)
+            .groupBox()
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(hovered ? Color.primary.opacity(0.06) : Color.clear)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .buttonStyle(.bordered)
-        .controlSize(.large)
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
     }
 }
 
@@ -1266,7 +1485,6 @@ extension QualityPreset {
         case .balanced: return "circle.lefthalf.filled"
         case .pro: return "bolt.fill" // lowest latency
         case .ultra: return "square.grid.3x3.fill" // every pixel keeps its own colour sample
-        case .highColor: return "paintpalette.fill"
         }
     }
     var shortTitle: String { title }
@@ -1275,7 +1493,6 @@ extension QualityPreset {
         case .balanced: return "Hybrid · 10-bit"
         case .pro: return "4:2:0 · 10-bit"
         case .ultra: return "4:4:4 · 10-bit"
-        case .highColor: return "4:4:4 · 8-bit"
         }
     }
 }
@@ -1471,5 +1688,73 @@ private struct SectionBackground: ViewModifier {
                     lineWidth: contrast == .increased ? 1 : 0.5
                 ))
         }
+    }
+}
+
+/// Native macOS Notification Center presenter for Quick File Send completion & errors.
+@MainActor
+final class FileTransferNotifier: NSObject, UNUserNotificationCenterDelegate {
+    private nonisolated static let receivedCategoryID = "WD_FILE_RECEIVED"
+    private nonisolated static let revealActionID = "WD_REVEAL_FILE"
+    private var configured = false
+
+    private var isAppBundle: Bool {
+        Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
+    }
+
+    func prepare() {
+        guard isAppBundle, !configured else { return }
+        configured = true
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        let reveal = UNNotificationAction(identifier: Self.revealActionID, title: "Reveal in Finder", options: [.foreground])
+        let category = UNNotificationCategory(identifier: Self.receivedCategoryID, actions: [reveal], intentIdentifiers: [], options: [])
+        center.setNotificationCategories([category])
+    }
+
+    func notify(title: String, detail: String?, progress: Double?, url: URL?) {
+        // Live progress is shown inside the Files tab; only post native Notification Center banners on completion/error.
+        guard progress == nil, isAppBundle else { return }
+        prepare()
+        let center = UNUserNotificationCenter.current()
+        let cleanTitle = title.replacingOccurrences(of: " ✓", with: "")
+        let bodyText = detail ?? (url != nil ? "Saved to Downloads/WiredDisplay" : "")
+        let filePath = url?.path
+        let categoryID = Self.receivedCategoryID
+        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            guard granted else { return }
+            let content = UNMutableNotificationContent()
+            content.title = cleanTitle
+            content.body = bodyText
+            content.sound = .default
+            if let filePath {
+                content.userInfo = ["filePath": filePath]
+                content.categoryIdentifier = categoryID
+            }
+            let req = UNNotificationRequest(identifier: "wd-file-\(UUID().uuidString)", content: content, trigger: nil)
+            UNUserNotificationCenter.current().add(req)
+        }
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        if let path = response.notification.request.content.userInfo["filePath"] as? String {
+            let url = URL(fileURLWithPath: path)
+            DispatchQueue.main.async {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
+        }
+        completionHandler()
     }
 }

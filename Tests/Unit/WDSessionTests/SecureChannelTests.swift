@@ -504,4 +504,32 @@ final class CursorMessageTests: XCTestCase {
         XCTAssertThrowsError(try SessionCodec.decodeControl(SessionCodec.encode(.volume(level: 1.5, muted: false))))
         XCTAssertThrowsError(try SessionCodec.decodeControl(SessionCodec.encode(.volume(level: .nan, muted: false))))
     }
+
+    func testBatteryAndFileTransferMessagesRoundTrip() throws {
+        let battery: ControlMessage = .batteryStatus(level: 84, charging: true)
+        XCTAssertEqual(try SessionCodec.decodeControl(SessionCodec.encode(battery)), battery)
+        XCTAssertThrowsError(try SessionCodec.decodeControl(SessionCodec.encode(.batteryStatus(level: 101, charging: false))))
+
+        let start: ControlMessage = .fileStart(transferID: 7, name: "report.pdf", totalBytes: 123_456)
+        XCTAssertEqual(try SessionCodec.decodeControl(SessionCodec.encode(start)), start)
+
+        let chunk: ControlMessage = .fileChunk(transferID: 7, offset: 4096, data: [1, 2, 3, 4, 5])
+        XCTAssertEqual(try SessionCodec.decodeControl(SessionCodec.encode(chunk)), chunk)
+
+        let end: ControlMessage = .fileEnd(transferID: 7, cancelled: false)
+        XCTAssertEqual(try SessionCodec.decodeControl(SessionCodec.encode(end)), end)
+
+        let ack: ControlMessage = .fileAck(transferID: 7, accepted: true, message: "Saved report.pdf")
+        XCTAssertEqual(try SessionCodec.decodeControl(SessionCodec.encode(ack)), ack)
+
+        XCTAssertEqual(FileTransferSupport.sanitizeFilename("../../etc/passwd"), "passwd")
+        XCTAssertEqual(FileTransferSupport.sanitizeFilename("   "), "WiredDisplay-File")
+        XCTAssertEqual(FileTransferSupport.sanitizeFilename(" .hidden"), "hidden")
+        let hugeExt = "a." + String(repeating: "x", count: 300)
+        XCTAssertLessThanOrEqual(FileTransferSupport.sanitizeFilename(hugeExt).utf8.count, FileTransferSupport.maxFilenameBytes)
+        XCTAssertThrowsError(try SessionCodec.decodeControl(
+            SessionCodec.encode(.fileChunk(transferID: 7, offset: FileTransferSupport.maxFileBytes, data: [1]))
+        ))
+        XCTAssertLessThanOrEqual(SessionConstants.maxClipboardBytes, 65_517)
+    }
 }

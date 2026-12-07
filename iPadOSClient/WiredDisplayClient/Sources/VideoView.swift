@@ -166,6 +166,12 @@ final class VideoView: UIView, UIPointerInteractionDelegate, UIGestureRecognizer
     static let pencilActionKey = "pencilAction"
     var pencilAction: PencilAction = UserDefaults.standard.string(forKey: VideoView.pencilActionKey)
         .flatMap(PencilAction.init(rawValue:)) ?? .rightClick
+    static let remapControlShortcutsKey = "remapControlShortcuts"
+    var remapControlShortcuts: Bool = UserDefaults.standard.object(forKey: VideoView.remapControlShortcutsKey) as? Bool ?? true {
+        didSet {
+            if !remapControlShortcuts { shortcuts.reset() }
+        }
+    }
 
     /// Apple Pencil touch in progress (direct click/drag/draw, no hold delay).
     private var pencilTouch: UITouch?
@@ -392,7 +398,7 @@ final class VideoView: UIView, UIPointerInteractionDelegate, UIGestureRecognizer
             heldKeys.insert(usage)
             // Caps Lock travels as a state ("now on/off"), not a press.
             guard usage != KeyMap.capsLockUsage else { emit(capsLock.key(usage: usage, down: true)); continue }
-            emit(shortcuts.key(usage: usage, down: true))
+            emit(remapControlShortcuts ? shortcuts.key(usage: usage, down: true) : [.key(usage: usage, down: true)])
         }
         if !unhandled.isEmpty { super.pressesBegan(unhandled, with: event) }
     }
@@ -414,7 +420,7 @@ final class VideoView: UIView, UIPointerInteractionDelegate, UIGestureRecognizer
             }
             let usage = UInt16(clamping: key.keyCode.rawValue)
             if usage == KeyMap.capsLockUsage { continue } // only the press toggles
-            emit(shortcuts.key(usage: usage, down: false))
+            emit(remapControlShortcuts ? shortcuts.key(usage: usage, down: false) : [.key(usage: usage, down: false)])
         }
         guard !unhandled.isEmpty else { return }
         if cancelled { super.pressesCancelled(unhandled, with: event) } else { super.pressesEnded(unhandled, with: event) }
@@ -871,12 +877,11 @@ private final class SoftKeyboardInputView: UIView, UIKeyInput {
     @objc private func dismissTapped() {
         clearStickyModifiers()
         _ = resignFirstResponder()
+        onDismiss?()
     }
 
     override func resignFirstResponder() -> Bool {
         clearStickyModifiers()
-        let resigned = super.resignFirstResponder()
-        if resigned { onDismiss?() }
-        return resigned
+        return super.resignFirstResponder()
     }
 }

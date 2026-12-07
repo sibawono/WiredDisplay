@@ -1,4 +1,6 @@
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 // Presentation for the iPad app. SwiftUI on plain values (UIKit only for font metrics, no
 // session objects), so every state can be rendered and reviewed on its own.
@@ -67,6 +69,10 @@ enum Brand {
     static let signal = adaptive(
         dark: UIColor(red: 0.259, green: 0.741, blue: 1.0, alpha: 1),          // #42bdff
         light: UIColor(red: 0.000, green: 0.431, blue: 0.816, alpha: 1)        // #006ed0
+    )
+    static let warn = adaptive(
+        dark: UIColor(red: 1.0, green: 0.702, blue: 0.251, alpha: 1),          // #ffb340 (10.16:1 on #11161f)
+        light: UIColor(red: 0.600, green: 0.329, blue: 0.000, alpha: 1)        // #995400 (5.34:1 on #f2f6fb)
     )
     static let laneAudio = Color(red: 0.749, green: 0.353, blue: 0.949)
     static let laneInput = Color(red: 0.188, green: 0.820, blue: 0.345)
@@ -445,7 +451,7 @@ struct StatusScreen: View {
                         if let note {
                             Text(note)
                                 .font(.wd(13))
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(Brand.warn)
                                 .multilineTextAlignment(.center)
                                 .frame(maxWidth: 600)
                         }
@@ -469,7 +475,7 @@ struct StatusScreen: View {
                             Button {
                                 showWhatsNew = true
                             } label: {
-                                Label("What’s New", systemImage: "sparkles")
+                                Label("What’s New", systemImage: "list.bullet.rectangle")
                                     .font(.wd(14, weight: .medium))
                                     .foregroundStyle(Brand.soft)
                                     .padding(.horizontal, 18)
@@ -764,7 +770,7 @@ private struct OnboardingView: View {
                     .clipped()
                     .ignoresSafeArea()
 
-                // Seamless editorial bottom fade scrim (matches Apple Freeform / Creator Studio Welcome)
+                // Bottom fade scrim for legibility over the hero photo
                 LinearGradient(
                     stops: [
                         .init(color: surface.opacity(0.0), location: 0.32),
@@ -831,7 +837,7 @@ private struct OnboardingView: View {
     }
 }
 
-// MARK: - What's New Sheet (Apple Freeform style)
+// MARK: - What's New Sheet
 
 struct WhatsNewSheet: View {
     let version: String
@@ -848,7 +854,7 @@ struct WhatsNewSheet: View {
     private let items: [FeatureItem] = [
         FeatureItem(
             id: "glass",
-            symbol: "sparkles",
+            symbol: "square.stack.3d.up",
             title: "Liquid Glass & Live Status Icons",
             detail: "Native Liquid Glass controls and custom status icons that reflect your live Mac connection."
         ),
@@ -1243,9 +1249,25 @@ enum QuickAction: String, CaseIterable, Identifiable {
     }
 }
 
+/// File-backed `Transferable` for `PhotosPicker` so large photos/videos stream from disk
+/// instead of materializing 100+ MB into RAM (`Data.self`) and risking Jetsam OOM.
+private struct PickedMediaFile: Transferable {
+    let url: URL
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .item) { received in
+            let ext = received.file.pathExtension
+            let name = ext.isEmpty ? UUID().uuidString : "\(UUID().uuidString).\(ext)"
+            let dest = FileManager.default.temporaryDirectory.appendingPathComponent("wd-pick-\(name)")
+            try? FileManager.default.removeItem(at: dest)
+            try FileManager.default.copyItem(at: received.file, to: dest)
+            return Self(url: dest)
+        }
+    }
+}
+
 struct ControlsContent: View {
     enum Tab: String, CaseIterable, Identifiable {
-        case display, audio, camera, input, more
+        case display, audio, camera, input, files, more
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -1253,6 +1275,7 @@ struct ControlsContent: View {
             case .audio: return "Audio"
             case .camera: return "Camera"
             case .input: return "Input"
+            case .files: return "Files"
             case .more: return "More"
             }
         }
@@ -1262,6 +1285,7 @@ struct ControlsContent: View {
             case .audio: return "speaker.wave.2"
             case .camera: return "video"
             case .input: return "pencil.and.scribble"
+            case .files: return "paperplane"
             case .more: return "gearshape"
             }
         }
@@ -1280,6 +1304,7 @@ struct ControlsContent: View {
     @Binding var macVolume: Double
     @Binding var macMuted: Bool
     @Binding var smoothGradients: Bool
+    @Binding var remapControlShortcuts: Bool
     var metalRenderer: Binding<Bool>? = nil
     @Binding var pencilAction: PencilAction
     var quickAction: (QuickAction) -> Void = { _ in }
@@ -1288,6 +1313,12 @@ struct ControlsContent: View {
     let pairedMacs: [PairedMacRow]
     let forgetPaired: () -> Void
     var onBiometricKeyChanged: ([UInt8]) -> Void = { _ in }
+    var fileTransferStatus: String? = nil
+    var fileTransferProgress: Double? = nil
+    var lastReceivedFileURL: URL? = nil
+    var onSendFile: (URL) -> Void = { _ in }
+    var onSendTempFile: (URL, String) -> Void = { _, _ in }
+    var onFileError: (String) -> Void = { _ in }
     let reconnect: () -> Void
     var close: () -> Void = {}
     var device: DeviceInfo? = nil
@@ -1302,15 +1333,17 @@ struct ControlsContent: View {
     @State private var confirmRemoveBiometric = false
     @State private var showGestures = false
     @State private var showShortcuts = false
+    @State private var showFileImporter = false
+    @State private var selectedPhoto: PhotosPickerItem? = nil
     @State private var biometricFingerprint: String? = BiometricAuthKey.publicKey().map(BiometricAuthKey.fingerprint(of:))
     @State private var biometricError: String? = nil
 
-    private static let qualityTitles = ["Balanced", "Pro", "Ultra", "High"]
+    private static let photoDateFormatter = ISO8601DateFormatter()
+    private static let qualityTitles = ["Balanced", "Pro", "Ultra"]
     private static let qualityDetails = [
         "4:2:0 while moving, 4:4:4 when still · 10-bit",
-        "Lowest latency 4:2:0 · 10-bit",
-        "Sharpest 4:4:4 colour · 10-bit",
-        "High Color: full 4:4:4 colour · 8-bit",
+        "Lowest latency 4:2:0, zero lane switches · 10-bit",
+        "1:1 4:4:4 colour on every frame · 10-bit",
     ]
 
     var body: some View {
@@ -1330,6 +1363,7 @@ struct ControlsContent: View {
                     case .audio: audioTab
                     case .camera: cameraTab
                     case .input: inputTab
+                    case .files: filesTab
                     case .more: moreTab
                     }
                 }
@@ -1389,6 +1423,15 @@ struct ControlsContent: View {
     }
 
     private var tabBar: some View {
+        ViewThatFits(in: .horizontal) {
+            tabBarRow(minWidth: 48, flexible: true)
+            ScrollView(.horizontal, showsIndicators: false) {
+                tabBarRow(minWidth: 54, flexible: false)
+            }
+        }
+    }
+
+    private func tabBarRow(minWidth: CGFloat, flexible: Bool) -> some View {
         HStack(spacing: 6) {
             ForEach(Tab.allCases) { item in
                 let selected = tab == item
@@ -1401,8 +1444,9 @@ struct ControlsContent: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                     }
-                    .foregroundStyle(selected ? (isDark ? Color.white : Brand.blue) : Color.primary.opacity(0.68))
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .foregroundStyle(selected ? (isDark ? Color.white : Brand.deepBlue) : Color.primary.opacity(0.68))
+                    .frame(minWidth: minWidth, maxWidth: flexible ? .infinity : nil, minHeight: 44)
+                    .padding(.horizontal, flexible ? 2 : 6)
                     .padding(.vertical, 6)
                     .background(
                         selected
@@ -1448,7 +1492,7 @@ struct ControlsContent: View {
                         InfoRow(symbol: "dial.medium", title: detail, value: nil, secondary: true)
                     }
                     if summary.streaming {
-                        let fpsText = summary.liveFPS > 0 ? "\(summary.liveFPS) fps" : "—"
+                        let fpsText = summary.liveFPS > 0 ? "\(summary.liveFPS) fps" : "--"
                         let latText = summary.liveLatencyMs.map { String(format: " · %.1f ms", $0) } ?? ""
                         InfoRow(symbol: "speedometer", title: "Live stream",
                                 value: "\(fpsText)\(latText)", secondary: true)
@@ -1538,7 +1582,7 @@ struct ControlsContent: View {
                         .disabled(!summary.streaming)
                     Text(macMuted ? "Mute" : "\(Int((macVolume * 100).rounded()))%")
                         .font(.caption.monospacedDigit())
-                        .foregroundStyle(macMuted ? .orange : Brand.secondaryText)
+                        .foregroundStyle(macMuted ? Brand.warn : Brand.secondaryText)
                         .frame(width: 36, alignment: .trailing)
                 }
             }
@@ -1549,15 +1593,15 @@ struct ControlsContent: View {
                 ToggleRow(symbol: "mic.fill", title: "iPad microphone to Mac",
                           detail: "Uses echo cancellation while active.", isOn: $microphone)
                 if microphone {
-                    Label("Live: choose “iPad Microphone” on the Mac", systemImage: "waveform")
+                    Label("Mic on: select “iPad Microphone” in macOS Sound settings", systemImage: "waveform")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Brand.secondaryText)
                         .padding(.leading, 34)
                 }
                 if let error = summary.lastError, !error.isEmpty {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Brand.warn)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 2)
                 }
@@ -1591,7 +1635,7 @@ struct ControlsContent: View {
                 if let error = summary.lastError, !error.isEmpty {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Brand.warn)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 2)
                 }
@@ -1611,7 +1655,7 @@ struct ControlsContent: View {
                 Button(action: showKeyboard) {
                     Label("Show Keyboard", systemImage: "keyboard.fill")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(isDark ? Color.white : Brand.blue)
+                        .foregroundStyle(isDark ? Color.white : Brand.deepBlue)
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .background(Brand.blue.opacity(isDark ? 0.28 : 0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -1684,6 +1728,10 @@ struct ControlsContent: View {
                 }
             }
             card {
+                ToggleRow(symbol: "command", title: "Control as Command shortcuts",
+                          detail: "Remaps ⌃Tab, ⌃Space, and ⌃H to ⌘. Turn off for raw Control in Terminal or IDEs.",
+                          isOn: $remapControlShortcuts)
+                Divider().overlay(panelDivider)
                 DisclosureGroup(isExpanded: $showShortcuts) {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Use Control instead of Command for shortcuts iPadOS reserves:")
@@ -1721,6 +1769,119 @@ struct ControlsContent: View {
             Text("Requires “Allow Input from iPad” in the Mac menu bar.")
                 .font(.caption).foregroundStyle(Brand.secondaryText)
                 .padding(.horizontal, 4)
+        }
+    }
+
+    private var filesTab: some View {
+        Group {
+            card("Send to Mac") {
+                HStack(spacing: 10) {
+                    Button { showFileImporter = true } label: {
+                        Label("File…", systemImage: "doc.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(isDark ? Color.white : Brand.deepBlue)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(Brand.blue.opacity(isDark ? 0.28 : 0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .strokeBorder(Brand.blue.opacity(isDark ? 0.60 : 0.35), lineWidth: 0.75))
+                    }
+                    .buttonStyle(PressedScaleButtonStyle())
+                    .disabled(!summary.streaming)
+                    .opacity(summary.streaming ? 1 : 0.45)
+                    .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item]) { result in
+                        if case .success(let url) = result {
+                            onSendFile(url)
+                        }
+                    }
+
+                    PhotosPicker(selection: $selectedPhoto, matching: .any(of: [.images, .videos])) {
+                        Label("Photos…", systemImage: "photo.on.rectangle.angled")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(isDark ? Color.white : Brand.deepBlue)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(Brand.blue.opacity(isDark ? 0.28 : 0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .strokeBorder(Brand.blue.opacity(isDark ? 0.60 : 0.35), lineWidth: 0.75))
+                    }
+                    .buttonStyle(PressedScaleButtonStyle())
+                    .disabled(!summary.streaming)
+                    .opacity(summary.streaming ? 1 : 0.45)
+                    .onChange(of: selectedPhoto) { _, item in
+                        guard let item else { return }
+                        Task {
+                            defer { selectedPhoto = nil }
+                            do {
+                                guard let picked = try await item.loadTransferable(type: PickedMediaFile.self) else {
+                                    onFileError("Could not load selected photo or video.")
+                                    return
+                                }
+                                let ext = picked.url.pathExtension.isEmpty
+                                    ? (item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg")
+                                    : picked.url.pathExtension
+                                let stamp = Self.photoDateFormatter.string(from: Date())
+                                    .replacingOccurrences(of: ":", with: "-")
+                                    .replacingOccurrences(of: "T", with: "_")
+                                    .replacingOccurrences(of: "Z", with: "")
+                                let isVideo = item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) })
+                                let prefix = isVideo ? "Video" : "Photo"
+                                onSendTempFile(picked.url, "\(prefix)-\(stamp).\(ext)")
+                            } catch {
+                                onFileError(error.localizedDescription)
+                            }
+                        }
+                    }
+                }
+                if let progress = fileTransferProgress {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Text(fileTransferStatus ?? "Transferring…")
+                                .font(.caption)
+                                .foregroundStyle(Brand.secondaryText)
+                                .lineLimit(1)
+                            Spacer()
+                            Text("\(Int((progress * 100).rounded()))%")
+                                .font(.caption.monospacedDigit().weight(.medium))
+                                .foregroundStyle(Brand.secondaryText)
+                        }
+                        ProgressView(value: progress, total: 1.0)
+                            .progressViewStyle(.linear)
+                            .tint(Brand.blue)
+                    }
+                } else if let status = fileTransferStatus {
+                    let isSuccess = status.hasPrefix("Sent ") || status.hasPrefix("Received ")
+                    Label {
+                        Text(status)
+                            .font(.caption)
+                            .foregroundStyle(Brand.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: isSuccess ? "checkmark.circle.fill" : "info.circle")
+                            .font(.caption)
+                            .foregroundStyle(isSuccess ? Color.green : Brand.secondaryText)
+                    }
+                } else {
+                    Text("Send files, photos, or videos up to 100 MB directly to ~/Downloads/WiredDisplay on your Mac.")
+                        .font(.caption)
+                        .foregroundStyle(Brand.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            card("Received from Mac") {
+                if let url = lastReceivedFileURL {
+                    InfoRow(symbol: "doc.fill", title: url.lastPathComponent, value: "Ready")
+                    Divider().overlay(panelDivider)
+                    ShareLink(item: url) {
+                        Label("Save / Share \(url.lastPathComponent)", systemImage: "square.and.arrow.up")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 38)
+                    }
+                } else {
+                    Text("Files sent from your Mac will appear here so you can open or save them immediately.")
+                        .font(.caption)
+                        .foregroundStyle(Brand.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
     }
 
@@ -1782,7 +1943,7 @@ struct ControlsContent: View {
                     .disabled(bioKind == .unavailable)
                 }
                 if let err = biometricError {
-                    Text(err).font(.caption).foregroundStyle(.orange)
+                    Text(err).font(.caption).foregroundStyle(Brand.warn)
                 }
             }
             card("Paired Macs") {
@@ -1848,7 +2009,7 @@ private struct StatusPill: View {
         }
         .padding(.horizontal, 8).padding(.vertical, 3)
         .background((streaming ? Color.green : Color.secondary).opacity(0.16), in: Capsule())
-        .foregroundStyle(streaming ? .green : .secondary)
+        .foregroundStyle(streaming ? Color.primary : Color.secondary)
     }
 }
 

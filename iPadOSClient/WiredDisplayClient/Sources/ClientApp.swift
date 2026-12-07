@@ -124,6 +124,15 @@ final class AppModel {
                                                    queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.reportBrightness() }
             }
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            NotificationCenter.default.addObserver(forName: UIDevice.batteryLevelDidChangeNotification, object: nil,
+                                                   queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.reportBattery() }
+            }
+            NotificationCenter.default.addObserver(forName: UIDevice.batteryStateDidChangeNotification, object: nil,
+                                                   queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.reportBattery() }
+            }
             self.session = session
             // Mac audio on the iPad speaker is on by default; the microphone is not.
             setAudio(speaker: true, microphone: false)
@@ -133,6 +142,7 @@ final class AppModel {
         }
         session?.setVideoActive(true)
         reportBrightness()
+        reportBattery()
         session?.start()
         if echoEnabled { echo.start() }
         videoView.becomeFirstResponder()
@@ -229,6 +239,14 @@ final class AppModel {
         if let applied = appliedBrightness, abs(applied - value) < 0.01 { return }
         appliedBrightness = nil
         session?.sendBrightness(value)
+    }
+
+    private func reportBattery() {
+        let dev = UIDevice.current
+        guard dev.batteryLevel >= 0 else { return }
+        let pct = UInt8(min(max(Int((dev.batteryLevel * 100).rounded()), 0), 100))
+        let charging = (dev.batteryState == .charging || dev.batteryState == .full)
+        session?.sendBatteryStatus(level: pct, charging: charging)
     }
 
     /// Sends a one-tap macOS shortcut from the iPad Input tab (works without a hardware keyboard).
@@ -387,8 +405,9 @@ struct WiredDisplayClientApp: App {
                 .onChange(of: scenePhase, initial: true) { _, phase in
                     switch phase {
                     case .active: app.activate()
+                    case .inactive: app.videoView.metalRenderer?.setBackgrounded(true)
                     case .background: app.deactivate(reason: "iPad app moved to background")
-                    default: break
+                    @unknown default: break
                     }
                 }
         }
@@ -467,89 +486,117 @@ struct RootView: View {
                     .allowsHitTesting(false)
             }
 
-            if let hud = connection.brightnessHUD {
-                BrightnessHUD(value: hud.value)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .padding(.top, 28)
-                    .transition(.opacity)
-                    .allowsHitTesting(false)
-            }
+            VStack(spacing: 10) {
+                if let hud = connection.brightnessHUD {
+                    BrightnessHUD(value: hud.value)
+                        .transition(.opacity)
+                        .allowsHitTesting(false)
+                }
 
-            if connection.phase == .streaming, let pending = connection.pendingUnlock {
-                let kind = BiometricAuthKey.biometryKind
-                HStack(spacing: 8) {
-                    Button {
-                        app.session?.approvePendingUnlock(pending)
-                    } label: {
+                if let toast = connection.fileTransferToast {
+                    VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 10) {
-                            Image(systemName: kind.symbol)
-                                .font(.wd(19, weight: .semibold))
-                                .foregroundStyle(.tint)
+                            Image(systemName: toast.kind == .progress ? "paperplane.fill" : (toast.kind == .success ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"))
+                                .font(.wd(16, weight: .semibold))
+                                .foregroundStyle(toast.kind == .progress ? Color.accentColor : (toast.kind == .success ? Color.green : Color.orange))
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(pending.service == "admin" ? "Retry \(kind.label) Admin" : "Retry \(kind.label) Unlock")
-                                    .font(.wd(14, weight: .semibold))
+                                Text(toast.title)
+                                    .font(.wd(13.5, weight: .semibold))
                                     .foregroundStyle(.white)
-                                Text("WiredDisplay · Tap on iPad")
-                                    .font(.wd(12, weight: .medium))
-                                    .foregroundStyle(.white.opacity(0.75))
+                                    .lineLimit(1)
+                                if let detail = toast.detail {
+                                    Text(detail)
+                                        .font(.wd(11.5))
+                                        .foregroundStyle(.white.opacity(0.78))
+                                        .lineLimit(1)
+                                }
                             }
+                            if let url = toast.url {
+                                ShareLink(item: url) {
+                                    Text("Share")
+                                        .font(.wd(12, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(Color.accentColor, in: Capsule())
+                                }
+                            }
+                            Button {
+                                connection.fileTransferToast = nil
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.wd(11, weight: .bold))
+                                    .foregroundStyle(.white.opacity(0.75))
+                                    .frame(width: 26, height: 26)
+                                    .background(.white.opacity(0.14), in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Dismiss")
                         }
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PressedScaleButtonStyle())
-
-                    Button {
-                        app.session?.dismissPendingUnlock()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.wd(12, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.85))
-                            .frame(width: 30, height: 30)
-                            .background(.white.opacity(0.16), in: Circle())
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PressedScaleButtonStyle())
-                    .accessibilityLabel("Dismiss")
-                }
-                .padding(.leading, 18)
-                .padding(.trailing, 4)
-                .padding(.vertical, 4)
-                .background {
-                    if reduceTransparency {
-                        Capsule().fill(Color(red: 0.11, green: 0.13, blue: 0.17))
-                    } else {
-                        Capsule().fill(.ultraThinMaterial)
-                    }
-                }
-                .overlay(Capsule().strokeBorder(.white.opacity(contrast == .increased ? 0.55 : 0.28), lineWidth: contrast == .increased ? 1.5 : 1))
-                .shadow(color: .black.opacity(0.45), radius: 16, y: 6)
-                .environment(\.colorScheme, .dark)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .padding(.top, 24)
-                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-            } else if connection.phase == .streaming, connection.macLocked, BiometricAuthKey.isEnrolled {
-                let kind = BiometricAuthKey.biometryKind
-                Button {
-                    app.session?.requestRemoteUnlock()
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: kind.symbol)
-                            .font(.wd(19, weight: .semibold))
-                            .foregroundStyle(.tint)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Unlock Mac with \(kind.label)")
-                                .font(.wd(14, weight: .semibold))
-                                .foregroundStyle(.white)
-                            Text("WiredDisplay · 1-Tap Unlock")
-                                .font(.wd(12, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.75))
+                        if let progress = toast.progress {
+                            ProgressView(value: progress, total: 1.0)
+                                .progressViewStyle(.linear)
+                                .tint(Color.accentColor)
                         }
                     }
-                    .padding(.horizontal, 18)
+                    .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .frame(minHeight: 44)
+                    .frame(maxWidth: 340)
+                    .background {
+                        if reduceTransparency {
+                            RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color(red: 0.11, green: 0.13, blue: 0.17))
+                        } else {
+                            RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.ultraThinMaterial)
+                        }
+                    }
+                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(.white.opacity(contrast == .increased ? 0.55 : 0.25), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.42), radius: 16, y: 6)
+                    .environment(\.colorScheme, .dark)
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                }
+
+                if connection.phase == .streaming, let pending = connection.pendingUnlock {
+                    let kind = BiometricAuthKey.biometryKind
+                    HStack(spacing: 8) {
+                        Button {
+                            app.session?.approvePendingUnlock(pending)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: kind.symbol)
+                                    .font(.wd(19, weight: .semibold))
+                                    .foregroundStyle(.tint)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(pending.service == "admin" ? "Retry \(kind.label) Admin" : "Retry \(kind.label) Unlock")
+                                        .font(.wd(14, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                    Text("WiredDisplay · Tap on iPad")
+                                        .font(.wd(12, weight: .medium))
+                                        .foregroundStyle(.white.opacity(0.75))
+                                }
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PressedScaleButtonStyle())
+
+                        Button {
+                            app.session?.dismissPendingUnlock()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.wd(12, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .frame(width: 30, height: 30)
+                                .background(.white.opacity(0.16), in: Circle())
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PressedScaleButtonStyle())
+                        .accessibilityLabel("Dismiss")
+                    }
+                    .padding(.leading, 18)
+                    .padding(.trailing, 4)
+                    .padding(.vertical, 4)
                     .background {
                         if reduceTransparency {
                             Capsule().fill(Color(red: 0.11, green: 0.13, blue: 0.17))
@@ -560,12 +607,45 @@ struct RootView: View {
                     .overlay(Capsule().strokeBorder(.white.opacity(contrast == .increased ? 0.55 : 0.28), lineWidth: contrast == .increased ? 1.5 : 1))
                     .shadow(color: .black.opacity(0.45), radius: 16, y: 6)
                     .environment(\.colorScheme, .dark)
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                } else if connection.phase == .streaming, connection.macLocked, BiometricAuthKey.isEnrolled {
+                    let kind = BiometricAuthKey.biometryKind
+                    Button {
+                        app.session?.requestRemoteUnlock()
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: kind.symbol)
+                                .font(.wd(19, weight: .semibold))
+                                .foregroundStyle(.tint)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Unlock Mac with \(kind.label)")
+                                    .font(.wd(14, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                Text("WiredDisplay · 1-Tap Unlock")
+                                    .font(.wd(12, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.75))
+                            }
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 10)
+                        .frame(minHeight: 44)
+                        .background {
+                            if reduceTransparency {
+                                Capsule().fill(Color(red: 0.11, green: 0.13, blue: 0.17))
+                            } else {
+                                Capsule().fill(.ultraThinMaterial)
+                            }
+                        }
+                        .overlay(Capsule().strokeBorder(.white.opacity(contrast == .increased ? 0.55 : 0.28), lineWidth: contrast == .increased ? 1.5 : 1))
+                        .shadow(color: .black.opacity(0.45), radius: 16, y: 6)
+                        .environment(\.colorScheme, .dark)
+                    }
+                    .buttonStyle(PressedScaleButtonStyle())
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                 }
-                .buttonStyle(PressedScaleButtonStyle())
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .padding(.top, 24)
-                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .padding(.top, 24)
 
             GeometryReader { space in
                 movableControls(in: space.size)
@@ -573,6 +653,7 @@ struct RootView: View {
         }
         .animation(reduceMotion ? nil : .spring(duration: 0.32, bounce: 0.2), value: connection.pendingUnlock)
         .animation(reduceMotion ? nil : .spring(duration: 0.32, bounce: 0.2), value: connection.macLocked)
+        .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.15), value: connection.fileTransferToast?.token)
         .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
             guard connection.phase == .streaming, let text = UIPasteboard.general.string, !text.isEmpty else { return }
             app.session?.sendLocalClipboardText(text)
@@ -654,6 +735,9 @@ struct RootView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: showControls)
+        .onChange(of: showControls) { _, open in
+            if !open { app.videoView.becomeFirstResponder() }
+        }
     }
 
     /// The panel opens beside the button on regular widths, or centered with safe margins on
@@ -745,6 +829,7 @@ struct ControlsPanel: View {
     @AppStorage(VideoView.metalRendererKey) private var metalRenderer = true
     @AppStorage("showStatsHUD") private var showStatsHUD = false
     @AppStorage(VideoView.pencilActionKey) private var pencilActionRaw = PencilAction.rightClick.rawValue
+    @AppStorage(VideoView.remapControlShortcutsKey) private var remapControlShortcuts = true
 
     var body: some View {
         ControlsContent(
@@ -782,6 +867,8 @@ struct ControlsPanel: View {
                 }),
             smoothGradients: Binding(get: { smoothGradients },
                                      set: { smoothGradients = $0; app.videoView.smoothGradients = $0 }),
+            remapControlShortcuts: Binding(get: { remapControlShortcuts },
+                                           set: { remapControlShortcuts = $0; app.videoView.remapControlShortcuts = $0 }),
             metalRenderer: app.videoView.metalRenderer == nil ? nil
                 : Binding(get: { metalRenderer }, set: { metalRenderer = $0; app.setMetalRenderer($0) }),
             pencilAction: Binding(
@@ -804,6 +891,12 @@ struct ControlsPanel: View {
             pairedMacs: connection.pairedMacs.map { PairedMacRow(name: $0.name, fingerprint: $0.fingerprint) },
             forgetPaired: { app.session?.forgetPairedMacs() },
             onBiometricKeyChanged: { key in app.session?.sendBiometricPublicKey(key) },
+            fileTransferStatus: connection.fileTransferStatus,
+            fileTransferProgress: connection.fileTransferProgress,
+            lastReceivedFileURL: connection.lastReceivedFileURL,
+            onSendFile: { url in app.session?.sendFile(url: url) },
+            onSendTempFile: { url, filename in app.session?.sendFile(url: url, displayName: filename, deleteAfterSend: true) },
+            onFileError: { msg in connection.showFileToast(kind: .error, title: "Cannot Load Media", detail: msg, progress: nil) },
             reconnect: { app.reconnect() },
             close: close,
             device: app.deviceInfo)

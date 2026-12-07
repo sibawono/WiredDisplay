@@ -234,3 +234,47 @@ final class AdminPromptGuardTests: XCTestCase {
         }
     }
 }
+
+final class AdaptiveBitrateDirectWiFiTests: XCTestCase {
+    func testDirectWiFiStartsHigherAndFloorsHigherThanRouterWiFi() {
+        let direct = AdaptiveBitrateController.Config.wifiDirect(ceilingMbps: 60)
+        let router = AdaptiveBitrateController.Config.wifi(ceilingMbps: 60)
+        XCTAssertGreaterThan(direct.initialMbps, router.initialMbps)
+        XCTAssertGreaterThan(direct.minMbps, router.minMbps)
+        XCTAssertLessThan(direct.increaseInterval, router.increaseInterval)
+    }
+
+    func testDirectWiFiIgnoresSingleRTTSpikeAndRecoversQuickly() {
+        var abr = AdaptiveBitrateController(config: .wifiDirect(ceilingMbps: 60))
+        XCTAssertEqual(abr.currentMbps, 40)
+        // Baseline ping
+        XCTAssertNil(abr.observe(rttMs: 3.0, droppedFrames: 0, skippedFrames: 0, queueDepth: 0, now: 1.0))
+        // Single AWDL radio spike must not cut bitrate
+        XCTAssertNil(abr.observe(rttMs: 55.0, droppedFrames: 0, skippedFrames: 0, queueDepth: 0, now: 1.5))
+        XCTAssertEqual(abr.currentMbps, 40)
+        // Backlog triggers a cut, then healthy samples step back up within 0.75 s
+        let cut = abr.observe(rttMs: 4.0, droppedFrames: 0, skippedFrames: 1, queueDepth: 2, now: 2.0)
+        XCTAssertNotNil(cut)
+        XCTAssertLessThan(abr.currentMbps, 40)
+        XCTAssertNil(abr.observe(rttMs: 3.2, droppedFrames: 0, skippedFrames: 0, queueDepth: 0, now: 2.5))
+        let recovered = abr.observe(rttMs: 3.1, droppedFrames: 0, skippedFrames: 0, queueDepth: 0, now: 3.3)
+        XCTAssertNotNil(recovered)
+        XCTAssertGreaterThan(recovered ?? 0, cut ?? 0)
+    }
+}
+
+final class DisplayPositionTests: XCTestCase {
+    func testOriginAndInferRoundTripForAllFourSides() {
+        let main = CGRect(x: 0, y: 0, width: 2560, height: 1440)
+        let ipad = CGSize(width: 1366, height: 1024)
+        for pos in DisplayPosition.allCases {
+            let origin = pos.origin(for: ipad, relativeTo: main)
+            let bounds = CGRect(origin: origin, size: ipad)
+            XCTAssertEqual(DisplayPosition.infer(displayBounds: bounds, relativeTo: main), pos)
+        }
+        XCTAssertEqual(DisplayPosition.left.origin(for: ipad, relativeTo: main), CGPoint(x: -1366, y: 208))
+        XCTAssertEqual(DisplayPosition.right.origin(for: ipad, relativeTo: main), CGPoint(x: 2560, y: 208))
+        XCTAssertEqual(DisplayPosition.above.origin(for: ipad, relativeTo: main), CGPoint(x: 597, y: -1024))
+        XCTAssertEqual(DisplayPosition.below.origin(for: ipad, relativeTo: main), CGPoint(x: 597, y: 1440))
+    }
+}
