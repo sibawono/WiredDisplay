@@ -2892,3 +2892,93 @@ Evidence: `mdmclient` requests stayed pending from 03:32 to 11:23 (P1-124). Also
 
 **Verification:**
 - `swift test`: 100% pass, 0 failures. Built & installed `/Applications/WiredDisplayHost.app` and Release iPadOS client (0 errors, 0 warnings). Not released.
+
+## CHANGE ID: P1-169 — Sidecar-style Direct Wi-Fi (`awdl0`) priority & automatic router → Direct Wi-Fi upgrade
+
+**Root cause:** When switching to `Auto` or `Wi-Fi`, infrastructure Wi-Fi (`en1`) mDNS responds in <100 ms while Apple Wireless Direct Link (`awdl0`) often needs 3–5 s to wake up. Once the 3 s grace window elapsed, `HostController` connected via the router (`en1`) and stayed on the router indefinitely even after `awdl0` appeared moments later in `BonjourBrowser`.
+
+**Change:**
+- `macOSHost/Host/HostController.swift`:
+  - Added automatic router → Direct Wi-Fi (`awdl0`) upgrade inside `BonjourBrowser`'s `onChange` callback: when streaming over router Wi-Fi (`!wifi.isPeerToPeer`) and Bonjour discovers a peer with `directInterface != nil`, the host immediately closes the router socket with zero backoff (`resetBackoff = true`) and reconnects directly over `awdl0`.
+  - Added a 60 s cooldown (`lastDirectWiFiFailure`) after any failed direct dial so router Wi-Fi stays stable without flapping when AWDL is unavailable or out of range.
+- `Shared/Transport/NWFramedConnection.swift`, `Shared/Transport/BonjourDiscovery.swift`, `iPadOSClient/WiredDisplayClient/Sources/ClientSession.swift`:
+  - Recognized direct wireless peer-to-peer interfaces (`awdl*`, `llw*`, `nan*`), checked both `result.interfaces` and endpoint interface for direct-link detection, and capped router Wi-Fi ABR ceiling at 35 Mbit/s (Direct Wi-Fi 60 Mbit/s) to eliminate router bufferbloat.
+
+**Verification:**
+- `swift test`: 100% pass, 0 failures. Built & installed `/Applications/WiredDisplayHost.app`. Not released.
+
+## CHANGE ID: P1-170 — Wi-Fi: bursts are decoded instead of dropped, and encoder bursts are capped
+
+**Request:** audit of the Wi-Fi path (findings T4 and T8 in the 2026-12-07 audit), approved by the owner.
+
+**Evidence (2026-12-07):**
+- iPad `client.log`: 12 "decoder behind the stream … frames dropped until a keyframe" in 48 s over direct Wi-Fi (15:40:18 to 15:41:06), and 9 in 7 s (15:57:58 to 15:58:05), while `sent->enqueued` p95 was 55 to 130 ms and decode p95 only 4 to 8 ms. After a radio gap more than 6 frames arrive at once; the 6-frame bound dropped them, the iPad asked for a keyframe, and the large keyframe caused the next gap.
+- Host send buffer (`netstat -anv`, Send-Q) over router Wi-Fi: up to 925 KB at 15:57:51.393. In the 2 s before it the host sent 13.95 MB (about 55 Mbit/s) against a 35 Mbit/s target, which the 1.5x-per-second `DataRateLimits` allowed.
+
+**Change:**
+- `Shared/Session/DecodeBacklog.swift`: the bound is now the age of the oldest waiting frame (`maxAge`) plus a frame count (`limit`); `skipAfter` keeps the keyframe-skips-older-frames rule. `MetalVideoRenderer` uses `limit: 30, skipAfter: 6, maxAge: 0.15`, so a Wi-Fi burst is decoded and a decoder that stays behind is still cut off (issue #1).
+- `Shared/HostCore/EncoderRateLimits.swift` (new): Wi-Fi sessions get `DataRateLimits` of 1.1x per second and 1.5x per 100 ms; USB-C keeps 1.5x per second. `VideoEncoder` takes `wifi:` and applies the limits at creation and on every live bitrate change; `HostController` passes `socket.transportKind == .wifi`.
+- Tests: `DecodeBacklogTests` (burst decoded, age cut-off, count limit, skip rule), `EncoderRateLimitsTests`.
+
+**Verification:**
+- `swift test`: all pass. Host built and installed to `/Applications`; iPad Release build installed. Not released.
+- Live, direct Wi-Fi (awdl0), 16:05:30 to 16:09:17: 0 decoder stalls in 3.8 min (before: 12 in 48 s and 9 in 7 s); iPad `sent->enqueued` p95 3 to 10 ms in 38 of 45 five-second windows (before: 55 to 130 ms), the rest 55 to 103 ms with no stall; host Send-Q mean 6 KB, above 64 KB in 2.7% of 1692 samples; highest 2-second send rate 50.9 Mbit/s with the target at 51 to 60; no "encoder property not applied" warning.
+- Live, router Wi-Fi (en1), two 16 s sessions (16:11:11 and 16:11:50; macOS brought `awdl0` back up by itself each time and the host moved to direct): 0 decoder stalls (before: 3 in 24 s); host Send-Q at most 70 KB and 256 KB (before: 428 KB and 925 KB). iPad `sent->enqueued` p95 still 58 to 144 ms with Send-Q mostly near zero, so the remaining router delay is outside the Mac's send buffer (the AP and the second wireless hop).
+
+## CHANGE ID: P1-171 — iPad streaming and status screens: motion with a reason, status text that stays readable
+
+**Request:** owner, 2026-12-07: every moving element must have a reason; entrances, exits and taps get their own timing; drags carry the gesture; springs for touch, easing for app-driven motion; motion itself stays under 400 ms. Follow-up: information must stay up long enough to read, even if that takes a little longer.
+
+**Rule applied:** the 400 ms limit is for motion. How long a status stays on screen is set by reading time and by when the next screen is actually ready.
+
+**Change (`ClientApp.swift`, `ClientUI.swift`, `MetalVideoRenderer.swift`):**
+- New `Motion` timing set: `appEnter` easeOut 0.28 s, `reveal` easeOut 0.3 s, `statusSwap` easeOut 0.25 s, `touchOpen` spring 0.3 s (bounce 0.12), `dismiss` easeIn 0.18 s, `settle` spring 0.35 s (bounce 0.15), and `banner(reduceMotion:)` (slide in from the top, fade out with an 8 pt lift).
+- Connected → Mac picture: the Connected screen ("Connected to <Mac>", "Connected via USB-C / Wi-Fi") stays at least 1.0 s and until a decoded picture has reached the glass. `MetalVideoRenderer.lastPresentedTime` reports that; the reveal waits for a picture newer than the moment Connected appeared, and goes ahead after 2.5 s if none is reported (Metal renderer off, Simulator). Before, a fixed 1.25 s timer started at the stream config, not at the first picture, so a slow first keyframe could fade into black.
+- Launch intro stays 650 ms (readable "Starting WiredDisplay…"); its fade is easeOut 0.28 s.
+- Controls button: wakes from resting in 150 ms when dragged; on release it settles on the edge and height the flick was heading to (`predictedEndTranslation`) with a spring.
+- Controls panel: opens with a spring and grows from the button's position (scale 0.92); closes faster with easeIn (scale 0.97). Scrim fades in 0.2 s and out 0.15 s.
+- File toast and unlock banners: easing instead of springs, keyed on presence, so progress updates no longer re-animate the stack; the progress bar animates linearly (0.15 s) on its own value. Toast hold times (4 s, 8 s with Share) are unchanged.
+- Brightness HUD: appears in 0.15 s, its value follows input without animation, leaves in 0.25 s; hold time 1.2 s unchanged.
+- `PressedScaleButtonStyle`: press-down spring 0.12 s without bounce, release spring 0.3 s (bounce 0.25).
+- Status screen: animates when the headline changes (`heroTitle`), not on every detail such as the Wi-Fi name, so the column does not drift while being read. The staggered entrance (easeOut 0.35 s, 50 ms apart) plays once per launch, and not when What's New is about to cover the screen; after a session ends the screen fades back with its content in place. The re-plug hint fades in (0.3 s) instead of appearing abruptly.
+- Reduce Motion turns all of this into fades or no animation; the reading times stay the same.
+
+**Verification:** iPad target builds for the device (`xcodebuild -target WiredDisplayClient -sdk iphoneos`, unsigned) and for the Simulator: BUILD SUCCEEDED, no new warnings. Simulator (iPad Air 13-inch M4, iOS 27.2): onboarding → What's New → Ready to Connect render correctly. Not run on the iPad yet: the Connected wait for the first picture, the Controls drag and the toasts need a real session. Better Design review not run (the server needs sign-in). Not released.
+
+## CHANGE ID: P1-172 — iPad: warp from Connected into the Mac's desktop
+
+**Request:** owner, 2026-12-07: after Connected, fly into a speed-of-light tunnel coloured like the Connected screen before the desktop shows; only when the state becomes Connected; dense streaks with a dark centre and bright hot streaks (reference image); the desktop grows from the tunnel to full screen; Connected and the warp read as one continuous movement, with everything drawn into the icon.
+
+**Change (`ClientApp.swift`, `ClientUI.swift`):** one clock (`WarpTunnel`) from the moment the Connected screen starts to clear, after its reading time (1.0 s, and until the first picture is on the glass, P1-171):
+- 0.00–0.42 s: buttons, cards, status pill, subtitle and title are drawn into the hero icon (shrink toward its centre with blur and fade, easeIn 0.3 s, farthest first, 30 ms apart). 0.03–0.36 s: 170 motes of the backdrop's light stream into the icon, accelerating, their smear growing with speed. 0.10–0.40 s: the icon holds, winds up to 0.85 and collapses to a bright point.
+- 0.25–0.44 s: the green room darkens into empty space; 0.32 s: stars hang still.
+- 0.44 s, the jump: a green-white flash and a thin shockwave ring from the collapsed icon; the stars stretch into the warp (640 perspective streaks, `.plusLighter`, 7 % hot streaks with bloom). The camera speeds up and brakes (velocity ∝ 1 − cos) until 1.30 s; each streak is a smear, bright at the head and fading to the tail, its length following the speed, so the streaks shorten as the desktop arrives.
+- 0.74 s: the Mac's picture appears as a small rounded window at the same point and grows to full screen in 0.55 s (`timingCurve(0.6, 0, 0.15, 1)`), opaque within 0.15 s. Motion blur: where the window was over the last ~80 ms is drawn as soft translucent layers in a blurred pass behind it (the picture itself is Metal, so a SwiftUI blur does not apply to it). On landing, a green glow runs along the screen edges and fades (0.2 s in, 0.45 s out).
+- The video view now sits above the status overlay, hidden (alpha 0, no hit testing) until revealed; before, the desktop cut in when the overlay was removed.
+- Hidden frames are never reported as presented, so the P1-171 wait for "a picture on the glass" always ran to its 2.5 s cap on the iPad (`reveal after 2521 ms`, owner: the pause felt long). The wait now ends when a decoded frame has been drawn into the hidden view (`MetalVideoRenderer.lastSubmittedTime`), which is when it is ready to be revealed.
+- Connected reading time 1.0 s → 0.6 s. The client log records `reveal after N ms (picture ready: yes/no, warp: yes/no)`.
+- Only into a fresh session: a reconnect within 3 s of losing the picture (a transport blip), and Reduce Motion, fade the desktop in as before. The first build used 10 s, which also swallowed a deliberate unplug and replug (≈5.4 s on the owner's iPad).
+- Element positions are measured at rest and frozen while the warp runs; measuring during the shrink fed back into the anchor and kept SwiftUI updating (100 % CPU, frozen screen) in the Simulator.
+- Simulator only (`#if targetEnvironment(simulator)`): `-wdDemoWarp` replays Connected → warp → a mock Mac desktop without a Mac.
+
+**Verification:** Simulator (iPad Air 11-inch M4): recorded and checked frame by frame: intake, collapse, stars, flash and ring, acceleration and braking, desktop growth with its smear, edge glow; no dead frame between stages, CPU back to idle afterwards. An earlier build with the draw-in only was installed on the owner's iPad. A "fly through the icon" variant was built for comparison and removed after the owner chose the draw-in. Not yet seen on the iPad with a real Mac picture. Better Design review not run (the server needs sign-in). Not released.
+
+## CHANGE ID: P1-173 — iPad status screens: state colours, Liquid Glass cards, native icons
+
+**Request:** owner, 2026-12-07: the icons and boxes follow the state (orange for Ready / Waiting, green for Connected); Liquid Glass for every box; native icons.
+
+**Change (`ClientUI.swift`):**
+- `BackdropMood` gains `primaryGlow`, `secondaryGlow` and `accent(dark:)`; the backdrop, status pill glyphs, progress tint, waiting dot, feature cards and the re-plug hint all take the state's colour (waiting orange, connected green, disconnected slate, brand blue otherwise). The Reconnect button stays brand blue as the action colour.
+- Feature cards and the re-plug hint use Liquid Glass (`IPadHeaderStatusGlass`, tinted by state) with SF Symbols (`hierarchical`). A `textSurface` option lowers the tint and adds a dark/light scrim behind body text, because the first glass version measured 2.89:1 body-text contrast.
+- Reduce Transparency keeps the existing solid fallback.
+
+**Verification:** Simulator, light and dark: colours switch orange → green with the state. The body-text contrast after the scrim has not been re-measured yet. Not released.
+
+## CHANGE ID: P1-174 — Release 0.5.12 (build 23); iPad battery reported as soon as a Mac connects
+
+**Change:**
+- `iPadOSClient/WiredDisplayClient/Sources/ClientApp.swift`: the iPad reports its battery when a Mac session starts and again 0.6 s after the app becomes active, so the host's battery badge is filled at once instead of at the next battery change (pending work from the main checkout, committed with P1-169).
+- Version 0.5.12 (build 23) in `scripts/build-host-app.sh` and the iPad project. The guide (`docs/share/PANDUAN-INSTALASI.txt`) names 0.5.12 and explains that after reinstalling the iPad app the pairing code may appear only on the Mac (the iPad's Keychain still trusts the Mac).
+- The release carries P1-169 to P1-174.
+
+**Verification:** `swift build --product WiredDisplayHost` and `swift test`: all pass on the merged `main`.

@@ -20,9 +20,11 @@ public struct BonjourPeer: Sendable, Equatable, Hashable {
         self.directInterface = directInterface
     }
 
-    /// AWDL interfaces are named `awdl0`; `llw0` is its low-latency companion.
+    /// Direct peer-to-peer wireless interfaces between Apple devices: AWDL (`awdl0`, `llw0`)
+    /// and Wi-Fi Aware / NAN (`nan0`). (`anri0` is USB-C RemoteXPC, not wireless.)
     public static func isDirect(_ interface: NWInterface) -> Bool {
-        interface.name.hasPrefix("awdl") || interface.name.hasPrefix("llw")
+        let n = interface.name
+        return n.hasPrefix("awdl") || n.hasPrefix("llw") || n.hasPrefix("nan")
     }
 
     public func endpoint(via interface: NWInterface?) -> NWEndpoint {
@@ -58,13 +60,14 @@ public final class BonjourBrowser: @unchecked Sendable {
             guard let self else { return }
             var byID: [String: BonjourPeer] = [:]
             for result in results {
-                guard case .service(let name, _, _, _) = result.endpoint else { continue }
+                guard case .service(let name, _, _, let endpointIface) = result.endpoint else { continue }
                 var fpPrefix: String?
                 if case .bonjour(let txt) = result.metadata {
                     fpPrefix = txt["id"]
                 }
                 let id = fpPrefix ?? name
                 let direct = result.interfaces.first(where: BonjourPeer.isDirect)
+                    ?? (endpointIface.flatMap { BonjourPeer.isDirect($0) ? $0 : nil })
                 // A receiver may be reported on both paths. Keep its direct
                 // interface even when the router result is enumerated last.
                 if byID[id] == nil || direct != nil {

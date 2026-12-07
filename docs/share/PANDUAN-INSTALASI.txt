@@ -1,9 +1,9 @@
-WiredDisplay 0.5.11: Panduan Instalasi
+WiredDisplay 0.5.12: Panduan Instalasi
 iPad jadi layar Mac lewat kabel USB-C atau Wi-Fi lokal terenkripsi (dengan suara dan input sentuh)
 
 Isi paket
-- WiredDisplay-0.5.11.dmg   → app untuk Mac (host), sudah menyertakan SignRelay.app untuk memasang app iPad langsung dari Mac
-- WiredDisplay-0.5.11.ipa   → app untuk iPad (dipasang langsung lewat SignRelay.app, atau lewat AltStore / SideStore)
+- WiredDisplay-0.5.12.dmg   → app untuk Mac (host), sudah menyertakan SignRelay.app untuk memasang app iPad langsung dari Mac
+- WiredDisplay-0.5.12.ipa   → app untuk iPad (dipasang langsung lewat SignRelay.app, atau lewat AltStore / SideStore)
 - PANDUAN-INSTALASI.txt    → file ini
 
 Yang dibutuhkan
@@ -16,7 +16,7 @@ Yang dibutuhkan
 
 BAGIAN A: Pasang app iPad lewat SignRelay (paling mudah, sudah ada di dalam DMG)
 
-1. Buka WiredDisplay-0.5.11.dmg lalu seret WiredDisplayHost.app dan SignRelay.app
+1. Buka WiredDisplay-0.5.12.dmg lalu seret WiredDisplayHost.app dan SignRelay.app
    ke folder Applications.
 
 2. Colokkan iPad ke Mac dengan kabel USB-C. Di iPad, ketuk "Trust / Percayai"
@@ -25,7 +25,7 @@ BAGIAN A: Pasang app iPad lewat SignRelay (paling mudah, sudah ada di dalam DMG)
 3. Buka SignRelay.app di Mac (jika macOS menahan karena ad-hoc signed, buka
    System Settings › Privacy & Security › klik "Open Anyway").
 
-4. Pilih iPad kamu di SignRelay, pilih file WiredDisplay-0.5.11.ipa, lalu masuk
+4. Pilih iPad kamu di SignRelay, pilih file WiredDisplay-0.5.12.ipa, lalu masuk
    dengan Apple ID kamu untuk memasang WiredDisplay langsung ke iPad.
 
 5. Di iPad, buka Settings › General › VPN & Device Management, pilih Apple ID
@@ -53,7 +53,7 @@ Alternatif: Pasang app iPad lewat AltStore atau SideStore
 5. Nyalakan Developer Mode: Settings › Privacy & Security › Developer Mode → On.
    iPad akan restart; setelah menyala, konfirmasi "Turn On".
 
-6. Kirim file WiredDisplay-0.5.11.ipa ke iPad (AirDrop, atau simpan di app Files).
+6. Kirim file WiredDisplay-0.5.12.ipa ke iPad (AirDrop, atau simpan di app Files).
    Buka AltStore › My Apps › tombol + di kiri atas → pilih file .ipa itu.
    Tunggu sampai WiredDisplay muncul di layar utama.
    (Alternatif: pasang lewat SideStore jika kamu memakai SideStore.)
@@ -68,7 +68,7 @@ Perpanjangan 7 hari (penting)
 
 BAGIAN B: Pasang app Mac (host)
 
-1. Buka WiredDisplay-0.5.11.dmg. Seret WiredDisplayHost ke folder Applications.
+1. Buka WiredDisplay-0.5.12.dmg. Seret WiredDisplayHost ke folder Applications.
 
 2. Buka WiredDisplayHost. Karena app ini tidak dinotarisasi Apple, macOS akan
    menolak saat pertama dibuka. Buka System Settings › Privacy & Security,
@@ -115,7 +115,7 @@ BAGIAN B: Pasang app Mac (host)
    Security. Lepas keduanya sebelum menghapus app.
    Sudah memasang Touch ID / Face ID dari 0.5.8 atau lebih lama?
    Perbarui app di Mac dan iPad, lalu jalankan "Install / Repair…" di tab
-   Touch ID & Security sekali lagi: 0.5.11
+   Touch ID & Security sekali lagi: 0.5.12
    memakai modul Lock Screen baru yang lebih aman.
    Driver audio lama: bila tab Audio menulis "Update available", klik
    Update di sana.
@@ -129,6 +129,9 @@ BAGIAN C: Pemakaian pertama
 2. Pertama kali terhubung, muncul kode 6 digit di iPad dan di Mac.
    Pastikan kodenya sama, lalu setujui di kedua sisi. Setelah itu Mac dan iPad
    saling ingat; tidak perlu pairing lagi.
+   Memasang ulang app iPad (misalnya pindah dari SideStore ke cara lain)?
+   iPad bisa masih mengingat Mac, jadi kodenya hanya muncul sebagai dialog
+   di layar Mac. Setujui di sana dalam 2 menit.
 3. Layar iPad menjadi layar tambahan Mac. Atur posisinya di
    System Settings › Displays.
 

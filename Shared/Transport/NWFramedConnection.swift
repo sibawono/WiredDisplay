@@ -56,8 +56,13 @@ public final class NWFramedConnection: FramedTransport, @unchecked Sendable {
     /// The interfaces of the established path, e.g. "awdl0" (direct) or "en1"
     /// (through the router). Nil until the connection is ready.
     public var pathInterfaces: [String]? { lock.withLock { readyInterfaces } }
-    /// True when the established path is the direct Mac-iPad link.
-    public var isPeerToPeer: Bool { pathInterfaces?.contains { $0.hasPrefix("awdl") } ?? false }
+    /// True when the established path is a direct Mac-iPad peer-to-peer wireless link
+    /// (AWDL `awdl*`/`llw*` or Wi-Fi Aware `nan*`).
+    public var isPeerToPeer: Bool {
+        pathInterfaces?.contains {
+            $0.hasPrefix("awdl") || $0.hasPrefix("llw") || $0.hasPrefix("nan")
+        } ?? false
+    }
 
     public convenience init(endpoint: NWEndpoint, requiredInterface: NWInterface? = nil,
                             sessionID: UInt64, maxVideoFrames: Int = 4,

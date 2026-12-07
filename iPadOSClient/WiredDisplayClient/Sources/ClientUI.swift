@@ -91,6 +91,28 @@ enum Brand {
 /// Ambient color mood for `Backdrop`, synchronized with the active status icon.
 enum BackdropMood: Equatable {
     case brand, waiting, connected, disconnected
+
+    var primaryGlow: Color {
+        switch self {
+        case .brand:        return Brand.cyan
+        case .waiting:      return Color(red: 0.98, green: 0.68, blue: 0.14)
+        case .connected:    return Color(red: 0.46, green: 0.82, blue: 0.18)
+        case .disconnected: return Color(red: 0.28, green: 0.44, blue: 0.54)
+        }
+    }
+
+    /// Icon and border colour for content on the status screen (P1-173). The darker
+    /// secondary hue in Light Mode keeps glyphs at least 3:1 against the light tiles.
+    func accent(dark: Bool) -> Color { dark ? primaryGlow : secondaryGlow }
+
+    var secondaryGlow: Color {
+        switch self {
+        case .brand:        return Brand.blue
+        case .waiting:      return Color(red: 0.94, green: 0.46, blue: 0.06)
+        case .connected:    return Color(red: 0.14, green: 0.66, blue: 0.36)
+        case .disconnected: return Color(red: 0.16, green: 0.28, blue: 0.38)
+        }
+    }
 }
 
 /// Studio ambient canvas that gives Liquid Glass surfaces subtle light and depth to refract,
@@ -101,23 +123,8 @@ struct Backdrop: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var primaryGlow: Color {
-        switch mood {
-        case .brand:        return Brand.cyan
-        case .waiting:      return Color(red: 0.98, green: 0.68, blue: 0.14)
-        case .connected:    return Color(red: 0.46, green: 0.82, blue: 0.18)
-        case .disconnected: return Color(red: 0.28, green: 0.44, blue: 0.54)
-        }
-    }
-
-    private var secondaryGlow: Color {
-        switch mood {
-        case .brand:        return Brand.blue
-        case .waiting:      return Color(red: 0.94, green: 0.46, blue: 0.06)
-        case .connected:    return Color(red: 0.14, green: 0.66, blue: 0.36)
-        case .disconnected: return Color(red: 0.16, green: 0.28, blue: 0.38)
-        }
-    }
+    private var primaryGlow: Color { mood.primaryGlow }
+    private var secondaryGlow: Color { mood.secondaryGlow }
 
     var body: some View {
         ZStack {
@@ -158,16 +165,21 @@ struct Backdrop: View {
 
 private struct IPadHeaderStatusGlass: ViewModifier {
     let tintColor: Color
+    var cornerRadius: CGFloat = 16
+    /// Surfaces with body text (status cards, hint) take a lighter tint and a dark scrim
+    /// inside the glass so 14 pt grey text keeps 4.5:1 (P1-173).
+    var textSurface: Bool = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let isDark = colorScheme == .dark
-        let tintOpacity: Double = isDark ? 0.24 : 0.17
+        let tintOpacity: Double = (isDark ? 0.24 : 0.17) * (textSurface ? 0.45 : 1)
         if #available(iOS 26.0, *), !reduceTransparency {
             content
+                .background(textSurface ? (isDark ? Color.black.opacity(0.38) : Color.white.opacity(0.45)) : .clear, in: shape)
                 .glassEffect(.regular.tint(tintColor.opacity(tintOpacity)), in: shape)
                 .overlay(
                     shape.strokeBorder(
@@ -301,6 +313,12 @@ struct StatusInfo: Equatable {
 struct StatusScreen: View {
     let info: StatusInfo
     var onReconnect: () -> Void = {}
+    /// Connected and about to warp: everything is drawn into the hero icon, which collapses to
+    /// the point the warp bursts out of (P1-172).
+    var departing = false
+    @State private var heroCenter: CGPoint? = nil
+    /// The hero icon's centre in global coordinates: the warp's vanishing point.
+    var onHeroIconCenter: (CGPoint) -> Void = { _ in }
     @AppStorage("wd.onboardingDone") private var onboardingDone = false
     @AppStorage("wd.lastSeenWhatsNewVersion") private var lastSeenWhatsNewVersion = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -334,7 +352,9 @@ struct StatusScreen: View {
                     .transition(.opacity)
             }
         }
-        .animation(reduceMotion ? nil : .smooth, value: info)
+        // Animate when the headline changes, not on every detail (Wi-Fi name, notice text),
+        // so the column does not drift while the user is reading it (P1-171).
+        .animation(reduceMotion ? nil : Motion.statusSwap, value: heroTitle)
         .onAppear {
             if onboardingDone && lastSeenWhatsNewVersion != currentAppVersion {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
@@ -368,19 +388,32 @@ struct StatusScreen: View {
                             IconTile(assetName: heroStatusAsset, size: wide ? 112 : 96)
                                 .shadow(color: heroStatusShadow, radius: 24, y: 10)
                                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: heroStatusAsset)
+                                .onGeometryChange(for: CGPoint.self) { proxy in
+                                    let f = proxy.frame(in: .global)
+                                    return CGPoint(x: f.midX, y: f.midY)
+                                } action: { center in
+                                    guard !departing else { return }   // fixed while the warp runs
+                                    heroCenter = center
+                                    onHeroIconCenter(center)
+                                }
+                                .modifier(HeroIconDeparture(departing: departing))
+                                .zIndex(1)
                             Text(heroTitle)
                                 .font(.wd(wide ? 36 : 28, weight: .bold))
                                 .tracking(-0.7)
                                 .foregroundStyle(Brand.text)
                                 .multilineTextAlignment(.center)
+                                .departs(departing, toward: heroCenter, order: 4)
                             Text(heroSubtitle)
                                 .font(.wd(16))
                                 .foregroundStyle(Brand.muted)
                                 .multilineTextAlignment(.center)
                                 .frame(maxWidth: 500)
+                                .departs(departing, toward: heroCenter, order: 3)
 
                             statusPill
                                 .padding(.top, 4)
+                                .departs(departing, toward: heroCenter, order: 2)
                         }
                         .opacity(appeared ? 1 : 0)
                         .offset(y: appeared ? 0 : 10)
@@ -397,15 +430,17 @@ struct StatusScreen: View {
                                         gradient: iconGradient,
                                         equalHeight: true,
                                         highlighted: item.highlighted,
-                                        badge: item.badge
+                                        badge: item.badge,
+                                        mood: stateMood
                                     )
                                     .opacity(appeared ? 1 : 0)
                                     .offset(y: appeared ? 0 : 14)
-                                    .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.86).delay(Double(idx) * 0.07), value: appeared)
+                                    .animation(reduceMotion ? nil : .easeOut(duration: 0.35).delay(0.05 + Double(idx) * 0.05), value: appeared)
                                 }
                             }
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: 820)
+                            .departs(departing, toward: heroCenter, order: 1)
                         } else {
                             VStack(spacing: 12) {
                                 ForEach(Array(cards.enumerated()), id: \.offset) { idx, item in
@@ -416,22 +451,25 @@ struct StatusScreen: View {
                                         gradient: iconGradient,
                                         equalHeight: false,
                                         highlighted: item.highlighted,
-                                        badge: item.badge
+                                        badge: item.badge,
+                                        mood: stateMood
                                     )
                                     .opacity(appeared ? 1 : 0)
                                     .offset(y: appeared ? 0 : 12)
-                                    .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.86).delay(Double(idx) * 0.06), value: appeared)
+                                    .animation(reduceMotion ? nil : .easeOut(duration: 0.35).delay(0.05 + Double(idx) * 0.05), value: appeared)
                                 }
                             }
                             .frame(maxWidth: 520)
+                            .departs(departing, toward: heroCenter, order: 1)
                         }
 
                         TimelineView(.periodic(from: .now, by: 1)) { context in
                             if info.stage == .waitingForMac,
                                context.date.timeIntervalSince(waitingSince) >= Self.replugHintDelay {
-                                ReplugHint(onReconnect: onReconnect)
+                                ReplugHint(onReconnect: onReconnect, mood: stateMood)
                                     .frame(maxWidth: wide ? 820 : 520)
-                                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                                    .transition(reduceMotion ? .opacity.animation(.easeOut(duration: 0.3))
+                                                : .opacity.combined(with: .move(edge: .bottom)).animation(.easeOut(duration: 0.3)))
                             }
                         }
 
@@ -486,6 +524,7 @@ struct StatusScreen: View {
                             .hoverEffect(.lift)
                         }
                         .opacity(appeared ? 1 : 0)
+                        .departs(departing, toward: heroCenter, order: 0)
                     }
                     .padding(.horizontal, wide ? 40 : 24)
 
@@ -496,10 +535,30 @@ struct StatusScreen: View {
             .scrollBounceBehavior(.basedOnSize)
         }
         .onAppear {
-            if reduceMotion { appeared = true }
-            else { withAnimation(.spring(response: 0.6, dampingFraction: 0.86)) { appeared = true } }
+            // The staggered entrance introduces the screen once per launch; when a session
+            // ends, the screen simply fades back in with its content already in place (P1-171).
+            // Also skipped when What's New is about to cover the screen: the sheet is what the user sees.
+            let whatsNewPending = lastSeenWhatsNewVersion != currentAppVersion
+            if reduceMotion || Self.introduced || whatsNewPending { appeared = true }
+            else { withAnimation(.easeOut(duration: 0.35)) { appeared = true } }
+            Self.introduced = true
         }
     }
+
+    @MainActor private static var introduced = false
+
+    /// The connection state's colour, the same as the backdrop and the status icon (P1-173).
+    private var stateMood: BackdropMood {
+        switch info.stage {
+        case .starting: return .brand
+        case .waitingForMac, .connecting: return .waiting
+        case .connected: return .connected
+        case .failed: return .disconnected
+        }
+    }
+
+    @Environment(\.colorScheme) private var statusColorScheme
+    private var stateAccent: Color { stateMood.accent(dark: statusColorScheme == .dark) }
 
     private var isConnectingWiFi: Bool {
         info.stage == .connecting && info.activeTransport == "Wi-Fi"
@@ -609,9 +668,9 @@ struct StatusScreen: View {
                     .font(.wd(13, weight: .semibold))
                     .foregroundStyle(Color(red: 0.36, green: 0.78, blue: 0.18))
             case .connecting, .starting:
-                ProgressView().controlSize(.mini).tint(Brand.signal)
+                ProgressView().controlSize(.mini).tint(stateAccent)
             case .waitingForMac:
-                WaitingDot()
+                WaitingDot(color: stateAccent)
             }
 
             if info.stage == .connected {
@@ -622,7 +681,7 @@ struct StatusScreen: View {
             } else if info.stage == .connecting {
                 Image(systemName: isConnectingWiFi ? "wifi" : "cable.connector")
                     .font(.wd(12, weight: .semibold))
-                    .foregroundStyle(Brand.signal)
+                    .foregroundStyle(stateAccent)
                 Text(connectingPillText)
                     .font(.wd(13, weight: .medium))
                     .foregroundStyle(Brand.text)
@@ -632,7 +691,7 @@ struct StatusScreen: View {
                     .foregroundStyle(Brand.muted)
                 Image(systemName: "cable.connector")
                     .font(.wd(11, weight: .semibold))
-                    .foregroundStyle(Brand.signal)
+                    .foregroundStyle(stateAccent)
                 Text("USB-C")
                     .font(.wd(13, weight: .medium))
                     .foregroundStyle(Brand.text)
@@ -640,7 +699,7 @@ struct StatusScreen: View {
                     .foregroundStyle(Brand.muted)
                 Image(systemName: info.wifiConnected ? "wifi" : "wifi.slash")
                     .font(.wd(11, weight: .semibold))
-                    .foregroundStyle(info.wifiConnected ? Brand.signal : Brand.muted)
+                    .foregroundStyle(info.wifiConnected ? stateAccent : Brand.muted)
                 Text(wifiLabel)
                     .font(.wd(13, weight: .medium))
                     .foregroundStyle(info.wifiConnected ? Brand.text : Brand.muted)
@@ -953,33 +1012,24 @@ private struct OnboardingFeatureCard: View {
     let equalHeight: Bool
     var highlighted: Bool = false
     var badge: String? = nil
+    /// Connection state colour on the status screen (orange waiting, green connected);
+    /// nil keeps the brand blue used in onboarding.
+    var mood: BackdropMood? = nil
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let isDark = colorScheme == .dark
+        let hue = mood?.primaryGlow ?? Brand.cyan
+        let accent = mood?.accent(dark: isDark) ?? Brand.signal
         VStack(alignment: .leading, spacing: 14) {
-            // Unified tinted glass icon medallion (consistent 42×42 optical weight & brand hue)
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Brand.cyan.opacity(isDark ? 0.22 : 0.14),
-                                Brand.blue.opacity(isDark ? 0.14 : 0.08)
-                            ],
-                            startPoint: .topLeading, endPoint: .bottomTrailing
-                        )
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(Brand.cyan.opacity(isDark ? 0.28 : 0.20), lineWidth: 0.5)
-                    )
-                Image(systemName: symbol)
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(gradient)
-            }
-            .frame(width: 42, height: 42)
+            // Native SF Symbol, hierarchical, in the connection state's colour (P1-173).
+            Image(systemName: symbol)
+                .font(.system(size: 24, weight: .semibold))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(accent)
+                .frame(height: 30, alignment: .leading)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 6) {
                 Text(title)
@@ -1018,36 +1068,33 @@ private struct OnboardingFeatureCard: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: equalHeight ? .infinity : nil, alignment: .topLeading)
-        .background(Brand.tile, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(
-                    highlighted ? Brand.signal.opacity(0.65) : Brand.hair,
-                    lineWidth: highlighted ? 1.25 : (contrast == .increased ? 1.25 : 0.5)
-                )
-        )
-        .shadow(color: isDark ? .black.opacity(0.28) : Color(red: 0.04, green: 0.14, blue: 0.30).opacity(0.05),
-                radius: isDark ? 16 : 14, y: 6)
+        // Liquid Glass tinted with the connection state; solid fallback for Reduce Transparency.
+        .modifier(IPadHeaderStatusGlass(tintColor: hue, cornerRadius: 22, textSurface: true))
+        .overlay {
+            if highlighted {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(Brand.signal.opacity(0.65), lineWidth: 1.25)
+            }
+        }
     }
 }
 
 /// Shown after a while without a Mac: covers both USB-C replug and Wi-Fi mode check, with a direct Reconnect action.
 private struct ReplugHint: View {
     var onReconnect: () -> Void = {}
+    var mood: BackdropMood = .waiting
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let isDark = colorScheme == .dark
         HStack(alignment: .center, spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(Brand.blue.opacity(isDark ? 0.22 : 0.12))
-                Image(systemName: "cable.connector")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Brand.signal)
-            }
-            .frame(width: 36, height: 36)
+            Image(systemName: "cable.connector")
+                .font(.system(size: 22, weight: .semibold))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(mood.accent(dark: isDark))
+                .frame(width: 30)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text("Not connecting yet?")
@@ -1073,23 +1120,18 @@ private struct ReplugHint: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
-        .background(Brand.tile, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(Brand.hair, lineWidth: contrast == .increased ? 1.25 : 0.5)
-        )
-        .shadow(color: isDark ? .black.opacity(0.24) : Color(red: 0.04, green: 0.14, blue: 0.30).opacity(0.04),
-                radius: 12, y: 4)
+        .modifier(IPadHeaderStatusGlass(tintColor: mood.primaryGlow, cornerRadius: 20, textSurface: true))
     }
 }
 
 private struct WaitingDot: View {
+    var color: Color = Brand.signal
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dim = false
 
     var body: some View {
         Circle()
-            .fill(Brand.signal)
+            .fill(color)
             .opacity(dim ? 0.35 : 1.0)
             .frame(width: 7, height: 7)
             .accessibilityHidden(true)
@@ -2221,7 +2263,10 @@ struct PressedScaleButtonStyle: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1.0)
             .opacity(configuration.isPressed ? 0.8 : 1.0)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
+            // Down follows the finger at once; release springs back (P1-171).
+            .animation(reduceMotion ? nil : (configuration.isPressed ? .spring(duration: 0.12, bounce: 0)
+                                                                      : .spring(duration: 0.3, bounce: 0.25)),
+                       value: configuration.isPressed)
     }
 }
 
@@ -2240,5 +2285,271 @@ struct FilledButtonStyle: ButtonStyle {
             .contentShape(Capsule())
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1.0)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+// MARK: - Warp into the Mac (P1-172)
+
+/// Hyperspace jump into the Mac, in the Connected backdrop's greens: hundreds of thin
+/// streaks seen in perspective (short and dim near the dark centre, long and bright toward
+/// the edges), a few "hot" streaks with a white core and a coloured bloom, additive light
+/// on a near-black field. Runs once per fresh connection, after the Connected text has been
+/// read and the Mac's first picture is ready. Never shown with Reduce Motion.
+struct WarpTunnel: View {
+    /// When the Connected screen started to clear: one clock drives the whole hand-off.
+    let start: Date
+    /// Vanishing point: the hero icon everything is drawn into, the warp bursts out of, and the
+    /// desktop grows from.
+    var origin: UnitPoint = .center
+
+    private struct Streak {
+        let angle: Double, lateral: Double, z0: Double, speed: Double
+        let hot: Bool, colour: Int
+    }
+    private struct Mote {
+        let angle: Double, radius: Double, delay: Double, colour: Int
+    }
+
+    private static let palette: [Color] = [
+        Color(red: 0.70, green: 1.00, blue: 0.80),   // mint
+        BackdropMood.connected.primaryGlow,           // connected green
+        BackdropMood.connected.secondaryGlow,         // emerald
+        Color(red: 0.22, green: 0.86, blue: 0.74),   // teal
+        Color(red: 0.86, green: 1.00, blue: 0.90),   // pale
+    ]
+    private static let field = Color(red: 0.008, green: 0.035, blue: 0.028)
+
+    private static func generator(_ seed0: UInt64) -> () -> Double {
+        var seed = seed0
+        return {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Double(seed >> 11) / Double(1 << 53)
+        }
+    }
+
+    /// Fixed pseudo-random fields: every warp looks the same and nothing is allocated per frame.
+    private static let streaks: [Streak] = {
+        let next = generator(0x5EED_CAFE)
+        return (0..<640).map { _ in
+            Streak(angle: next() * 2 * .pi,
+                   lateral: 0.06 + pow(next(), 0.7) * 1.1,
+                   z0: 0.5 + next() * 4.0,
+                   speed: 0.8 + next() * 0.6,
+                   hot: next() < 0.07,
+                   colour: Int(next() * 5) % 5)
+        }
+    }()
+    private static let motes: [Mote] = {
+        let next = generator(0xD157_A11)
+        return (0..<170).map { _ in
+            Mote(angle: next() * 2 * .pi, radius: 0.3 + next() * 0.75,
+                 delay: next() * 0.12, colour: Int(next() * 5) % 5)
+        }
+    }()
+
+    // Choreography, seconds from `start` (P1-172).
+    private static let intakeStart = 0.03, intakeLength = 0.21
+    private static let fieldFrom = 0.25
+    private static let starsFrom = 0.32
+    static let jump = 0.44
+    static let end = 1.30
+    static let emergeFrom = 0.74, emergeLength = 0.55
+
+    /// `timingCurve(0.6, 0, 0.15, 1)`, the desktop's growth, evaluated here so the zoom trails
+    /// sit exactly where the desktop was a few frames ago.
+    static func emergeScale(at e: Double) -> Double {
+        let x = min(max((e - emergeFrom) / emergeLength, 0), 1)
+        func bez(_ t: Double, _ p1: Double, _ p2: Double) -> Double {
+            let u = 1 - t
+            return 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t
+        }
+        var t = x
+        for _ in 0..<8 {   // solve bez_x(t) = x
+            let f = bez(t, 0.6, 0.15) - x
+            let d = 3 * (1 - t) * (1 - t) * 0.6 + 6 * (1 - t) * t * (0.15 - 0.6) + 3 * t * t * (1 - 0.15)
+            if abs(d) < 1e-6 { break }
+            t = min(max(t - f / d, 0), 1)
+        }
+        return 0.06 + 0.94 * bez(t, 0, 1)
+    }
+
+    var body: some View {
+        TimelineView(.animation) { context in
+            let e = max(context.date.timeIntervalSince(start), 0)
+            Canvas { gc, size in
+                let center = CGPoint(x: size.width * origin.x, y: size.height * origin.y)
+                let reach = max(hypot(center.x, center.y), hypot(size.width - center.x, center.y),
+                                hypot(center.x, size.height - center.y),
+                                hypot(size.width - center.x, size.height - center.y))
+                let focal = 0.42 * hypot(size.width, size.height) / 2
+                let fadeOut = e < Self.end - 0.12 ? 1 : max(0, (Self.end - e) / 0.12)
+
+                // The green room darkens into empty space as the last of it is drawn in.
+                let fieldIn = min(max((e - Self.fieldFrom) / (Self.jump - Self.fieldFrom), 0), 1)
+                gc.fill(Path(CGRect(origin: .zero, size: size)),
+                        with: .color(Self.field.opacity(0.94 * fieldIn * fieldIn)))
+                gc.blendMode = .plusLighter
+
+                // (2) Intake: motes of the backdrop's light stream into the icon, speeding up,
+                // their smear lengthening with speed, gone as they arrive.
+                if e < Self.jump {
+                    for m in Self.motes {
+                        let p = (e - Self.intakeStart - m.delay) / Self.intakeLength
+                        guard p > 0, p < 1 else { continue }
+                        let q = p * p * p                       // easeIn
+                        let r0 = m.radius * reach
+                        let head = r0 * (1 - q)
+                        let tail = min(r0, head + r0 * (0.04 + 0.5 * p * p))
+                        let dx = cos(m.angle), dy = sin(m.angle)
+                        let h = CGPoint(x: center.x + dx * head, y: center.y + dy * head)
+                        let t = CGPoint(x: center.x + dx * tail, y: center.y + dy * tail)
+                        var path = Path(); path.move(to: t); path.addLine(to: h)
+                        let a = min(p * 4, 1) * (1 - q) * 0.8
+                        let c = Self.palette[m.colour]
+                        gc.stroke(path, with: .linearGradient(
+                            Gradient(colors: [c.opacity(0), c.opacity(a)]), startPoint: t, endPoint: h),
+                                  style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                    }
+                }
+
+                // (1)+(4) Stars hang still, then stretch into streaks at the jump; the camera
+                // speeds up and brakes (velocity ∝ 1 − cos), and the smear follows the speed.
+                if e >= Self.starsFrom {
+                    let u = min(max((e - Self.jump) / (Self.end - Self.jump), 0), 1)
+                    let travel = 2.2 * (u - sin(2 * .pi * u) / (2 * .pi))
+                    let speed = (1 - cos(2 * .pi * u)) / 2       // 0 … 1 … 0
+                    let blur = 0.004 + 1.25 * speed
+                    let starIn = min((e - Self.starsFrom) / 0.06, 1)
+
+                    for s in Self.streaks {
+                        let z = s.z0 - travel * s.speed
+                        guard z > 0.06 else { continue }           // passed the camera
+                        let head = focal * s.lateral / z
+                        let tail = head / (1 + blur)
+                        guard tail < reach * 1.05 else { continue }
+                        let dx = cos(s.angle), dy = sin(s.angle)
+                        let tailPt = CGPoint(x: center.x + dx * tail, y: center.y + dy * tail)
+                        let headPt = CGPoint(x: center.x + dx * head, y: center.y + dy * head)
+                        var path = Path()
+                        path.move(to: tailPt)
+                        path.addLine(to: headPt)
+                        // Bright at the head, fading to nothing at the tail: a smear, not a rod.
+                        func smear(_ c: Color, _ a: Double) -> GraphicsContext.Shading {
+                            .linearGradient(Gradient(stops: [.init(color: c.opacity(0), location: 0),
+                                                             .init(color: c.opacity(a * 0.55), location: 0.6),
+                                                             .init(color: c.opacity(a), location: 1)]),
+                                            startPoint: tailPt, endPoint: headPt)
+                        }
+                        let near = min(1.3 / z, 1)                  // far streaks stay dim and thin
+                        let alpha = starIn * fadeOut * near
+                        let width = min(0.5 + 1.1 / z, 3.2)
+                        let colour = Self.palette[s.colour]
+                        if s.hot {
+                            gc.stroke(path, with: smear(colour, 0.28 * alpha),
+                                      style: StrokeStyle(lineWidth: width * 5, lineCap: .round))
+                            gc.stroke(path, with: smear(colour, 0.55 * alpha),
+                                      style: StrokeStyle(lineWidth: width * 2.2, lineCap: .round))
+                            gc.stroke(path, with: smear(Color.white, 0.9 * alpha),
+                                      style: StrokeStyle(lineWidth: width * 0.9, lineCap: .round))
+                        } else {
+                            gc.stroke(path, with: smear(colour, 0.85 * alpha),
+                                      style: StrokeStyle(lineWidth: width, lineCap: .round))
+                        }
+                    }
+                }
+
+                // (3) The jump: a flash and a thin shockwave ring from the collapsed icon.
+                let j = e - Self.jump
+                if j >= 0, j < 0.28 {
+                    let f = max(0, 1 - j / 0.18)
+                    if f > 0 {
+                        let r = 30 + 320 * (j / 0.18)
+                        gc.fill(Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: 2 * r, height: 2 * r)),
+                                with: .radialGradient(Gradient(colors: [Color.white.opacity(0.95 * f),
+                                                                        BackdropMood.connected.primaryGlow.opacity(0.55 * f),
+                                                                        .clear]),
+                                                      center: center, startRadius: 0, endRadius: r))
+                    }
+                    let k = j / 0.28
+                    let ring = 1 - (1 - k) * (1 - k) * (1 - k)      // easeOut
+                    let rr = 20 + ring * reach * 0.75
+                    gc.stroke(Path(ellipseIn: CGRect(x: center.x - rr, y: center.y - rr, width: 2 * rr, height: 2 * rr)),
+                              with: .color(Self.palette[0].opacity(0.7 * (1 - k))),
+                              lineWidth: 3.5 * (1 - k) + 0.5)
+                }
+
+                // Desktop motion blur: where the window was over the last ~80 ms, as soft
+                // translucent layers in a blurred pass, so it reads as a zoom smear, not outlines.
+                if e > Self.emergeFrom, e < Self.emergeFrom + Self.emergeLength {
+                    let now = Self.emergeScale(at: e)
+                    gc.drawLayer { layer in
+                        layer.addFilter(.blur(radius: 10 + 18 * now))
+                        for i in 1...10 {
+                            let sc = Self.emergeScale(at: e - Double(i) * 0.008)
+                            guard now - sc > 0.003 else { continue }
+                            let rect = CGRect(x: center.x - center.x * sc, y: center.y - center.y * sc,
+                                              width: size.width * sc, height: size.height * sc)
+                            let shape = Path(roundedRect: rect, cornerRadius: 160 * sc, style: .continuous)
+                            let a = 0.06 * (1 - Double(i) / 11)
+                            layer.fill(shape, with: .color(Self.palette[4].opacity(a)))
+                        }
+                    }
+                }
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+private extension View {
+    /// When the warp starts, secondary content is drawn into the hero icon, farthest first.
+    func departs(_ departing: Bool, toward target: CGPoint?, order: Int) -> some View {
+        modifier(SuckedIn(active: departing, target: target, delay: Double(order) * 0.03))
+    }
+}
+
+/// Shrinks a view toward a point outside it, which pulls it into that point as it goes.
+private struct SuckedIn: ViewModifier {
+    let active: Bool
+    let target: CGPoint?
+    let delay: Double
+    @State private var frame: CGRect = .zero
+
+    func body(content: Content) -> some View {
+        let anchor: UnitPoint = {
+            guard let t = target, frame.width > 0, frame.height > 0 else { return .center }
+            return UnitPoint(x: (t.x - frame.minX) / frame.width, y: (t.y - frame.minY) / frame.height)
+        }()
+        content
+            // Measured only at rest: re-measuring while shrinking feeds back into the anchor and
+            // never settles.
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { if !active { frame = $0 } }
+            .scaleEffect(active ? 0.04 : 1, anchor: anchor)
+            .blur(radius: active ? 4 : 0)
+            .opacity(active ? 0 : 1)
+            .animation(active ? .easeIn(duration: 0.3).delay(delay) : nil, value: active)
+    }
+}
+
+/// The hero icon's exit: it holds while the rest is drawn in, winds up slightly, then collapses
+/// to a bright point.
+private struct HeroIconDeparture: ViewModifier {
+    let departing: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .keyframeAnimator(initialValue: 1.0, trigger: departing) { view, scale in
+                view.scaleEffect(scale).brightness((1 - scale) * 0.5)
+            } keyframes: { _ in
+                KeyframeTrack {
+                    LinearKeyframe(1.0, duration: departing ? 0.1 : 0.001)
+                    CubicKeyframe(departing ? 0.85 : 1.0, duration: departing ? 0.12 : 0.001)
+                    CubicKeyframe(departing ? 0.0 : 1.0, duration: departing ? 0.18 : 0.001)
+                }
+            }
+            .opacity(departing ? 0 : 1)
+            .animation(departing ? .linear(duration: 0.04).delay(0.38) : nil, value: departing)
     }
 }

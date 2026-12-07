@@ -560,7 +560,10 @@ final class ClientSession: @unchecked Sendable {
                 if !isUSB {
                     let path = incoming.currentPath
                     let names = path?.availableInterfaces.map(\.name).joined(separator: ",") ?? "?"
-                    let direct = names.hasPrefix("awdl") || names.contains(",awdl")
+                    let direct = path?.availableInterfaces.contains {
+                        let n = $0.name
+                        return n.hasPrefix("awdl") || n.hasPrefix("llw") || n.hasPrefix("nan")
+                    } ?? false
                     ClientLog.write("Wi-Fi path: \(direct ? "direct (peer-to-peer)" : "through the router") via \(names), local \(path?.localEndpoint.map { "\($0)" } ?? "?")")
                 }
                 self.ui { $0.phase = .connecting; $0.hostNotice = nil }

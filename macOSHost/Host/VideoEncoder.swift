@@ -2,6 +2,7 @@ import CoreMedia
 import Foundation
 import os
 import VideoToolbox
+import WDHostCore
 import WDSession
 import WDVideo
 
@@ -179,6 +180,8 @@ final class VideoEncoder: @unchecked Sendable {
     /// so the sender never has to drop its queue and ask for a keyframe.
     /// Set once, before the first frame.
     var sendBacklog: (@Sendable () -> Int)?
+    /// Wi-Fi session: tighter burst limits (P1-170).
+    private let wifi: Bool
     static let backlogLimit = 2
     private var heldForBacklog: (job: Job, time: CMTime)?
     private var backlogRetryScheduled = false
@@ -192,17 +195,19 @@ final class VideoEncoder: @unchecked Sendable {
 
     init(codec: VideoCodec, width: Int, height: Int, fps: Int, bitrateMbps: Int, displayP3: Bool,
          chroma requested: ChromaMode = .c420, tenBit requestedTenBit: Bool = false, cursorInVideo: Bool = true,
+         wifi: Bool = false,
          onUnit: @escaping @Sendable (SampleBuffers.EncodedFrame, UInt64) -> Void) throws {
         self.codec = codec
         self.fps = max(fps, 1)
         self.cursorInVideo = cursorInVideo
+        self.wifi = wifi
         self.onUnit = onUnit
         let chroma: ChromaMode = codec == .hevc ? requested : .c420 // 4:4:4 needs HEVC RExt
         self.chroma = chroma
         let tenBit = requestedTenBit && codec == .hevc // no hardware 10-bit H.264
         self.tenBit = tenBit
         let common = (codec: codec, width: width, height: height, fps: fps, bitrateMbps: bitrateMbps,
-                      displayP3: displayP3, tenBit: tenBit)
+                      displayP3: displayP3, tenBit: tenBit, wifi: wifi)
         switch chroma {
         case .c420:
             motion = try Self.makeLane(common, full444: false, convertFromBGRA: tenBit)
@@ -233,7 +238,7 @@ final class VideoEncoder: @unchecked Sendable {
                  "periodic keyframes \(Self.periodicKeyframes)")
     }
 
-    private static func makeLane(_ c: (codec: VideoCodec, width: Int, height: Int, fps: Int, bitrateMbps: Int, displayP3: Bool, tenBit: Bool),
+    private static func makeLane(_ c: (codec: VideoCodec, width: Int, height: Int, fps: Int, bitrateMbps: Int, displayP3: Bool, tenBit: Bool, wifi: Bool),
                                  full444: Bool, convertFromBGRA: Bool) throws -> Lane {
         // Low-latency rate control only produces 4:2:0 (measured: it silently
         // falls back to Main 4:2:0), so the 4:4:4 lane uses the standard one.
@@ -268,8 +273,9 @@ final class VideoEncoder: @unchecked Sendable {
             kVTCompressionPropertyKey_RealTime: true,
             kVTCompressionPropertyKey_AllowFrameReordering: false,          // no B-frames: lowest latency
             kVTCompressionPropertyKey_AverageBitRate: bitsPerSecond,
-            // Cap bursts at 1.5x the average over one second.
-            kVTCompressionPropertyKey_DataRateLimits: [min(bitsPerSecond / 8 * 3 / 2, Int(Int32.max)), 1] as CFArray,
+            // Cap bursts: 1.5x the average per second; over Wi-Fi tighter, with a 100 ms window (P1-170).
+            kVTCompressionPropertyKey_DataRateLimits: EncoderRateLimits.dataRateLimits(bitsPerSecond: bitsPerSecond,
+                                                                                       wifi: c.wifi) as CFArray,
             // On Apple Silicon standard-RC HEVC uses ExpectedFrameRate for Media Engine
             // DVFS P-state pacing: at 60 it clocks down to ~16 ms after ~5 s of light frames
             // (BN-01). Hinting 120 keeps the Media Engine in its fast P-state while
@@ -376,11 +382,11 @@ final class VideoEncoder: @unchecked Sendable {
             defer { self.submitLock.unlock() }
             guard !self.invalidated.withLock({ $0 }) else { return }
             let bps = Self.clampedBitsPerSecond(mbps: mbps)
-            let burstBytesPerSec = min(bps / 8 * 3 / 2, Int(Int32.max))
+            let limits = EncoderRateLimits.dataRateLimits(bitsPerSecond: bps, wifi: self.wifi) as CFArray
             let lanes: [Lane] = [self.motion] + (self.still.map { [$0] } ?? [])
             for lane in lanes {
                 VTSessionSetProperty(lane.session, key: kVTCompressionPropertyKey_AverageBitRate, value: bps as CFNumber)
-                VTSessionSetProperty(lane.session, key: kVTCompressionPropertyKey_DataRateLimits, value: [burstBytesPerSec, 1] as CFArray)
+                VTSessionSetProperty(lane.session, key: kVTCompressionPropertyKey_DataRateLimits, value: limits)
             }
             Log.info("encoder bitrate updated live to \(mbps) Mbit/s")
         }
