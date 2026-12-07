@@ -436,6 +436,7 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
             encoder.endEncoding()
         }
         commands.present(drawable)
+        guard !lock.withLock({ backgrounded }) else { return }
         commands.commit()
     }
 
@@ -552,6 +553,7 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
                 if self.gpuTimes.count < 1024 { self.gpuTimes.append(end - start) }
             }
         }
+        guard !lock.withLock({ backgrounded }) else { return }
         commands.commit()
         // Let the texture cache drop entries for buffers no longer in use
         // (audit: it was never flushed).

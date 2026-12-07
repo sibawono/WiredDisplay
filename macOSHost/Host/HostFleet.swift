@@ -41,6 +41,8 @@ final class HostFleet: @unchecked Sendable {
     var onControllerAdded: (@Sendable (HostController) -> Void)?
     /// Main queue: an unplugged idle controller was removed.
     var onControllerRemoved: (@Sendable (HostController) -> Void)?
+    /// Main queue: file transfer progress or completion notification.
+    var onFileTransferEvent: (@Sendable (_ title: String, _ detail: String?, _ progress: Double?, _ url: URL?) -> Void)?
 
     init(options: HostController.Options, confirmPairing: @escaping @Sendable (SecureChannel.Peer) -> Bool) {
         currentOptions = OSAllocatedUnfairLock(initialState: options)
@@ -317,6 +319,14 @@ final class HostFleet: @unchecked Sendable {
                                         cameraBridge: cameraBridge,
                                         confirmPairing: confirmPairing) { _ in }
         controller.onCameraStateChange = { [weak self] in self?.changed() }
+        controller.onFileTransferEvent = { [weak self] title, detail, progress, url in
+            guard let self else { return }
+            let notify = self.onFileTransferEvent
+            DispatchQueue.main.async {
+                notify?(title, detail, progress, url)
+            }
+            self.changed()
+        }
         // The state closure above cannot see the controller; record states and notify here.
         controller.onStateRecorded = { [weak self, weak controller] state in
             guard let self, let controller else { return }
@@ -513,6 +523,16 @@ final class HostFleet: @unchecked Sendable {
 
     func setCamera(enabled: Bool, centerStage: Bool) {
         focus?.setCamera(enabled: enabled, centerStage: centerStage)
+        changed()
+    }
+
+    func setDisplayPosition(_ position: DisplayPosition) {
+        focus?.setDisplayPosition(position)
+        changed()
+    }
+
+    func sendFile(url: URL) {
+        focus?.sendFile(url: url)
         changed()
     }
 

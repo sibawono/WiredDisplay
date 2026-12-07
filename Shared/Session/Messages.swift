@@ -8,8 +8,8 @@ public enum SessionConstants {
     public static let clientPort: UInt16 = 9100
     public static let maxNameBytes = 64
     public static let maxReasonBytes = 256
-    /// Maximum UTF-8 clipboard text payload synced over SecureChannel (64 KiB).
-    public static let maxClipboardBytes = 65_536
+    /// Maximum UTF-8 clipboard text payload synced over SecureChannel (fits strictly inside 64 KiB control frame + AES-GCM tag).
+    public static let maxClipboardBytes = 64_000
     /// Fixed PCM format for both audio directions (D-017).
     public static let audioSampleRate: Double = 48_000
     /// Speaker (Mac -> iPad) is stereo, microphone (iPad -> Mac) mono.
@@ -186,6 +186,16 @@ public enum ControlMessage: Sendable, Equatable {
     case macLockState(Bool)
     /// Client -> host: user tapped "Unlock Mac" on the iPad while the Mac is locked.
     case requestUnlock
+    /// Client -> host: iPad battery percentage (0...100, or 255 if unknown) and charging state.
+    case batteryStatus(level: UInt8, charging: Bool)
+    /// Bidirectional: start a Quick File Send transfer.
+    case fileStart(transferID: UInt32, name: String, totalBytes: UInt64)
+    /// Bidirectional: one data chunk (up to `FileTransferSupport.chunkSize`) for an active transfer.
+    case fileChunk(transferID: UInt32, offset: UInt64, data: [UInt8])
+    /// Bidirectional: finish or cancel an active transfer.
+    case fileEnd(transferID: UInt32, cancelled: Bool)
+    /// Bidirectional: receiver confirmation (accepted/saved or rejected with reason).
+    case fileAck(transferID: UInt32, accepted: Bool, message: String)
 }
 
 /// Canonical message format signed by the iPad Secure Enclave and verified by `pam_wireddisplay.so`.
@@ -318,7 +328,7 @@ public enum InputEvent: Sendable, Equatable {
 
 public enum SessionCodec {
     private enum ControlTag: UInt8 {
-        case hello = 1, streamConfig, requestKeyframe, ping, pong, bye, audioRoute, videoActive, authHello, authProof, decodeFailed, brightness, cursor, cursorImage, panelSize, displaySpace, qualityPreset, volume, sleepMac, authChallenge, authResponse, biometricPublicKey, cameraState, cameraRequestKeyframe, hostNotice, clipboardText, macLockState, requestUnlock
+        case hello = 1, streamConfig, requestKeyframe, ping, pong, bye, audioRoute, videoActive, authHello, authProof, decodeFailed, brightness, cursor, cursorImage, panelSize, displaySpace, qualityPreset, volume, sleepMac, authChallenge, authResponse, biometricPublicKey, cameraState, cameraRequestKeyframe, hostNotice, clipboardText, macLockState, requestUnlock, batteryStatus, fileStart, fileChunk, fileEnd, fileAck
     }
 
     private enum InputTag: UInt8 {
@@ -432,6 +442,30 @@ public enum SessionCodec {
             writer.u8(locked ? 1 : 0)
         case .requestUnlock:
             writer.u8(ControlTag.requestUnlock.rawValue)
+        case .batteryStatus(let level, let charging):
+            writer.u8(ControlTag.batteryStatus.rawValue)
+            writer.u8(level)
+            writer.u8(charging ? 1 : 0)
+        case .fileStart(let transferID, let name, let totalBytes):
+            writer.u8(ControlTag.fileStart.rawValue)
+            writer.u32(transferID)
+            writer.string(truncatedUTF8(name, maxBytes: FileTransferSupport.maxFilenameBytes))
+            writer.u64(totalBytes)
+        case .fileChunk(let transferID, let offset, let data):
+            writer.u8(ControlTag.fileChunk.rawValue)
+            writer.u32(transferID)
+            writer.u64(offset)
+            writer.u32(UInt32(clamping: data.count))
+            writer.raw(data)
+        case .fileEnd(let transferID, let cancelled):
+            writer.u8(ControlTag.fileEnd.rawValue)
+            writer.u32(transferID)
+            writer.u8(cancelled ? 1 : 0)
+        case .fileAck(let transferID, let accepted, let message):
+            writer.u8(ControlTag.fileAck.rawValue)
+            writer.u32(transferID)
+            writer.u8(accepted ? 1 : 0)
+            writer.string(truncatedUTF8(message, maxBytes: SessionConstants.maxReasonBytes))
         case .cursorImage(let image):
             writer.u8(ControlTag.cursorImage.rawValue)
             writer.f32(image.width)
@@ -588,6 +622,36 @@ public enum SessionCodec {
             message = .macLockState(try reader.u8() != 0)
         case .requestUnlock:
             message = .requestUnlock
+        case .batteryStatus:
+            let level = try reader.u8()
+            guard level <= 100 || level == 255 else { throw WireError.invalidValue("batteryStatus level \(level)") }
+            message = .batteryStatus(level: level, charging: try reader.u8() != 0)
+        case .fileStart:
+            let transferID = try reader.u32()
+            let name = try reader.string(maxBytes: FileTransferSupport.maxFilenameBytes)
+            let totalBytes = try reader.u64()
+            guard totalBytes <= FileTransferSupport.maxFileBytes else {
+                throw WireError.invalidValue("fileStart totalBytes \(totalBytes)")
+            }
+            message = .fileStart(transferID: transferID, name: name, totalBytes: totalBytes)
+        case .fileChunk:
+            let transferID = try reader.u32()
+            let offset = try reader.u64()
+            let count = Int(try reader.u32())
+            guard count <= FileTransferSupport.chunkSize,
+                  offset <= FileTransferSupport.maxFileBytes,
+                  UInt64(count) <= FileTransferSupport.maxFileBytes - offset else {
+                throw WireError.invalidValue("fileChunk offset/count out of bounds (\(offset)/\(count))")
+            }
+            message = .fileChunk(transferID: transferID, offset: offset, data: try reader.raw(count: count))
+        case .fileEnd:
+            let transferID = try reader.u32()
+            message = .fileEnd(transferID: transferID, cancelled: try reader.u8() != 0)
+        case .fileAck:
+            let transferID = try reader.u32()
+            let accepted = try reader.u8() != 0
+            let text = try reader.string(maxBytes: SessionConstants.maxReasonBytes)
+            message = .fileAck(transferID: transferID, accepted: accepted, message: text)
         case .cursorImage:
             let width = try reader.f32(), height = try reader.f32()
             let hotX = try reader.f32(), hotY = try reader.f32()

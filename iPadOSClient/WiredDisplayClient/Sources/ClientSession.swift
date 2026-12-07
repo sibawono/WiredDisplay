@@ -67,6 +67,35 @@ final class ConnectionModel {
     var pendingUnlock: PendingUnlock?
     /// True while the connected Mac's Lock Screen is active (enables 1-tap "Unlock Mac" pill).
     var macLocked = false
+    /// Quick File Send status, progress (0...1), toast banner, and most recent file received from Mac.
+    struct FileToast: Equatable, Sendable {
+        enum Kind: Equatable, Sendable { case progress, success, error }
+        let kind: Kind
+        let title: String
+        let detail: String?
+        let progress: Double?
+        let url: URL?
+        let token: Int
+    }
+    var fileTransferStatus: String?
+    var fileTransferProgress: Double?
+    var fileTransferToast: FileToast?
+    var lastReceivedFileURL: URL?
+    private var fileToastToken = 0
+
+    func showFileToast(kind: FileToast.Kind, title: String, detail: String?, progress: Double?, url: URL? = nil) {
+        fileToastToken &+= 1
+        let token = fileToastToken
+        let resolvedKind: FileToast.Kind = progress != nil ? .progress : kind
+        fileTransferToast = FileToast(kind: resolvedKind, title: title, detail: detail, progress: progress, url: url, token: token)
+        if progress == nil {
+            let delay: TimeInterval = url != nil ? 8.0 : 4.0
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.fileTransferToast?.token == token else { return }
+                self.fileTransferToast = nil
+            }
+        }
+    }
 }
 
 /// Client side of a session (iPad). Listens on 127.0.0.1:9100; the Mac dials in
@@ -142,6 +171,29 @@ final class ClientSession: @unchecked Sendable {
     private var offsetSamples: [Int64] = []
     private var transitSamples: [Double] = []
     private var droppedMicrophone = 0
+    private var reportedBattery: (level: UInt8, charging: Bool)?
+    private struct IncomingFileTransfer {
+        let id: UInt32
+        let name: String
+        let url: URL
+        let totalBytes: UInt64
+        var receivedBytes: UInt64 = 0
+        var lastReportedPct: Int = -1
+        let handle: FileHandle
+    }
+    private var incomingFile: IncomingFileTransfer?
+    private var nextFileTransferID: UInt32 = 1
+    private let fileTransferQueue = DispatchQueue(label: "wireddisplay.client.filetransfer", qos: .userInitiated)
+
+    private func showFileToast(
+        kind: ConnectionModel.FileToast.Kind = .success,
+        title: String,
+        detail: String?,
+        progress: Double?,
+        url: URL? = nil
+    ) {
+        ui { $0.showFileToast(kind: kind, title: title, detail: detail, progress: progress, url: url) }
+    }
 
     init(model: ConnectionModel, renderer: SwitchableSink, hello: Hello, speakerSink: AudioJitterBuffer) {
         self.model = model
@@ -551,6 +603,11 @@ final class ClientSession: @unchecked Sendable {
         trustedPeer = nil
         pendingHostHello = nil
         activeLockscreenID = nil
+        if let incoming = incomingFile {
+            try? incoming.handle.close()
+            try? FileManager.default.removeItem(at: incoming.url)
+            incomingFile = nil
+        }
         current.stateUpdateHandler = nil
         if sendBye, peerHello != nil, let wire = try? framer.frame(.control, payload: SessionCodec.encode(.bye(reason))) {
             current.send(content: Data(wire), completion: .contentProcessed { _ in current.cancel() })
@@ -572,6 +629,10 @@ final class ClientSession: @unchecked Sendable {
             $0.macLocked = false
             $0.liveFPS = 0
             $0.liveLatencyMs = nil
+            $0.fileTransferProgress = nil
+            if $0.fileTransferToast?.kind == .progress {
+                $0.fileTransferToast = nil
+            }
             $0.lastError = reason
             if case .failed = $0.phase { return }
             $0.phase = stillRunning ? .waitingForMac : .starting
@@ -696,7 +757,7 @@ final class ClientSession: @unchecked Sendable {
             case .displaySpace(let raw):
                 ui { $0.displaySpace = Int(raw) }
             case .qualityPreset(let raw):
-                ui { $0.qualityPreset = Int(raw) }
+                ui { $0.qualityPreset = min(Int(raw), 2) }
             case .volume(let level, let muted):
                 ui { $0.macVolume = level; $0.macMuted = muted }
             case .authChallenge(let requestID, let service, let username, let reason, let nonce):
@@ -755,6 +816,22 @@ final class ClientSession: @unchecked Sendable {
                 applyRemoteClipboard(text)
             case .macLockState(let locked):
                 ui { $0.macLocked = locked }
+            case .batteryStatus:
+                break
+            case .fileStart(let transferID, let name, let totalBytes):
+                handleFileStart(transferID: transferID, name: name, totalBytes: totalBytes, on: current)
+            case .fileChunk(let transferID, let offset, let data):
+                handleFileChunk(transferID: transferID, offset: offset, data: data)
+            case .fileEnd(let transferID, let cancelled):
+                handleFileEnd(transferID: transferID, cancelled: cancelled, on: current)
+            case .fileAck(_, let accepted, let message):
+                ui {
+                    $0.fileTransferStatus = accepted ? "Sent: \(message)" : "Transfer failed: \(message)"
+                    $0.fileTransferProgress = nil
+                }
+                if !accepted {
+                    showFileToast(kind: .error, title: "Transfer Failed", detail: message, progress: nil)
+                }
             case .pong, .requestKeyframe, .audioRoute, .videoActive, .decodeFailed, .panelSize, .sleepMac, .authResponse, .biometricPublicKey, .requestUnlock:
                 break
             case .authHello, .authProof:
@@ -911,6 +988,282 @@ final class ClientSession: @unchecked Sendable {
         }
     }
 
+    // MARK: battery & quick file send
+
+    func sendBatteryStatus(level: UInt8, charging: Bool) {
+        let clamped = min(level, 100)
+        queue.async { [self] in
+            reportedBattery = (clamped, charging)
+            guard let current = connection, trustedPeer != nil else { return }
+            send(stream: .control,
+                 payload: SessionCodec.encode(.batteryStatus(level: clamped, charging: charging)),
+                 on: current)
+        }
+    }
+
+    /// Sends a local file (from `.fileImporter` or a temporary `PhotosPicker` `FileRepresentation`)
+    /// in 48 KB chunks with bounded in-flight backpressure so video, input, mic, and camera stay responsive.
+    func sendFile(url: URL, displayName: String? = nil, deleteAfterSend: Bool = false) {
+        fileTransferQueue.async { [weak self] in
+            defer { if deleteAfterSend { try? FileManager.default.removeItem(at: url) } }
+            guard let self else { return }
+            let accessed = deleteAfterSend ? false : url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            let filename = FileTransferSupport.sanitizeFilename(displayName ?? url.lastPathComponent)
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  (attrs[.type] as? FileAttributeType) == .typeRegular,
+                  let size = (attrs[.size] as? NSNumber)?.uint64Value else {
+                self.ui {
+                    $0.fileTransferStatus = "Could not read \(filename)"
+                    $0.fileTransferProgress = nil
+                }
+                self.showFileToast(kind: .error, title: "Transfer Failed", detail: "Could not read \(filename)", progress: nil)
+                return
+            }
+            guard size > 0, size <= FileTransferSupport.maxFileBytes else {
+                let msg = size == 0 ? "\(filename) is empty" : "Maximum size is 100 MB"
+                self.ui {
+                    $0.fileTransferStatus = msg
+                    $0.fileTransferProgress = nil
+                }
+                self.showFileToast(kind: .error, title: "Cannot Send File", detail: msg, progress: nil)
+                return
+            }
+            guard let handle = try? FileHandle(forReadingFrom: url) else {
+                self.ui {
+                    $0.fileTransferStatus = "Could not open \(filename)"
+                    $0.fileTransferProgress = nil
+                }
+                self.showFileToast(kind: .error, title: "Transfer Failed", detail: "Could not open \(filename)", progress: nil)
+                return
+            }
+            defer { try? handle.close() }
+
+            var transferID: UInt32 = 0
+            var activeConn: NWConnection?
+            self.queue.sync {
+                guard self.trustedPeer != nil, let conn = self.connection else { return }
+                transferID = self.nextFileTransferID
+                self.nextFileTransferID &+= 1
+                if self.nextFileTransferID == 0 { self.nextFileTransferID = 1 }
+                activeConn = conn
+                self.send(stream: .control,
+                          payload: SessionCodec.encode(.fileStart(transferID: transferID, name: filename, totalBytes: size)),
+                          on: conn)
+            }
+            guard let conn = activeConn else {
+                self.ui {
+                    $0.fileTransferStatus = "Not connected to Mac"
+                    $0.fileTransferProgress = nil
+                }
+                self.showFileToast(kind: .error, title: "Not Connected", detail: "Connect to your Mac first", progress: nil)
+                return
+            }
+            self.ui {
+                $0.fileTransferStatus = "Sending \(filename)…"
+                $0.fileTransferProgress = 0
+            }
+            self.showFileToast(kind: .progress, title: "Sending to Mac…", detail: filename, progress: 0)
+
+            var offset: UInt64 = 0
+            var lastReportedPct = -1
+            var disconnected = false
+            var readFailed = false
+            while offset < size {
+                // Backpressure: keep in-flight sends <= 8 so input, mic, camera, and video are never starved.
+                while true {
+                    let state: (alive: Bool, congested: Bool) = self.queue.sync {
+                        guard self.connection === conn, self.trustedPeer != nil else { return (false, false) }
+                        return (true, self.outstandingSends >= 8)
+                    }
+                    if !state.alive { disconnected = true; break }
+                    if !state.congested { break }
+                    Thread.sleep(forTimeInterval: 0.004)
+                }
+                if disconnected { break }
+
+                let chunk: Data
+                do {
+                    chunk = try handle.read(upToCount: FileTransferSupport.chunkSize) ?? Data()
+                } catch {
+                    readFailed = true
+                    break
+                }
+                if chunk.isEmpty { break }
+                let bytes = [UInt8](chunk)
+                let currentOffset = offset
+                let sent: Bool = self.queue.sync {
+                    guard self.connection === conn, self.trustedPeer != nil else { return false }
+                    self.send(stream: .control,
+                              payload: SessionCodec.encode(.fileChunk(transferID: transferID, offset: currentOffset, data: bytes)),
+                              on: conn)
+                    return true
+                }
+                if !sent { disconnected = true; break }
+                offset += UInt64(bytes.count)
+                let fraction = min(1.0, Double(offset) / Double(size))
+                let pct = Int((fraction * 100).rounded())
+                if pct >= lastReportedPct + 5 || offset >= size {
+                    lastReportedPct = pct
+                    self.ui {
+                        $0.fileTransferStatus = "Sending \(filename) (\(pct)%)"
+                        $0.fileTransferProgress = fraction
+                    }
+                    self.showFileToast(kind: .progress, title: "Sending to Mac (\(pct)%)", detail: filename, progress: fraction)
+                }
+            }
+
+            if disconnected || readFailed || offset != size {
+                if !disconnected {
+                    self.queue.async {
+                        guard self.connection === conn, self.trustedPeer != nil else { return }
+                        self.send(stream: .control,
+                                  payload: SessionCodec.encode(.fileEnd(transferID: transferID, cancelled: true)),
+                                  on: conn)
+                    }
+                }
+                let reason = disconnected ? "Connection lost" : "Could not read \(filename)"
+                self.ui {
+                    $0.fileTransferStatus = "Transfer failed: \(reason)"
+                    $0.fileTransferProgress = nil
+                }
+                self.showFileToast(kind: .error, title: "Transfer Failed", detail: reason, progress: nil)
+                return
+            }
+
+            let finished: Bool = self.queue.sync {
+                guard self.connection === conn, self.trustedPeer != nil else { return false }
+                self.send(stream: .control,
+                          payload: SessionCodec.encode(.fileEnd(transferID: transferID, cancelled: false)),
+                          on: conn)
+                return true
+            }
+            guard finished else {
+                self.ui {
+                    $0.fileTransferStatus = "Transfer failed: Connection lost"
+                    $0.fileTransferProgress = nil
+                }
+                self.showFileToast(kind: .error, title: "Transfer Failed", detail: "Connection lost", progress: nil)
+                return
+            }
+            self.ui {
+                $0.fileTransferStatus = "Sent \(filename)"
+                $0.fileTransferProgress = nil
+            }
+            self.showFileToast(kind: .success, title: "Sent to Mac", detail: filename, progress: nil)
+            ClientLog.write("file transfer: sent \(filename) (\(size) bytes)")
+        }
+    }
+
+    private func handleFileStart(transferID: UInt32, name: String, totalBytes: UInt64, on current: NWConnection) {
+        if let prev = incomingFile {
+            try? prev.handle.close()
+            try? FileManager.default.removeItem(at: prev.url)
+            incomingFile = nil
+        }
+        guard totalBytes <= FileTransferSupport.maxFileBytes else {
+            send(stream: .control,
+                 payload: SessionCodec.encode(.fileAck(transferID: transferID, accepted: false, message: "File exceeds 100 MB limit")),
+                 on: current)
+            return
+        }
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = docs.appendingPathComponent("Received", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        guard let (dest, handle) = try? FileTransferSupport.createUniqueFile(in: dir, filename: name) else {
+            send(stream: .control,
+                 payload: SessionCodec.encode(.fileAck(transferID: transferID, accepted: false, message: "Could not create file on iPad")),
+                 on: current)
+            return
+        }
+        let cleanName = dest.lastPathComponent
+        incomingFile = IncomingFileTransfer(id: transferID, name: cleanName, url: dest, totalBytes: totalBytes, handle: handle)
+        ui {
+            $0.fileTransferStatus = "Receiving \(cleanName)…"
+            $0.fileTransferProgress = 0
+        }
+        showFileToast(kind: .progress, title: "Receiving from Mac…", detail: cleanName, progress: 0)
+    }
+
+    private func handleFileChunk(transferID: UInt32, offset: UInt64, data: [UInt8]) {
+        guard var transfer = incomingFile, transfer.id == transferID else { return }
+        let nextTotal = transfer.receivedBytes + UInt64(data.count)
+        guard offset == transfer.receivedBytes,
+              nextTotal <= transfer.totalBytes,
+              nextTotal <= FileTransferSupport.maxFileBytes else {
+            try? transfer.handle.close()
+            try? FileManager.default.removeItem(at: transfer.url)
+            incomingFile = nil
+            ui {
+                $0.fileTransferStatus = "Transfer failed: out-of-order chunk"
+                $0.fileTransferProgress = nil
+            }
+            showFileToast(kind: .error, title: "Transfer Failed", detail: transfer.name, progress: nil)
+            return
+        }
+        do {
+            try transfer.handle.write(contentsOf: Data(data))
+            transfer.receivedBytes = nextTotal
+            if transfer.totalBytes > 0 {
+                let fraction = min(1.0, Double(nextTotal) / Double(transfer.totalBytes))
+                let pct = min(100, Int((fraction * 100).rounded()))
+                if pct >= transfer.lastReportedPct + 5 || nextTotal >= transfer.totalBytes {
+                    transfer.lastReportedPct = pct
+                    let name = transfer.name
+                    ui {
+                        $0.fileTransferStatus = "Receiving \(name) (\(pct)%)"
+                        $0.fileTransferProgress = fraction
+                    }
+                    showFileToast(kind: .progress, title: "Receiving from Mac (\(pct)%)", detail: name, progress: fraction)
+                }
+            }
+            incomingFile = transfer
+        } catch {
+            try? transfer.handle.close()
+            try? FileManager.default.removeItem(at: transfer.url)
+            incomingFile = nil
+            ui {
+                $0.fileTransferStatus = "Write failed: \(error.localizedDescription)"
+                $0.fileTransferProgress = nil
+            }
+            showFileToast(kind: .error, title: "Transfer Failed", detail: error.localizedDescription, progress: nil)
+        }
+    }
+
+    private func handleFileEnd(transferID: UInt32, cancelled: Bool, on current: NWConnection) {
+        guard let transfer = incomingFile, transfer.id == transferID else { return }
+        incomingFile = nil
+        try? transfer.handle.close()
+        if cancelled || transfer.receivedBytes != transfer.totalBytes {
+            try? FileManager.default.removeItem(at: transfer.url)
+            let reason = cancelled ? "Transfer cancelled" : "Incomplete transfer"
+            ui {
+                $0.fileTransferStatus = reason
+                $0.fileTransferProgress = nil
+            }
+            if !cancelled {
+                send(stream: .control,
+                     payload: SessionCodec.encode(.fileAck(transferID: transferID, accepted: false, message: reason)),
+                     on: current)
+            }
+            showFileToast(kind: .error, title: cancelled ? "Transfer Cancelled" : "Transfer Incomplete", detail: transfer.name, progress: nil)
+            return
+        }
+        let savedName = transfer.name
+        let savedURL = transfer.url
+        send(stream: .control,
+             payload: SessionCodec.encode(.fileAck(transferID: transferID, accepted: true, message: "Saved \(savedName)")),
+             on: current)
+        ui {
+            $0.fileTransferStatus = "Received \(savedName)"
+            $0.fileTransferProgress = nil
+            $0.lastReceivedFileURL = savedURL
+        }
+        showFileToast(kind: .success, title: "Received from Mac", detail: savedName, progress: nil, url: savedURL)
+        ClientLog.write("file transfer: received \(savedName) (\(transfer.receivedBytes) bytes)")
+    }
+
     private func acceptHostHello(_ host: Hello, on current: NWConnection) throws {
         guard host.protocolVersion == SessionConstants.protocolVersion else {
             throw WireError.invalidValue("Mac protocol \(host.protocolVersion)")
@@ -933,6 +1286,11 @@ final class ClientSession: @unchecked Sendable {
         }
         if let reportedBrightness {
             send(stream: .control, payload: SessionCodec.encode(.brightness(reportedBrightness)), on: current)
+        }
+        if let reportedBattery {
+            send(stream: .control,
+                 payload: SessionCodec.encode(.batteryStatus(level: reportedBattery.level, charging: reportedBattery.charging)),
+                 on: current)
         }
         if let bioKey = BiometricAuthKey.publicKey() {
             send(stream: .control, payload: SessionCodec.encode(.biometricPublicKey(bioKey)), on: current)

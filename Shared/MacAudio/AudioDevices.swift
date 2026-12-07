@@ -77,6 +77,17 @@ public enum AudioDevices {
         return id
     }
 
+    /// True when at least one macOS process has active audio IO running on `device`.
+    public static func isRunningSomewhere(_ device: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+                                                 mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var running: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &running) == noErr else { return false }
+        return running != 0
+    }
+
     /// Points an AVAudioEngine's input or output node at a specific device.
     /// Must be called before the engine starts.
     public static func bind(_ node: AVAudioIONode, to device: AudioDeviceID) throws {

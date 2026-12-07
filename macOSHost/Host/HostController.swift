@@ -26,44 +26,47 @@ import WDVideo
 /// Picture quality presets (menu bar "Quality", D-027). Each maps to the
 /// encoder's chroma path and bit depth.
 enum QualityPreset: String, CaseIterable, Sendable {
-    case balanced, pro, ultra, highColor
+    case balanced, pro, ultra
 
     var chroma: ChromaMode {
         switch self {
         case .balanced: return .hybrid
         case .pro: return .c420
-        case .ultra, .highColor: return .c444
+        case .ultra: return .c444
         }
     }
 
-    var tenBit: Bool { self != .highColor }
+    var tenBit: Bool { true }
 
     var title: String {
         switch self {
         case .balanced: return "Balanced"
         case .pro: return "Pro"
         case .ultra: return "Ultra"
-        case .highColor: return "High Color"
         }
     }
 
     var detail: String {
         switch self {
-        case .balanced: return "4:2:0 while moving, 4:4:4 when still. Smooth cursor, sharp text."
-        case .pro: return "Lowest latency, smooth gradients. Coloured text edges slightly soft."
-        case .ultra: return "Sharpest colour and gradients. The cursor can lag in fast motion."
-        case .highColor: return "Full colour detail, 8-bit. Some gradient banding; cursor can lag."
+        case .balanced: return "4:2:0 while moving, 4:4:4 10-bit when still. Fast response, sharp text."
+        case .pro: return "Lowest latency, zero lane switches. Smooth gradients and video."
+        case .ultra: return "1:1 4:4:4 10-bit colour on every frame. Best for design and colour work."
         }
     }
 
     init?(chroma: ChromaMode, tenBit: Bool) {
-        guard let match = Self.allCases.first(where: { $0.chroma == chroma && $0.tenBit == tenBit }) else { return nil }
-        self = match
+        switch chroma {
+        case .hybrid: self = .balanced
+        case .c420: self = .pro
+        case .c444: self = .ultra
+        }
     }
 
     static let defaultsKey = "qualityPreset"
     static var saved: QualityPreset? {
-        UserDefaults.standard.string(forKey: defaultsKey).flatMap(QualityPreset.init(rawValue:))
+        guard let raw = UserDefaults.standard.string(forKey: defaultsKey) else { return nil }
+        if raw == "highColor" { return .ultra }
+        return QualityPreset(rawValue: raw)
     }
 }
 
@@ -393,10 +396,43 @@ final class HostController: @unchecked Sendable {
         var streamingSince: Date?
         var rttMs: Double?
         var bitrateMbps: Int?
+        var iPadBatteryLevel: Int?
+        var iPadBatteryCharging = false
+        var isExtendedDisplay = false
+        var displayPosition: DisplayPosition?
+        var liveFPS: Double = 0
+        var liveEncodeP50Ms: Double = 0
+        var videoDropped: Int = 0
+        var fileTransferStatus: String?
+        var fileTransferProgress: Double?
+        var lastReceivedFileURL: URL?
     }
 
     private let sessionStatus = OSAllocatedUnfairLock(initialState: SessionStatus())
-    var status: SessionStatus { sessionStatus.withLock { $0 } }
+    /// Lock-protected weak-free references for non-blocking live telemetry reads from `@MainActor`.
+    private let telemetryRefs = OSAllocatedUnfairLock<(encoder: VideoEncoder?, socket: (any FramedTransport)?)>(initialState: (nil, nil))
+    var status: SessionStatus {
+        var snap = sessionStatus.withLock { $0 }
+        let refs = telemetryRefs.withLock { $0 }
+        let t = refs.encoder?.liveTelemetry ?? (fps: 0, encodeP50Ms: 0)
+        snap.liveFPS = t.fps
+        snap.liveEncodeP50Ms = t.encodeP50Ms
+        snap.videoDropped = refs.socket?.droppedVideoFrames ?? 0
+        return snap
+    }
+
+    private struct IncomingFileTransfer {
+        let transferID: UInt32
+        let filename: String
+        let totalBytes: UInt64
+        let destination: URL
+        let handle: FileHandle
+        var receivedBytes: UInt64 = 0
+        var lastReportedPct: Int = -1
+    }
+    private var incomingTransfer: IncomingFileTransfer?
+    private let fileTransferQueue = DispatchQueue(label: "wireddisplay.host.filetransfer")
+    private var nextTransferID: UInt32 = 1
 
     /// The WiredDisplay screen while video runs (for brightness keys).
     private let currentDisplay = OSAllocatedUnfairLock<CGDirectDisplayID?>(initialState: nil)
@@ -873,7 +909,7 @@ final class HostController: @unchecked Sendable {
             queue.async { [self] in
                 guard let audio, let socket, !socket.isClosed, sessionStatus.withLock({ $0.speaker }) else { return }
                 audioQueue.async {
-                    guard audio.isSpeakerRunning else { return }
+                    guard audio.isSpeakerRunning || audio.isSpeakerWanted else { return }
                     audio.stopSpeaker()
                     self.speakerPausedForDisplaySleep = true
                     Log.info("audio: paused speaker tap while displays sleep (PLW-06)")
@@ -1070,6 +1106,7 @@ final class HostController: @unchecked Sendable {
 
             let started = Date()
             var sessionRan = false
+            var seenWiredSerials: Set<String> = []
 
             // Always prefer USB-C whenever allowed and available (Apple usbmuxd, Android AOA, or ADB).
             if mode.allowsUSB {
@@ -1077,6 +1114,7 @@ final class HostController: @unchecked Sendable {
                 let isAoaBound = deviceSerial.flatMap(AoaClient.stripPrefix) != nil
                 let wired = (isAdbBound || isAoaBound) ? [] : pollWiredDevicesOnce()
                 let mine = deviceSerial.map { serial in wired.filter { $0.serialNumber == serial } } ?? wired
+                seenWiredSerials = Set(mine.map(\.serialNumber))
                 let aoaDevices = isAdbBound ? [] : pollAoaDevicesOnce()
                 let adbDevices = isAoaBound ? [] : pollAdbDevicesOnce()
 
@@ -1170,13 +1208,19 @@ final class HostController: @unchecked Sendable {
                 func candidates() -> [WiFiConnectionPriority.Candidate] {
                     peers.map { .init(id: $0.id, hasDirectLink: $0.directInterface != nil) }
                 }
+                var newUSBAppeared = false
                 while WiFiConnectionPriority.shouldWaitForDirect(candidates(),
                           elapsed: ProcessInfo.processInfo.systemUptime - discoveryStarted),
                       !isStopping, !systemAsleep.withLock({ $0 }), transportMode == mode {
-                    Thread.sleep(forTimeInterval: 0.1)
+                    if mode.allowsUSB,
+                       pollWiredDevicesOnce().contains(where: { !seenWiredSerials.contains($0.serialNumber) }) {
+                        newUSBAppeared = true
+                        break
+                    }
+                    _ = runLoopWake.wait(timeout: .now() + 0.1)
                     peers = bonjour?.peers ?? []
                 }
-                guard !isStopping, !systemAsleep.withLock({ $0 }), transportMode == mode else { continue }
+                guard !newUSBAppeared, !isStopping, !systemAsleep.withLock({ $0 }), transportMode == mode else { continue }
                 for peer in peers {
                     Log.info("Bonjour: \(peer.name) \(peer.directInterface.map { "on the direct link \($0.name)" } ?? "only through the router")")
                 }
@@ -1532,7 +1576,8 @@ final class HostController: @unchecked Sendable {
             }
         )
         try runTransportSession(socket: socket, ended: ended, endReason: endReason, verified: verified,
-                                identityResult: identityResult, identityRead: identityRead)
+                                identityResult: identityResult, identityRead: identityRead,
+                                isDirectWiFi: direct != nil)
     }
 
     private func runTransportSession(socket: any FramedTransport,
@@ -1540,7 +1585,8 @@ final class HostController: @unchecked Sendable {
                                      endReason: OSAllocatedUnfairLock<String>,
                                      verified: DispatchSemaphore,
                                      identityResult: OSAllocatedUnfairLock<DeviceIdentity?>,
-                                     identityRead: DispatchSemaphore) throws {
+                                     identityRead: DispatchSemaphore,
+                                     isDirectWiFi: Bool = false) throws {
         let audio = HostAudioBridge(
             macSpeaker: { [weak audioRouter] in audioRouter?.preferredMacSpeaker() },
             localMirrorEnabled: Self.bothSpeakers,
@@ -1551,7 +1597,9 @@ final class HostController: @unchecked Sendable {
             socket?.send(.speaker, payload: packet.encoded())
         }
         let abr: AdaptiveBitrateController? = socket.transportKind == .wifi
-            ? AdaptiveBitrateController(config: .wifi(ceilingMbps: options.bitrateMbps))
+            ? AdaptiveBitrateController(config: isDirectWiFi
+                ? .wifiDirect(ceilingMbps: options.bitrateMbps)
+                : .wifi(ceilingMbps: options.bitrateMbps))
             : nil
         let notifyBrightnessNil = onBrightnessChange
         if let serial = sessionDeviceSerial, socket.transportKind == .usb {
@@ -1561,6 +1609,7 @@ final class HostController: @unchecked Sendable {
         }
         queue.sync {
             self.socket = socket
+            self.telemetryRefs.withLock { $0.socket = socket }
             self.audio = audio
             self.abrController = abr
             self.lastObservedVideoDrops = 0
@@ -1595,8 +1644,15 @@ final class HostController: @unchecked Sendable {
             videoQueue.sync { stopVideo() }
             audioQueue.sync { audio.stopAll() }
             queue.sync {
+                if let existing = self.incomingTransfer {
+                    try? existing.handle.close()
+                    try? FileManager.default.removeItem(at: existing.destination)
+                    self.incomingTransfer = nil
+                }
                 self.audio = nil
                 self.socket = nil
+                self.encoder = nil
+                self.telemetryRefs.withLock { $0 = (nil, nil) }
                 self.abrController = nil
                 self.lastObservedVideoDrops = 0
                 self.trusted = false
@@ -1803,6 +1859,20 @@ final class HostController: @unchecked Sendable {
         }
         if captureID != displayID {
             Log.info("WiredDisplay is mirroring display \(captureID) (\(source.size)); capturing that display")
+        } else if pipeline.display.isExtendedDisplay {
+            if let savedPos = Self.rememberedPosition(for: sessionDeviceSerial) {
+                pipeline.display.setPosition(savedPos)
+            }
+            let pos = pipeline.display.currentPosition()
+            sessionStatus.withLock {
+                $0.isExtendedDisplay = true
+                $0.displayPosition = pos
+            }
+        } else {
+            sessionStatus.withLock {
+                $0.isExtendedDisplay = false
+                $0.displayPosition = nil
+            }
         }
 
         pipeline.config = config
@@ -1906,7 +1976,10 @@ final class HostController: @unchecked Sendable {
             encoder.sendBacklog = { [weak socket] in socket?.queuedVideoFrames ?? 0 }
         }
         pipeline.encoder = encoder
-        queue.sync { self.encoder = encoder }
+        queue.sync {
+            self.encoder = encoder
+            self.telemetryRefs.withLock { $0.encoder = encoder }
+        }
         // Config before the first frame can be captured (D-042): the iPad
         // needs it to place the video, and frames must not overtake it.
         send(.streamConfig(pipeline.config), on: socket)
@@ -1947,6 +2020,13 @@ final class HostController: @unchecked Sendable {
     private func followDisplayMode() {
         guard let pipeline = video, let socket = pipeline.socket, let hello = pipeline.hello,
               pipeline.captureID != 0 else { return }
+        // Keep Extended Display / Position state fresh when external monitors are plugged or rearranged.
+        let extended = pipeline.captureID == pipeline.display.displayID && pipeline.display.isExtendedDisplay
+        let pos = extended ? pipeline.display.currentPosition() : nil
+        sessionStatus.withLock {
+            if $0.isExtendedDisplay != extended { $0.isExtendedDisplay = extended }
+            if $0.displayPosition != pos { $0.displayPosition = pos }
+        }
         let bounds = CGDisplayBounds(pipeline.captureID)
         let width = UInt32(bounds.width.rounded()), height = UInt32(bounds.height.rounded())
         guard width > 0, height > 0,
@@ -1994,6 +2074,161 @@ final class HostController: @unchecked Sendable {
     /// waking, the iPad was back at native and looked zoomed). `--space`
     /// on the command line still wins.
     private static let spacesKey = "displaySpaces"
+    private static let positionsKey = "displayPositions"
+
+    static func rememberedPosition(for device: String?) -> DisplayPosition? {
+        guard let device,
+              let raw = (UserDefaults.standard.dictionary(forKey: positionsKey) as? [String: String])?[device] else { return nil }
+        return DisplayPosition(rawValue: raw)
+    }
+
+    private static func rememberPosition(_ position: DisplayPosition, for device: String?) {
+        guard let device else { return }
+        var map = UserDefaults.standard.dictionary(forKey: positionsKey) as? [String: String] ?? [:]
+        map[device] = position.rawValue
+        UserDefaults.standard.set(map, forKey: positionsKey)
+    }
+
+    /// Moves ONLY WiredDisplay's own virtual display relative to the main display (Extended Display mode only).
+    func setDisplayPosition(_ position: DisplayPosition) {
+        videoQueue.async { [self] in
+            guard let pipeline = video, pipeline.display.isExtendedDisplay else {
+                sessionStatus.withLock { $0.isExtendedDisplay = false; $0.displayPosition = nil }
+                return
+            }
+            if pipeline.display.setPosition(position) {
+                Self.rememberPosition(position, for: sessionDeviceSerial)
+                sessionStatus.withLock {
+                    $0.isExtendedDisplay = true
+                    $0.displayPosition = position
+                }
+            }
+        }
+    }
+
+    /// Sends a local Mac file to the connected iPad over the encrypted control stream in 48 KB chunks.
+    func sendFile(url: URL) {
+        let filename = FileTransferSupport.sanitizeFilename(url.lastPathComponent)
+        fileTransferQueue.async { [self] in
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  (attrs[.type] as? FileAttributeType) == .typeRegular,
+                  let fileSize = (attrs[.size] as? NSNumber)?.uint64Value else {
+                sessionStatus.withLock {
+                    $0.fileTransferStatus = "Could not read \(filename)."
+                    $0.fileTransferProgress = nil
+                }
+                onFileTransferEvent?("Transfer Failed", "Could not read \(filename)", nil, nil)
+                return
+            }
+            guard fileSize > 0, fileSize <= FileTransferSupport.maxFileBytes else {
+                let msg = fileSize == 0 ? "\(filename) is empty." : "\(filename) exceeds 100 MB limit."
+                sessionStatus.withLock {
+                    $0.fileTransferStatus = msg
+                    $0.fileTransferProgress = nil
+                }
+                onFileTransferEvent?("Transfer Failed", msg, nil, nil)
+                return
+            }
+            guard let handle = try? FileHandle(forReadingFrom: url) else {
+                sessionStatus.withLock {
+                    $0.fileTransferStatus = "Could not open \(filename)."
+                    $0.fileTransferProgress = nil
+                }
+                onFileTransferEvent?("Transfer Failed", "Could not open \(filename)", nil, nil)
+                return
+            }
+            defer { try? handle.close() }
+            let transferID: UInt32 = queue.sync {
+                defer { nextTransferID &+= 1; if nextTransferID == 0 { nextTransferID = 1 } }
+                return nextTransferID
+            }
+            let activeSocket: (any FramedTransport)? = queue.sync {
+                guard trusted, let socket, !socket.isClosed else { return nil }
+                return socket
+            }
+            guard let activeSocket else {
+                sessionStatus.withLock {
+                    $0.fileTransferStatus = "No iPad connected."
+                    $0.fileTransferProgress = nil
+                }
+                return
+            }
+            sessionStatus.withLock {
+                $0.fileTransferStatus = "Sending \(filename)…"
+                $0.fileTransferProgress = 0
+            }
+            onFileTransferEvent?("Sending to iPad", filename, 0, nil)
+            guard send(.fileStart(transferID: transferID, name: filename, totalBytes: fileSize), on: activeSocket) else {
+                sessionStatus.withLock {
+                    $0.fileTransferStatus = "Transfer failed to start."
+                    $0.fileTransferProgress = nil
+                }
+                onFileTransferEvent?("Transfer Failed", filename, nil, nil)
+                return
+            }
+            // Pace gently (~12 MB/s on USB-C, ~6 MB/s on Wi-Fi) so 48 KB chunks never saturate
+            // the 512-slot control queue or starve live video/input.
+            let chunkDelay: TimeInterval = activeSocket.transportKind == .wifi ? 0.008 : 0.004
+            var offset: UInt64 = 0
+            var lastReportedPct = -1
+            var failed = false
+            while offset < fileSize {
+                if activeSocket.isClosed {
+                    failed = true
+                    break
+                }
+                let data: Data
+                do {
+                    data = try handle.read(upToCount: FileTransferSupport.chunkSize) ?? Data()
+                } catch {
+                    failed = true
+                    break
+                }
+                if data.isEmpty { break }
+                if !send(.fileChunk(transferID: transferID, offset: offset, data: [UInt8](data)), on: activeSocket) {
+                    failed = true
+                    break
+                }
+                offset += UInt64(data.count)
+                let fraction = min(1.0, Double(offset) / Double(fileSize))
+                let pct = Int((fraction * 100).rounded())
+                if pct >= lastReportedPct + 5 || offset >= fileSize {
+                    lastReportedPct = pct
+                    sessionStatus.withLock {
+                        $0.fileTransferStatus = "Sending \(filename) (\(pct)%)"
+                        $0.fileTransferProgress = fraction
+                    }
+                    onFileTransferEvent?("Sending to iPad (\(pct)%)", filename, fraction, nil)
+                }
+                Thread.sleep(forTimeInterval: chunkDelay)
+            }
+            if failed || offset != fileSize || activeSocket.isClosed {
+                if !activeSocket.isClosed {
+                    _ = send(.fileEnd(transferID: transferID, cancelled: true), on: activeSocket)
+                }
+                sessionStatus.withLock {
+                    $0.fileTransferStatus = "Transfer interrupted."
+                    $0.fileTransferProgress = nil
+                }
+                onFileTransferEvent?("Transfer Interrupted", filename, nil, nil)
+                return
+            }
+            guard send(.fileEnd(transferID: transferID, cancelled: false), on: activeSocket) else {
+                sessionStatus.withLock {
+                    $0.fileTransferStatus = "Transfer interrupted."
+                    $0.fileTransferProgress = nil
+                }
+                onFileTransferEvent?("Transfer Interrupted", filename, nil, nil)
+                return
+            }
+            sessionStatus.withLock {
+                $0.fileTransferStatus = "Sent \(filename) to iPad"
+                $0.fileTransferProgress = nil
+            }
+            onFileTransferEvent?("Sent to iPad", filename, nil, nil)
+            Log.info("file transfer: sent \(filename) (\(offset) bytes) to iPad")
+        }
+    }
 
     static func rememberedSpace(for device: String?) -> VirtualDisplayController.Space? {
         guard !CommandLine.arguments.contains("--space"), let device,
@@ -2286,8 +2521,10 @@ final class HostController: @unchecked Sendable {
             setDisplaySpace(spaces[Int(raw)])
         case .qualityPreset(let raw):
             let presets = QualityPreset.allCases
-            guard presets.indices.contains(Int(raw)) else { return }
-            let preset = presets[Int(raw)]
+            // Backward compatibility: older clients may still send 3 (legacy High Color -> Ultra).
+            let index = Int(raw) == 3 ? presets.count - 1 : Int(raw)
+            guard presets.indices.contains(index) else { return }
+            let preset = presets[index]
             setQuality(preset)
             onQualityChanged?(preset)
         case .volume(let level, let muted):
@@ -2360,6 +2597,109 @@ final class HostController: @unchecked Sendable {
             }
             Log.info("remote unlock requested from iPad")
             onRemoteUnlockRequested?(self)
+        case .batteryStatus(let level, let charging):
+            let pct: Int? = level <= 100 ? Int(level) : nil
+            sessionStatus.withLock {
+                $0.iPadBatteryLevel = pct
+                $0.iPadBatteryCharging = charging
+            }
+        case .fileStart(let transferID, let name, let totalBytes):
+            if let existing = incomingTransfer {
+                try? existing.handle.close()
+                try? FileManager.default.removeItem(at: existing.destination)
+                incomingTransfer = nil
+            }
+            let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
+            let folder = downloads.appendingPathComponent("WiredDisplay", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let (dest, handle) = try FileTransferSupport.createUniqueFile(in: folder, filename: name)
+                incomingTransfer = IncomingFileTransfer(transferID: transferID, filename: dest.lastPathComponent,
+                                                        totalBytes: totalBytes, destination: dest, handle: handle)
+                sessionStatus.withLock {
+                    $0.fileTransferStatus = "Receiving \(dest.lastPathComponent)…"
+                    $0.fileTransferProgress = 0
+                }
+                onFileTransferEvent?("Receiving from iPad", dest.lastPathComponent, 0, nil)
+                Log.info("file transfer: receiving \(dest.lastPathComponent) (\(totalBytes) bytes) from iPad")
+            } catch {
+                Log.warn("file transfer: failed to prepare destination: \(error)")
+                send(.fileAck(transferID: transferID, accepted: false, message: "Could not save file on Mac."), on: socket)
+            }
+        case .fileChunk(let transferID, let offset, let data):
+            guard var current = incomingTransfer, current.transferID == transferID else { return }
+            let nextTotal = current.receivedBytes + UInt64(data.count)
+            guard offset == current.receivedBytes,
+                  nextTotal <= current.totalBytes,
+                  nextTotal <= FileTransferSupport.maxFileBytes else {
+                try? current.handle.close()
+                try? FileManager.default.removeItem(at: current.destination)
+                incomingTransfer = nil
+                sessionStatus.withLock {
+                    $0.fileTransferStatus = "Transfer failed: out-of-order chunk."
+                    $0.fileTransferProgress = nil
+                }
+                send(.fileAck(transferID: transferID, accepted: false, message: "Out-of-order or oversized chunk."), on: socket)
+                return
+            }
+            do {
+                try current.handle.write(contentsOf: Data(data))
+                current.receivedBytes = nextTotal
+                if current.totalBytes > 0 {
+                    let fraction = min(1.0, Double(nextTotal) / Double(current.totalBytes))
+                    let pct = Int((fraction * 100).rounded())
+                    if pct >= current.lastReportedPct + 5 || nextTotal >= current.totalBytes {
+                        current.lastReportedPct = pct
+                        let fname = current.filename
+                        sessionStatus.withLock {
+                            $0.fileTransferStatus = "Receiving \(fname) (\(pct)%)"
+                            $0.fileTransferProgress = fraction
+                        }
+                        onFileTransferEvent?("Receiving from iPad (\(pct)%)", fname, fraction, nil)
+                    }
+                }
+                incomingTransfer = current
+            } catch {
+                try? current.handle.close()
+                try? FileManager.default.removeItem(at: current.destination)
+                incomingTransfer = nil
+                sessionStatus.withLock { $0.fileTransferProgress = nil }
+                send(.fileAck(transferID: transferID, accepted: false, message: "Write failed on Mac."), on: socket)
+            }
+        case .fileEnd(let transferID, let cancelled):
+            guard let current = incomingTransfer, current.transferID == transferID else { return }
+            incomingTransfer = nil
+            try? current.handle.close()
+            if cancelled || current.receivedBytes != current.totalBytes {
+                try? FileManager.default.removeItem(at: current.destination)
+                let reason = cancelled ? "Transfer cancelled." : "Incomplete transfer."
+                sessionStatus.withLock {
+                    $0.fileTransferStatus = reason
+                    $0.fileTransferProgress = nil
+                }
+                if !cancelled {
+                    send(.fileAck(transferID: transferID, accepted: false, message: reason), on: socket)
+                }
+                onFileTransferEvent?(cancelled ? "Transfer Cancelled" : "Transfer Incomplete", current.filename, nil, nil)
+            } else {
+                sessionStatus.withLock {
+                    $0.fileTransferStatus = "Saved \(current.filename)"
+                    $0.fileTransferProgress = nil
+                    $0.lastReceivedFileURL = current.destination
+                }
+                onFileTransferEvent?("Received from iPad", current.filename, nil, current.destination)
+                send(.fileAck(transferID: transferID, accepted: true, message: "Saved to Downloads/WiredDisplay"), on: socket)
+                Log.info("file transfer: saved \(current.destination.path) (\(current.receivedBytes) bytes)")
+            }
+        case .fileAck(_, let accepted, let message):
+            sessionStatus.withLock {
+                $0.fileTransferStatus = accepted ? message : "iPad rejected file: \(message)"
+                $0.fileTransferProgress = nil
+            }
+            if !accepted {
+                onFileTransferEvent?("Transfer Failed", message, nil, nil)
+            }
         case .videoActive(let active):
             guard let hello = peerHello else { return }
             Log.info("iPad video \(active ? "resumed" : "paused (app in background)")")
@@ -2379,6 +2719,8 @@ final class HostController: @unchecked Sendable {
 
     /// Main queue: iPad camera enabled/Center Stage state changed.
     var onCameraStateChange: (@Sendable () -> Void)?
+    /// Any queue: file transfer progress or completion event (title, detail, progress 0...1 or nil when done, received URL if any).
+    var onFileTransferEvent: (@Sendable (_ title: String, _ detail: String?, _ progress: Double?, _ url: URL?) -> Void)?
 
     func setCamera(enabled: Bool, centerStage: Bool) {
         queue.async { [self] in
@@ -2409,9 +2751,12 @@ final class HostController: @unchecked Sendable {
         }
     }
 
-    private func send(_ message: ControlMessage, on socket: any FramedTransport) {
-        if !socket.send(.control, payload: SessionCodec.encode(message)) && !socket.isClosed {
+    @discardableResult
+    private func send(_ message: ControlMessage, on socket: any FramedTransport) -> Bool {
+        let ok = socket.send(.control, payload: SessionCodec.encode(message))
+        if !ok && !socket.isClosed {
             Log.warn("control message not sent: \(message)")
         }
+        return ok
     }
 }

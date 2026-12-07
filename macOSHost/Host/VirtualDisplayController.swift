@@ -156,6 +156,48 @@ final class VirtualDisplayController {
         return CGCompleteDisplayConfiguration(change, .forSession) == .success
     }
 
+    /// True when our virtual display is online, not mirrored, and there is at least one
+    /// other display (i.e. Extended Display mode, not headless single-screen).
+    var isExtendedDisplay: Bool {
+        guard let displayID, Self.canChangeSpace(on: displayID) else { return false }
+        let mainID = CGMainDisplayID()
+        guard displayID != mainID else { return false }
+        var count: UInt32 = 0
+        var ids = [CGDirectDisplayID](repeating: 0, count: 32)
+        guard CGGetOnlineDisplayList(32, &ids, &count) == .success else { return false }
+        return count > 1
+    }
+
+    /// Infers where our virtual display sits relative to the main display (nil if headless/mirrored).
+    func currentPosition() -> DisplayPosition? {
+        guard let displayID, isExtendedDisplay else { return nil }
+        let mainBounds = CGDisplayBounds(CGMainDisplayID())
+        let virtualBounds = CGDisplayBounds(displayID)
+        return DisplayPosition.infer(displayBounds: virtualBounds, relativeTo: mainBounds)
+    }
+
+    /// Moves ONLY WiredDisplay's own virtual display relative to the main display.
+    /// Never changes the main display or mirroring (D-015).
+    @discardableResult
+    func setPosition(_ position: DisplayPosition) -> Bool {
+        guard let displayID, isExtendedDisplay else { return false }
+        let mainBounds = CGDisplayBounds(CGMainDisplayID())
+        let virtualBounds = CGDisplayBounds(displayID)
+        let origin = position.origin(for: virtualBounds.size, relativeTo: mainBounds)
+        var change: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&change) == .success, let change else { return false }
+        guard CGConfigureDisplayOrigin(change, displayID, Int32(origin.x), Int32(origin.y)) == .success,
+              isExtendedDisplay else {
+            CGCancelDisplayConfiguration(change)
+            return false
+        }
+        let ok = CGCompleteDisplayConfiguration(change, .forSession) == .success
+        if ok {
+            Log.info("virtual display \(displayID) positioned \(position.rawValue) of main display at (\(Int(origin.x)), \(Int(origin.y)))")
+        }
+        return ok
+    }
+
     func destroy() {
         guard let handle else { return }
         let id = handle.displayID

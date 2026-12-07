@@ -1,22 +1,5 @@
 # Change Reports
 
-## CHANGE ID: P1-158 — Prefer direct peer-to-peer Wi-Fi on every connection attempt
-
-**Request:** prioritize the direct Mac–iPad link instead of requiring a router connection.
-
-**Change:**
-- Start the 3-second direct-discovery grace when a peer is found on each connection attempt, including reconnects. Previously the grace expired 3 seconds after browser creation, even if the iPad appeared much later.
-- Try all discovered AWDL candidates before any system-selected fallback path. A receiver found only through the router no longer delays an already available direct candidate.
-- Merge Bonjour results for the same peer without losing its direct interface when a router result is enumerated later.
-- Resolve the Bonjour service on the selected AWDL interface; clear an old interface scope for fallback. USB-C still takes priority in Auto, and Wi-Fi still requires prior USB-C pairing.
-- Stop waiting/dialing when transport mode changes, the host stops, or the Mac sleeps. Update the installation guide.
-
-**Verification:** host compile and iPad Release unsigned build; 254 Swift tests pass, 0 failures/skip, including 5 new policy tests covering late discovery, reconnect grace, immediate direct availability, direct-before-fallback ordering and fallback after direct failure/unavailability.
-
-**Installation (owner requested, 2026-12-04):** Release host installed in `~/Applications/WiredDisplayHost.app`, signed with the existing identity; the iPad client was updated under its existing bundle ID. Both apps were restarted. iPad logs confirm USB-C authentication, 4:4:4 10-bit Metal decode and displayed video. Local development version remains 0.5.10 (21); this is not a new public release. Evidence: `docs/evidence/install-2026-12-04/`.
-
-**Remaining:** physical Mac–iPad connection without a router, AWDL reconnect behavior on hardware, and fallback timing on hardware are not verified. Audio startup remains blocked in Core Audio (`AudioDeviceStart` / `HALB_IOThread::StartAndWaitForState`); no speaker IO packet delivery was verified after restart. Core Audio was not restarted because sudo is owner-operated. No Android build/test, commit, push or release was performed.
-
 ## CHANGE ID: P0-001 — Phase 0 feasibility scaffold and probes
 
 **OBJECTIVE:** Establish what is feasible on this exact hardware/OS and build the smallest hardware-testable pieces of the critical path, without touching the live display arrangement.
@@ -2732,3 +2715,180 @@ Evidence: `mdmclient` requests stayed pending from 03:32 to 11:23 (P1-124). Also
 
 **NOT VERIFIED:**
 - Shift together with Caps Lock, and right-hand modifiers in an app that tells them apart, on the device.
+
+## CHANGE ID: P1-158 — Prefer direct peer-to-peer Wi-Fi on every connection attempt
+
+**Request:** prioritize the direct Mac–iPad link instead of requiring a router connection.
+
+**Change:**
+- Start the 3-second direct-discovery grace when a peer is found on each connection attempt, including reconnects. Previously the grace expired 3 seconds after browser creation, even if the iPad appeared much later.
+- Try all discovered AWDL candidates before any system-selected fallback path. A receiver found only through the router no longer delays an already available direct candidate.
+- Merge Bonjour results for the same peer without losing its direct interface when a router result is enumerated later.
+- Resolve the Bonjour service on the selected AWDL interface; clear an old interface scope for fallback. USB-C still takes priority in Auto, and Wi-Fi still requires prior USB-C pairing.
+- Stop waiting/dialing when transport mode changes, the host stops, or the Mac sleeps. Update the installation guide.
+
+**Verification:** host compile and iPad Release unsigned build; 254 Swift tests pass, 0 failures/skip, including 5 new policy tests covering late discovery, reconnect grace, immediate direct availability, direct-before-fallback ordering and fallback after direct failure/unavailability.
+
+**Installation (owner requested, 2026-12-04):** Release host installed in `~/Applications/WiredDisplayHost.app`, signed with the existing identity; the iPad client was updated under its existing bundle ID. Both apps were restarted. iPad logs confirm USB-C authentication, 4:4:4 10-bit Metal decode and displayed video. Local development version remains 0.5.10 (21); this is not a new public release. Evidence: `docs/evidence/install-2026-12-04/`.
+
+**Remaining:** physical Mac–iPad connection without a router, AWDL reconnect behavior on hardware, and fallback timing on hardware are not verified. Audio startup remains blocked in Core Audio (`AudioDeviceStart` / `HALB_IOThread::StartAndWaitForState`); no speaker IO packet delivery was verified after restart. Core Audio was not restarted because sudo is owner-operated. No Android build/test, commit, push or release was performed.
+
+## CHANGE ID: P1-159 — Audit fixes for VideoEncoder backlog ordering, AWDL/llw direct link, and wakeable Wi-Fi grace
+
+**Request:** fix all findings from the post-P1-158 feature and performance audit without cutting a release yet.
+
+**Change:**
+- `VideoEncoder.schedule(_:presentationTime:)`: when the send backlog is below `backlogLimit`, atomically clear `heldForBacklog` under `stateLock` and carry over its keyframe request (`force`) into the newer frame. Prevents `retryHeldFrame()` from firing 1–3 ms later and submitting an older frame out of order after a newer frame on congested Wi-Fi links.
+- `BonjourPeer.isDirect(_:)`: match both `awdl*` and `llw*` (low-latency AWDL companion interface), matching the interface contract.
+- `HostController.runLoop()`: replace `Thread.sleep(forTimeInterval: 0.1)` inside the 3-second direct-discovery grace loop with `runLoopWake.wait(timeout: .now() + 0.1)` so stop, mode change, sleep, or new Bonjour results wake immediately; in USB-capable modes (`Auto`), also break early if a newly plugged-in USB-C device appears during the wait.
+- `docs/CHANGELOG.md`: restore chronological ordering by moving `P1-158` after `P1-157`.
+
+**Verification:**
+- `swift test`: all unit tests pass, 0 failures.
+- Rebuilt, signed, and installed `/Applications/WiredDisplayHost.app` (no duplicate in `~/Applications/`); restarted and verified live host process. Not released.
+
+## CHANGE ID: P1-160 — antislop audit 002 fixes (WCAG AA contrast, R-02 em dashes, R-04 icons, C-5 audio copy)
+
+**Request:** fix all 7 findings from `anti-slop/audit-002-2026-12-06.md` and preview the result.
+
+**Change:**
+- `iPadOSClient/WiredDisplayClient/Sources/ClientUI.swift`:
+  - Added adaptive `Brand.warn` (`#995400` Light = 5.34:1 on `#F2F6FB`, `#FFB340` Dark = 10.16:1 on `#11161F`) and replaced all low-contrast `.orange` text instances (home note, Mute label, audio/camera/biometric errors).
+  - Updated `StatusPill` to use `Color.primary` text over the green-tinted capsule (fixing 1.95:1 light-mode contrast).
+  - Updated selected `ControlsSheet` tab and `Show Keyboard` button light-mode text from `Brand.blue` (4.40:1) to `Brand.deepBlue` (7.45:1).
+  - Replaced `"—"` FPS placeholder with `"--"`.
+  - Changed microphone active banner from unverified `"Live: choose “iPad Microphone” on the Mac"` to `"Mic on: select “iPad Microphone” in macOS Sound settings"` in `Brand.secondaryText`.
+  - Replaced `sparkles` with `list.bullet.rectangle` (What's New button) and `square.stack.3d.up` (Liquid Glass & Live Status Icons).
+  - Cleaned up buzzword/clone comments in `OnboardingView` and `WhatsNewSheet`.
+- `macOSHost/Host/SetupAssistant.swift`:
+  - Darkened light `SetupBrand.warn` to `#995400` (5.34:1) and added adaptive `SetupBrand.tagText` (`#004C91` Light 7.45:1, `#38C8FF` Dark 7.97:1) for `Tag` pills.
+- `macOSHost/Host/StatusPanel.swift`:
+  - Added adaptive `Color.destructiveText` (`#C81E1E` Light 4.81:1, `#FF6961` Dark 4.94:1) for the `Forget Paired iPads…` bordered button.
+- `README.md`: replaced 3 em dashes in the Download / Releases section with comma and colons.
+
+**Verification:**
+- `swift test`: 100% pass, 0 failures.
+- `INSTALL_DIR=/Applications bash scripts/build-host-app.sh`: built, signed, installed, and live-rendered via `--render-panel-live`.
+- `xcodebuild ... -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build`: BUILD SUCCEEDED.
+- Contrast ratios verified with `antislop-human/contrast-check.py`. Not released.
+
+## CHANGE ID: P1-161 — Native macOS 26/27 Liquid Glass Setup Assistant redesign & General tab Setup Assistant row
+
+**Request:** redesign the Setup Assistant to eliminate AI-slop styling (dark navy background, radial cyan glow, gradient icon boxes, floating pill CTA, bottom black bar, traffic-light overlap) while preserving native macOS Liquid Glass; fix the position, surface contrast, and icon of the `Setup Assistant…` row in the Host General tab.
+
+**Change:**
+- `macOSHost/Host/SetupAssistant.swift`:
+  - Replaced hardcoded dark-navy/cyan-glow web-style pages with a native macOS 2-column Setup Assistant (`760 × 520 pt`) built on semantic system surfaces (`windowBackgroundColor`, `controlBackgroundColor`, `separatorColor`).
+  - Applied macOS 26/27 Liquid Glass strictly to the functional layer (`liquid-glass.md`): floating Liquid Glass sidebar (`.glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16))`) inset below the macOS traffic lights (`padding(.top, 38)`, zero overlap), and native `.buttonStyle(.glass)` / `.buttonStyle(.glassProminent)` navigation buttons with Reduce Transparency and Increase Contrast fallbacks.
+  - Set `hosting.safeAreaRegions = []` and `hosting.sizingOptions = []` on `NSHostingView` to eliminate the 28 pt bottom black bar.
+  - Made the sidebar step checklist interactive so users can jump directly to any step.
+- `macOSHost/Host/StatusPanel.swift`:
+  - Moved `Setup Assistant…` to the bottom of the General tab, replaced `sparkles` with `checklist`, and updated `LinkRow` to use the panel's frosted `groupBox()` surface with hover feedback and a disclosure chevron so it blends cleanly in both Light and Dark Mode.
+
+**Verification:**
+- `swift test`: 100% pass, 0 failures.
+- Built, signed, installed `/Applications/WiredDisplayHost.app` and verified live renders across Light & Dark Mode via `--render-setup` and `--render-panel-live` (zero bottom black bar, zero traffic-light overlap, WCAG AA contrast). Not released.
+
+## CHANGE ID: P1-162 — Faster Hybrid 4:4:4 refinement, AWDL direct-Wi-Fi ABR profile, and on-demand speaker tap (PLW-06)
+
+**Request:** execute optimization priorities #1, #2, and #3 to combine Sidecar-like low motion latency with Target Display Mode 1:1 visual sharpness, tune direct AWDL Wi-Fi bitrate control, and resolve PLW-06 idle-sleep assertion.
+
+**Change:**
+- `macOSHost/Host/VideoEncoder.swift`:
+  - Tightened Hybrid (`Balanced`) lane transition timings so moving/typing stays on the low-latency 4:2:0 10-bit lane while still text snaps to razor-sharp 4:4:4 10-bit nearly 3x faster: `refinementDelays` `[0.5, 0.75, 1.2]` → `[0.18, 0.45, 0.9]`, `cursorWindowNanos` `300 ms` → `200 ms`, `inputWindowNanos` `500 ms` → `320 ms`.
+- `Shared/HostCore/AdaptiveBitrateController.swift` & `macOSHost/Host/HostController.swift`:
+  - Added `AdaptiveBitrateController.Config.wifiDirect(ceilingMbps:)` tuned for 1-hop direct AWDL/llw links (18 Mbps floor, 40 Mbps initial, 0.75 s recovery step, 2-sample spike filter) and wired `isDirectWiFi` from `runWiFiSession` into `runTransportSession`.
+- `Shared/MacAudio/AudioDevices.swift` & `macOSHost/Host/HostAudioBridge.swift` (**PLW-06**):
+  - Added `AudioDevices.isRunningSomewhere(_:)` (`kAudioDevicePropertyDeviceIsRunningSomewhere`) and made the `iPad Speaker Tap` IOProc on-demand when `workQueue` is present: starts immediately when any Mac app plays audio to `iPad Speaker`, and pauses after 3 s of silence so `coreaudiod` releases its `PreventUserIdleSystemSleep` assertion and stops sending idle PCM packets.
+- `Tests/Unit/WDHostCoreTests/HostCoreTests.swift`: added `AdaptiveBitrateDirectWiFiTests`.
+
+**Verification:**
+- `swift test`: 100% pass, 0 failures.
+- Built, signed, installed `/Applications/WiredDisplayHost.app`, restarted host, and verified `pmset -g assertions` / live logs. Not released.
+
+## CHANGE ID: P1-163 — Simplify Quality presets to 3 distinct 10-bit modes (remove redundant High Color)
+
+**Request:** remove the redundant 8-bit `High Color` preset and keep 3 clearly differentiated 10-bit presets (`Balanced`, `Pro`, `Ultra`) across Mac and iPad.
+
+**Change:**
+- `macOSHost/Host/HostController.swift` & `macOSHost/Host/StatusPanel.swift`: removed `.highColor` from `QualityPreset`, updated preset descriptions, migrated any legacy saved `"highColor"` preference or wire index `3` cleanly to `.ultra`, and matched `init?(chroma:tenBit:)` by chroma so 8-bit fallback devices still reflect their active preset.
+- `iPadOSClient/WiredDisplayClient/Sources/ClientUI.swift` & `ClientSession.swift`: updated the iPad Controls Quality segmented picker to 3 presets (`Balanced`, `Pro`, `Ultra`) with matching descriptions and backward-compatible index clamping.
+
+**Verification:**
+- `swift test`: 100% pass, 0 failures.
+- Rebuilt and installed `/Applications/WiredDisplayHost.app` and iPadOS Release client. Not released.
+
+## CHANGE ID: P1-164 — Standard hardware RC + speed priority + 120 Hz P-state hint on HEVC 4:2:0 (cuts encode latency 15.4 ms → 9.6 ms)
+
+**Finding:** live `awdl0` Wi-Fi Direct telemetry showed `4:2:0/10` with `EnableLowLatencyRateControl` stuck at `encode p50 15.4 ms, p95 16.3 ms, p99 131–142 ms` (`capture→sendQueue 16.5 ms`), and it rejected `PrioritizeEncodingSpeedOverQuality` (`-12900`).
+
+**Change:**
+- `macOSHost/Host/VideoEncoder.swift`:
+  - Switched HEVC `4:2:0` from `EnableLowLatencyRateControl` to standard hardware rate control with `PrioritizeEncodingSpeedOverQuality = true` and `ExpectedFrameRate = max(fps, 120)` (keeping `EnableLowLatencyRateControl` for H.264 <=60 fps).
+  - Flushed standard-RC HEVC frames immediately with `VTCompressionSessionCompleteFrames` so low-FPS typing/clicks never sit in a 1-frame lookahead buffer, and skipped `MaxFrameDelayCount` on HEVC to avoid `-12900` warnings.
+
+**Verification:**
+- Live `awdl0` measurement at 3180×2384 60 Hz 10-bit: `encode p50` dropped **15.4 ms → 9.6 ms**, `p95` **16.3 ms → 10.2 ms**, `p99` **131–142 ms → 10.8 ms**, `capture→sendQueue` **16.5 ms → 9.8–10.7 ms**, `control RTT 6.66 ms`, `0 dropped`, `0 held for backlog`.
+- `swift test`: 100% pass, 0 failures. Built, signed, installed `/Applications/WiredDisplayHost.app`. Not released.
+
+## CHANGE ID: P1-165 — Magic Keyboard: Control-as-Command toggle and auto-restore keyboard focus
+
+**Request:** add the two verified Magic Keyboard UX improvements on iPadOS.
+
+**Change:**
+- `iPadOSClient/WiredDisplayClient/Sources/VideoView.swift`, `ClientApp.swift`, `ClientUI.swift`:
+  - Added persisted `Control as Command shortcuts` toggle (`remapControlShortcuts`, default ON) in the iPad Controls Input tab so developers can turn off `⌃Tab`/`⌃Space`/`⌃H` → `⌘` remapping whenever they need raw Control shortcuts in Terminal, Vim, or IDEs.
+  - Restored `videoView.becomeFirstResponder()` automatically whenever the Controls panel closes (`showControls` → `false`) so Magic Keyboard typing resumes immediately without tapping the screen.
+
+**Verification:**
+- Built and installed Release iPadOS client onto iPad (`scripts/install-ipad-app.sh`). Not released.
+
+## CHANGE ID: P1-166 — iPad Battery Status, Extended Display Quick Position, Live Performance Diagnostics, and Quick File Send
+
+**Request:** add four high-value productivity and diagnostic features across macOS Host and iPadOS Client.
+
+**Change:**
+- `Shared/HostCore/DisplayPosition.swift`, `macOSHost/Host/VirtualDisplayController.swift`, `HostController.swift`, `HostFleet.swift`, `StatusPanel.swift`, `main.swift`:
+  - **Quick Position Display (`Left` / `Right` / `Above` / `Below`)**: shown in the macOS Display tab only when in Extended Display mode (`isExtendedDisplay`), moves only WiredDisplay's virtual display via `CGConfigureDisplayOrigin` (never touches the main display or mirroring), and remembers the preferred side per iPad.
+  - **iPad Battery & Charging Status**: live iPad battery percentage and charging SF Symbol badge in the macOS menu-bar panel header.
+  - **Live Performance & Diagnostics Strip**: aligned 3×2 grid (`Transport`, `FPS`, `Encode`, `RTT`, `Drops`, `Bitrate`) in the Display tab, with a 1-click `Copy` diagnostics button.
+- `Shared/Session/FileTransferSupport.swift`, `Shared/Session/Messages.swift`, `macOSHost/Host/*`, `iPadOSClient/WiredDisplayClient/Sources/*`:
+  - **Dedicated Files Tab & Quick File Send (iPad ↔ Mac)**: own `Files` tab (`paperplane`) on both Mac menu bar and iPad Controls panel; encrypted chunked transfer (48 KB chunks, 100 MB cap, sanitized filenames); live progress bars and floating transfer/completion toast notifications on both Mac (with `Reveal` + subtle Glass sound) and iPad (with 1-tap `Share`); iPad supports both **File…** (`.fileImporter`) and **Photos…** (`PhotosPicker` for images & videos).
+- `Tests/Unit/WDHostCoreTests/HostCoreTests.swift`, `Tests/Unit/WDSessionTests/SecureChannelTests.swift`:
+  - Added unit tests for `DisplayPosition` (`origin` & `infer` for all 4 sides), `FileTransferSupport.sanitizeFilename`, and codec round-trips for `.batteryStatus`, `.fileStart`, `.fileChunk`, `.fileEnd`, and `.fileAck`.
+
+**Verification:**
+- `swift test`: 100% pass, 0 failures. Built and installed `/Applications/WiredDisplayHost.app` and Release iPadOS client. Not released.
+
+## CHANGE ID: P1-167 — Fix iPad microphone audio leaking to Mac/iPad speakers in Google Meet & Zoom
+
+**Root cause:** `HostAudioBridge.startMicrophoneEngine()` used `AVAudioEngine` with `AudioDevices.bind(engine.outputNode, to: microphoneFeed)` called before `engine.connect(..., to: engine.mainMixerNode)`. On macOS, initializing the graph or receiving CoreAudio route changes (e.g. when Google Meet or Zoom opens audio devices) can silently revert `AVAudioEngine`'s `AUHAL` output node to the system default output (`iPad Speaker` or Mac Speaker), playing the user's own iPad microphone audio back through Mac and iPad speakers.
+
+**Change:**
+- `macOSHost/Host/HostAudioBridge.swift`:
+  - Replaced `AVAudioEngine` for the microphone feed with a direct CoreAudio HAL `AudioDeviceCreateIOProcIDWithBlock` pinned exclusively to the hidden `iPad Microphone Feed` `AudioDeviceID` (using preallocated `MicRenderScratch` for zero-allocation RT rendering, matching `startSpeakerProc()`).
+  - A HAL `AudioDeviceIOProcID` bound to `iPad Microphone Feed` cannot be redirected to `iPad Speaker` or Mac Speaker by any system route change.
+
+**Verification:**
+- Built and installed `/Applications/WiredDisplayHost.app` (0 errors, 0 warnings). Not released.
+
+## CHANGE ID: P1-168 — Comprehensive Audit Hardening across Mac Host, Shared, and iPadOS Client
+
+**Scope:** Fixed all Critical, High, Medium, and Low findings from the full-stack adversarial audit (`P1-162`–`P1-167`).
+
+**Changes:**
+- **iPadOS Client (`ClientUI.swift`, `ClientSession.swift`, `ClientApp.swift`, `VideoView.swift`, `MetalVideoRenderer.swift`):**
+  - Replaced `PhotosPicker` `loadTransferable(type: Data.self)` with disk-backed `PickedMediaFile` (`FileRepresentation`) + `deleteAfterSend: true`, eliminating Jetsam OOM on large videos.
+  - Added bounded in-flight backpressure (`outstandingSends < 8`) and dedicated serial `fileTransferQueue` in `ClientSession.sendFile`, preventing input/mic/camera starvation during large file transfers.
+  - Fixed mid-transfer disconnect/read-error handling (`Bool` exit from `queue.sync`, `.typeRegular` check, `.fileEnd(cancelled: true)` on read failure), `endConnection` cleanup of `incomingFile` & stuck progress toast, `offset`/`totalBytes` validation, and `lastReportedPct` progress throttling.
+  - Moved `fileToastToken` onto `@MainActor ConnectionModel` (eliminating data race), stacked all top-center overlays (`BrightnessHUD`, `fileTransferToast`, `pendingUnlock`, `macLocked`) in one `VStack(spacing: 10)`, added `ViewThatFits` scrollable 6-tab bar for Slide Over widths, gated Metal on `.inactive` + pre-commit `backgrounded` check, and fixed `SoftKeyboardInputView.resignFirstResponder()` responder stealing.
+- **macOS Host (`HostController.swift`, `HostAudioBridge.swift`, `VideoEncoder.swift`, `main.swift`):**
+  - Hardened file transfer on Mac: atomic `FileTransferSupport.createUniqueFile` (`O_CREAT | O_EXCL`), `offset`/`totalBytes` validation, `incomingTransfer` cleanup in session `defer`, adaptive chunk pacing (4 ms USB-C / 8 ms Wi-Fi) with `send` return check, and `lastReportedPct` throttling.
+  - Removed `queue.sync` from `HostController.status` (lock-protected `telemetryRefs`) and skipped `StatusMenu.refresh()` when popover is closed.
+  - Fixed `HostAudioBridge` PLW-06 false-positive health-check relaunch, `localMirrorObserver` queue/weak-capture race, PLW-06 display-sleep disarm when speaker tap is armed-idle, and `micRunningFlag` TSan safety.
+  - Updated `followDisplayMode()` to keep `isExtendedDisplay`/`displayPosition` fresh mid-session; fixed `VideoEncoder.LaneStats` idle FPS & elapsed-window division, cleared `CVPixelBuffer` queues on `invalidate()`, and fixed stale RC log; added defensive `ticker?.invalidate()`.
+- **Shared (`FileTransferSupport.swift`, `Messages.swift`):**
+  - Fixed `sanitizeFilename` whitespace-before-dot trimming and long-extension truncation (`<= 180` UTF-8 bytes), reduced `maxClipboardBytes` to `64_000`, and added `offset + count <= maxFileBytes` bounds check in `.fileChunk` decoder.
+
+**Verification:**
+- `swift test`: 100% pass, 0 failures. Built & installed `/Applications/WiredDisplayHost.app` and Release iPadOS client (0 errors, 0 warnings). Not released.
