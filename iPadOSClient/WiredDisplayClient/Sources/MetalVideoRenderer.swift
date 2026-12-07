@@ -138,6 +138,16 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
     /// Presented-frame meter: when frames actually reached the glass.
     private var presented: [PresentationTiming] = []
     private var meterStart = CACurrentMediaTime()
+    private var lastPresentedAt: CFTimeInterval = 0
+
+    /// When a decoded picture last reached the glass (`CACurrentMediaTime` clock, 0 if never).
+    /// The Connected screen waits for a picture newer than the moment it appeared, so it
+    /// never fades into black (P1-171).
+    var lastPresentedTime: CFTimeInterval { lock.withLock { lastPresentedAt } }
+    /// When the latest decoded frame was handed to the drawable. Unlike `lastPresentedTime` this
+    /// also advances while the view is hidden, which is when the reveal needs to know (P1-172).
+    private var lastSubmittedAt: CFTimeInterval = 0
+    var lastSubmittedTime: CFTimeInterval { lock.withLock { lastSubmittedAt } }
     private var replacedBeforeShown = 0
     private var session: VTDecompressionSession?
     private var sessionFormat: CMFormatDescription?
@@ -145,8 +155,11 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
     private var spare: [(format: CMFormatDescription, session: VTDecompressionSession)] = []
     private var failed: String?
     /// Frames waiting for the decoder, bounded (issue #1); under `lock`.
-    /// 6 frames = 100 ms at 60 Hz: one slow 4:4:4 keyframe passes, a decoder that stays behind does not.
-    private var backlog = DecodeBacklog(limit: 6)
+    /// A Wi-Fi burst (frames held up by a radio gap, then arriving together) is
+    /// decoded, not dropped (P1-170). Frames are dropped up to a keyframe only
+    /// when the oldest has waited 150 ms or 30 frames wait: a decoder that stays behind.
+    /// A keyframe arriving while 6 frames (100 ms at 60 Hz) wait skips them.
+    private var backlog = DecodeBacklog(limit: 30, skipAfter: 6, maxAge: 0.15)
     /// Admission order; frames below `skipBelow` were overtaken by a keyframe
     /// while the decoder was behind and are skipped. Under `lock`.
     private var nextToken = 0
@@ -293,7 +306,7 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
         let enqueued = CACurrentMediaTime()
         let isKeyframe = !Self.isNotSync(sample)
         let admitted: (generation: Int, token: Int)? = lock.withLock {
-            let decision = backlog.admit(isKeyframe: isKeyframe)
+            let decision = backlog.admit(isKeyframe: isKeyframe, now: enqueued)
             if case .drop(let overflow) = decision {
                 // Throttle forced keyframe requests to 200 ms so Wi-Fi jitter recovers
                 // quickly without storming the encoder with redundant IDRs.
@@ -543,6 +556,7 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
         _ = (enqueued, decoded, submitted, sampleID, transitMS, drawableAcquired, drawableRequested)
         #endif
         commands.present(drawable)
+        lock.withLock { lastSubmittedAt = submitted }
         commands.addCompletedHandler { [weak self] completed in
             _ = (luma, chroma) // keep textures alive until done
             let start = completed.gpuStartTime
@@ -602,6 +616,7 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
     /// "handed to the renderer" to "on the glass" (decode + GPU + vsync).
     private func notePresented(at time: CFTimeInterval, timing: PresentationTiming) {
         let snapshot: (presented: [PresentationTiming], gpuTimes: [CFTimeInterval], replaced: Int, elapsed: CFTimeInterval)? = lock.withLock {
+            lastPresentedAt = max(lastPresentedAt, time)
             presented.append(timing)
             let elapsed = time - meterStart
             guard elapsed >= 5 else { return nil }

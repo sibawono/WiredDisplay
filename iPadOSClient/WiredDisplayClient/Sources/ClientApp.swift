@@ -143,6 +143,9 @@ final class AppModel {
         session?.setVideoActive(true)
         reportBrightness()
         reportBattery()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            MainActor.assumeIsolated { self?.reportBattery() }
+        }
         session?.start()
         if echoEnabled { echo.start() }
         videoView.becomeFirstResponder()
@@ -285,6 +288,7 @@ final class AppModel {
     private func macSessionChanged(_ connected: Bool) {
         macConnected = connected
         if connected {
+            reportBattery()
             resumeCameraIfWanted()
         } else {
             // Nobody receives the frames now: invalidate any pending permission prompt and stop capturing.
@@ -421,9 +425,6 @@ struct RootView: View {
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            VideoSurface(view: app.videoView, streamConfig: connection.streamConfig)
-                .ignoresSafeArea()
-
             Group {
                 if let code = connection.pairingCode {
                     ZStack {
@@ -433,46 +434,133 @@ struct RootView: View {
                         }
                     }
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
-                } else if connection.phase != .streaming || !videoRevealed {
+                } else if !(connection.phase == .streaming || demoConnected) || !videoRevealed || warpStart != nil {
                     ZStack {
                         Backdrop(mood: currentBackdropMood)
-                        StatusScreen(info: statusInfo, onReconnect: { app.reconnect() })
+                        Color.clear
+                            .ignoresSafeArea()
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { overlayFrame = $0 }
+                        // The tunnel runs behind the status content, so the hero icon visibly
+                        // flies toward the user over the streaks before it passes the camera.
+                        if let warpStart {
+                            WarpTunnel(start: warpStart, origin: warpOrigin)
+                        }
+                        StatusScreen(info: statusInfo, onReconnect: { app.reconnect() },
+                                     departing: departing,
+                                     onHeroIconCenter: { heroIconCenter = $0 })
                     }
                     .transition(.opacity)
                 }
             }
             .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: connection.pairingCode)
             .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: connection.phase)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: videoRevealed)
+            .animation(reduceMotion ? nil : Motion.reveal, value: videoRevealed)
             .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: launchIntroActive)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: connection.brightnessHUD?.token)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: connection.brightnessHUD == nil)
+
+            // The Mac's picture sits above the status overlay so that, after a warp, it can grow
+            // out of the tunnel's centre while the streaks keep running around it (P1-172).
+            // Hidden (alpha 0, no hits) until revealed, so the overlay below stays usable.
+            VideoSurface(view: app.videoView, streamConfig: connection.streamConfig)
+                .modifier(DesktopEmerge(shown: videoShown, fromWarp: emergeFromWarp, anchor: warpOrigin, reduceMotion: reduceMotion))
+            #if targetEnvironment(simulator)
+            if demoConnected {
+                DemoMacDesktop()
+                    .modifier(DesktopEmerge(shown: videoShown, fromWarp: emergeFromWarp, anchor: warpOrigin, reduceMotion: reduceMotion))
+            }
+            #endif
+            Color.clear.frame(width: 0, height: 0)
             .task {
-                // Show the default App Icon + ocean-blue backdrop briefly on launch before switching to Waiting/Connecting.
+                // Show the App Icon and "Starting WiredDisplay…" long enough to read before switching
+                // to Waiting/Connecting; a shorter hold reads as a flicker (P1-171).
                 guard launchIntroActive else { return }
                 try? await Task.sleep(for: .milliseconds(650))
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
+                withAnimation(reduceMotion ? nil : Motion.appEnter) {
                     launchIntroActive = false
                 }
             }
+            #if targetEnvironment(simulator)
+            // Simulator check for the warp (P1-172): `-wdDemoWarp` replays the real sequence with
+            // no Mac attached: Connected for the reading time, then the warp. Never compiled for a device.
+            .task {
+                guard ProcessInfo.processInfo.arguments.contains("-wdDemoWarp") else { return }
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(2))
+                    withAnimation(Motion.statusSwap) { demoConnected = true }
+                    try? await Task.sleep(for: Motion.connectedReadTime)
+                    // Same steps as the real reveal: warp, then the desktop fades in under it.
+                    emergeFromWarp = true
+                    departing = true
+                    warpStart = Date()
+                    try? await Task.sleep(for: Motion.warpRevealAt)
+                    videoRevealed = true
+                    try? await Task.sleep(for: Motion.emergeTime)
+                    warpStart = nil
+                    departing = false
+                    try? await Task.sleep(for: .seconds(3))
+                    videoRevealed = false
+                    emergeFromWarp = false
+                    demoConnected = false
+                }
+            }
+            #endif
             .onChange(of: connection.phase, initial: true) { _, newPhase in
                 connectedBeatTask?.cancel()
                 connectedBeatTask = nil
                 if newPhase == .streaming {
                     // Overlay stays continuously mounted (`!videoRevealed` is already true -> zero 1-frame black blink).
-                    // Hold the Connected state (green icon + emerald backdrop) for 1.25s, then fade smoothly into Mac.
+                    // Keep "Connected to <Mac> via <transport>" up long enough to read, and until the
+                    // Mac's first picture is on the glass, so the fade never lands on black (P1-171).
                     launchIntroActive = false
                     guard !videoRevealed else { return }
+                    let renderer = app.videoView.metalRenderer
+                    let connectedAt = CACurrentMediaTime()
+                    // Warp only into a fresh session; a quick reconnect (transport switch, blip)
+                    // just fades back, and Reduce Motion never gets the radiating streaks.
+                    let freshSession = lastVideoHiddenAt.map { Date().timeIntervalSince($0) > Motion.quickReconnect } ?? true
+                    let useWarp = !reduceMotion && freshSession
+                    // A decoded frame drawn into the (still hidden) video view: the picture is
+                    // ready to be revealed. Frames are not counted as presented while hidden.
+                    func pictureReady() -> Bool {
+                        guard let renderer else { return false }
+                        return max(renderer.lastSubmittedTime, renderer.lastPresentedTime) > connectedAt
+                    }
                     connectedBeatTask = Task {
-                        try? await Task.sleep(for: .milliseconds(reduceMotion ? 700 : 1250))
+                        try? await Task.sleep(for: Motion.connectedReadTime)
+                        while !Task.isCancelled,
+                              CACurrentMediaTime() - connectedAt < Motion.connectedMaxWait,
+                              !pictureReady() {
+                            try? await Task.sleep(for: .milliseconds(30))
+                        }
                         guard !Task.isCancelled else { return }
-                        await MainActor.run {
-                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.4)) {
-                                videoRevealed = true
-                            }
+                        ClientLog.write(String(format: "reveal after %.0f ms (picture ready: %@, warp: %@)",
+                                               (CACurrentMediaTime() - connectedAt) * 1000,
+                                               pictureReady() ? "yes" : "no", useWarp ? "yes" : "no"))
+                        emergeFromWarp = useWarp
+                        if useWarp {
+                            // Edges clear first; the streaks ignite at the icon as it starts to grow.
+                            departing = true
+                            warpStart = Date()
+                            try? await Task.sleep(for: Motion.warpRevealAt)
+                            guard !Task.isCancelled else { return }
+                        }
+                        videoRevealed = true   // DesktopEmerge owns the curves.
+                        if useWarp {
+                            // Keep the streaks behind the growing desktop until it fills the screen.
+                            try? await Task.sleep(for: Motion.emergeTime)
+                            guard !Task.isCancelled else { return }
+                            warpStart = nil
+                            departing = false   // hidden under the full-screen desktop
                         }
                     }
                 } else {
+                    #if targetEnvironment(simulator)
+                    if demoConnected { return }   // the demo has no Mac; ignore listener errors
+                    #endif
+                    if videoRevealed { lastVideoHiddenAt = Date() }
                     videoRevealed = false
+                    warpStart = nil
+                    departing = false
                 }
             }
 
@@ -489,7 +577,9 @@ struct RootView: View {
             VStack(spacing: 10) {
                 if let hud = connection.brightnessHUD {
                     BrightnessHUD(value: hud.value)
-                        .transition(.opacity)
+                        .transaction { $0.animation = nil }
+                        .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.15)),
+                                                removal: .opacity.animation(.easeIn(duration: 0.25))))
                         .allowsHitTesting(false)
                 }
 
@@ -537,6 +627,7 @@ struct RootView: View {
                             ProgressView(value: progress, total: 1.0)
                                 .progressViewStyle(.linear)
                                 .tint(Color.accentColor)
+                                .animation(reduceMotion ? nil : .linear(duration: 0.15), value: progress)
                         }
                     }
                     .padding(.horizontal, 16)
@@ -553,7 +644,7 @@ struct RootView: View {
                         .strokeBorder(.white.opacity(contrast == .increased ? 0.55 : 0.25), lineWidth: 1))
                     .shadow(color: .black.opacity(0.42), radius: 16, y: 6)
                     .environment(\.colorScheme, .dark)
-                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                    .transition(Motion.banner(reduceMotion: reduceMotion))
                 }
 
                 if connection.phase == .streaming, let pending = connection.pendingUnlock {
@@ -607,7 +698,7 @@ struct RootView: View {
                     .overlay(Capsule().strokeBorder(.white.opacity(contrast == .increased ? 0.55 : 0.28), lineWidth: contrast == .increased ? 1.5 : 1))
                     .shadow(color: .black.opacity(0.45), radius: 16, y: 6)
                     .environment(\.colorScheme, .dark)
-                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                    .transition(Motion.banner(reduceMotion: reduceMotion))
                 } else if connection.phase == .streaming, connection.macLocked, BiometricAuthKey.isEnrolled {
                     let kind = BiometricAuthKey.biometryKind
                     Button {
@@ -641,7 +732,7 @@ struct RootView: View {
                         .environment(\.colorScheme, .dark)
                     }
                     .buttonStyle(PressedScaleButtonStyle())
-                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                    .transition(Motion.banner(reduceMotion: reduceMotion))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -651,9 +742,11 @@ struct RootView: View {
                 movableControls(in: space.size)
             }
         }
-        .animation(reduceMotion ? nil : .spring(duration: 0.32, bounce: 0.2), value: connection.pendingUnlock)
-        .animation(reduceMotion ? nil : .spring(duration: 0.32, bounce: 0.2), value: connection.macLocked)
-        .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.15), value: connection.fileTransferToast?.token)
+        // Banners are driven by the Mac, not the finger: easing, keyed on presence only, so
+        // progress ticks no longer re-animate the whole stack (P1-171).
+        .animation(reduceMotion ? nil : Motion.appEnter, value: connection.pendingUnlock)
+        .animation(reduceMotion ? nil : Motion.appEnter, value: connection.macLocked)
+        .animation(reduceMotion ? nil : Motion.appEnter, value: connection.fileTransferToast == nil)
         .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
             guard connection.phase == .streaming, let text = UIPasteboard.general.string, !text.isEmpty else { return }
             app.session?.sendLocalClipboardText(text)
@@ -674,6 +767,24 @@ struct RootView: View {
     @State private var launchIntroActive = true
     @State private var videoRevealed = false
     @State private var connectedBeatTask: Task<Void, Never>? = nil
+    @State private var warpStart: Date? = nil
+    /// This reveal comes out of a warp: the desktop grows from the tunnel's centre.
+    @State private var emergeFromWarp = false
+    /// The Connected screen is clearing for the warp.
+    @State private var departing = false
+    @State private var heroIconCenter: CGPoint? = nil
+    @State private var overlayFrame: CGRect = .zero
+    /// One point for the whole hand-off: the hero icon is the tunnel's vanishing point and the
+    /// spot the desktop grows from.
+    private var warpOrigin: UnitPoint {
+        guard let p = heroIconCenter, overlayFrame.width > 0, overlayFrame.height > 0 else { return .center }
+        return UnitPoint(x: (p.x - overlayFrame.minX) / overlayFrame.width,
+                         y: (p.y - overlayFrame.minY) / overlayFrame.height)
+    }
+    private var videoShown: Bool { videoRevealed && connection.pairingCode == nil }
+    /// Simulator demo only (`-wdDemoWarp`): shows the Connected stage without a Mac.
+    @State private var demoConnected = false
+    @State private var lastVideoHiddenAt: Date? = nil
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -693,7 +804,8 @@ struct RootView: View {
                     .contentShape(Rectangle())
                     .onTapGesture { showControls = false }
                     .accessibilityHidden(true)
-                    .transition(.opacity)
+                    .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.2)),
+                                            removal: .opacity.animation(.easeIn(duration: 0.15))))
                 controlsPanel(in: space, buttonY: origin.y)
             }
             ControlsButton(streaming: connection.phase == .streaming, resting: controlsResting) {
@@ -711,12 +823,15 @@ struct RootView: View {
                 DragGesture(minimumDistance: 8)
                     .onChanged {
                         controlsDrag = $0.translation
-                        controlsResting = false
+                        if controlsResting {
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { controlsResting = false }
+                        }
                     }
                     .onEnded { drag in
-                        let x = controlsX * range.width + drag.translation.width
-                        let y = controlsY * range.height + drag.translation.height
-                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+                        // Settle where the flick was heading, not where the finger lifted (P1-171).
+                        let x = controlsX * range.width + drag.predictedEndTranslation.width
+                        let y = controlsY * range.height + drag.predictedEndTranslation.height
+                        withAnimation(reduceMotion ? nil : Motion.settle) {
                             controlsX = x + button / 2 < space.width / 2 ? 0 : 1
                             controlsY = range.height > 0 ? min(max(y / range.height, 0), 1) : 0
                             controlsDrag = .zero
@@ -734,7 +849,7 @@ struct RootView: View {
             .accessibilityAction(named: "Move to the other side") { controlsX = controlsX < 0.5 ? 1 : 0 }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: showControls)
+        .animation(reduceMotion ? nil : (showControls ? Motion.touchOpen : Motion.dismiss), value: showControls)
         .onChange(of: showControls) { _, open in
             if !open { app.videoView.becomeFirstResponder() }
         }
@@ -753,6 +868,8 @@ struct RootView: View {
             : min(max(onRight ? space.width - button - width : button, margin), max(space.width - width - margin, margin))
         let y = min(max(buttonY + button / 2 - height / 2, margin), max(space.height - height - margin, margin))
         let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+        let anchor = UnitPoint(x: isCompact ? 0.5 : (onRight ? 1 : 0),
+                               y: height > 0 ? min(max((buttonY + button / 2 - y) / height, 0), 1) : 0.5)
         return ControlsPanel(app: app, connection: connection, close: { showControls = false })
             .frame(width: width, height: height)
             .modifier(ControlsPanelGlassModifier(shape: shape, reduceTransparency: reduceTransparency, contrast: contrast))
@@ -765,7 +882,9 @@ struct RootView: View {
             .accessibilityAddTraits(.isModal)
             .accessibilityAction(.escape) { showControls = false }
             .offset(x: x, y: y)
-            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: onRight ? .trailing : .leading)))
+            .transition(reduceMotion ? .opacity : .asymmetric(
+                insertion: .opacity.combined(with: .scale(scale: 0.92, anchor: anchor)),
+                removal: .opacity.combined(with: .scale(scale: 0.97, anchor: anchor))))
     }
 
     private var currentBackdropMood: BackdropMood {
@@ -779,7 +898,7 @@ struct RootView: View {
 
     private var statusInfo: StatusInfo {
         let stage: StatusInfo.Stage
-        if connection.phase == .streaming {
+        if connection.phase == .streaming || demoConnected {
             stage = .connected
         } else if launchIntroActive {
             stage = .starting
@@ -968,5 +1087,133 @@ private struct ControlsPanelGlassModifier: ViewModifier {
                 )
                 .shadow(color: .black.opacity(isDark ? 0.36 : 0.16), radius: 24, y: 10)
         }
+    }
+}
+
+/// Timing for the streaming screen (P1-171). Springs for what the finger moves, easing for
+/// what the Mac or the app does on its own; nothing the user waits on runs past 400 ms.
+enum Motion {
+    /// The app or the Mac shows something: decelerate in.
+    static let appEnter: Animation = .easeOut(duration: 0.28)
+    /// Overlay to live Mac picture.
+    static let reveal: Animation = .easeOut(duration: 0.3)
+    /// A tap opens a panel: short spring, barely any bounce.
+    static let touchOpen: Animation = .spring(duration: 0.3, bounce: 0.12)
+    /// Something leaves: accelerate out, faster than it came in.
+    static let dismiss: Animation = .easeIn(duration: 0.18)
+    /// A dragged control settles on an edge.
+    static let settle: Animation = .spring(duration: 0.35, bounce: 0.15)
+    /// Status text swaps (title, pill) when the stage changes.
+    static let statusSwap: Animation = .easeOut(duration: 0.25)
+
+    /// Reading time for the Connected screen: the green ✓ and one word are recognised at a
+    /// glance; 1.0 s felt like a wait on the owner's iPad (P1-172).
+    static let connectedReadTime: Duration = .milliseconds(600)
+    /// Upper bound when no picture is reported (renderer off, Simulator): reveal anyway.
+    static let connectedMaxWait: CFTimeInterval = 2.5
+
+    /// Warp into the Mac (P1-172). One clock from the moment the Connected screen starts to
+    /// clear; the stages themselves are in `WarpTunnel`. The desktop starts growing from the
+    /// collapsed icon 0.74 s in, 0.3 s after the jump.
+    static let warpRevealAt: Duration = .milliseconds(740)   // = WarpTunnel.emergeFrom
+    static let emergeTime: Duration = .milliseconds(550)
+    static let emerge: Animation = .timingCurve(0.6, 0.0, 0.15, 1.0, duration: 0.55)
+    /// The emerging desktop becomes opaque early, so it reads as a window rather than a ghost.
+    static let emergeFade: Animation = .easeOut(duration: 0.15)
+    /// A reconnect within this many seconds of losing the picture skips the warp: a transport
+    /// blip recovers in 1–2 s. Unplugging and replugging the cable takes longer (≈5 s seen) and
+    /// is a new session the user starts on purpose, so it gets the warp.
+    static let quickReconnect: TimeInterval = 3
+
+    /// Banners slide in from the top and fade out with a small lift.
+    static func banner(reduceMotion: Bool) -> AnyTransition {
+        if reduceMotion { return .opacity }
+        return .asymmetric(
+            insertion: .move(edge: .top).combined(with: .opacity).animation(appEnter),
+            removal: .opacity.combined(with: .offset(y: -8)).animation(dismiss))
+    }
+}
+
+#if targetEnvironment(simulator)
+/// Simulator demo only: a stand-in for the Mac's picture, so the warp-to-desktop hand-off can be
+/// watched without a Mac. Never compiled for a device.
+private struct DemoMacDesktop: View {
+    var body: some View {
+        ZStack(alignment: .top) {
+            LinearGradient(colors: [Color(red: 0.10, green: 0.18, blue: 0.42),
+                                    Color(red: 0.42, green: 0.22, blue: 0.55),
+                                    Color(red: 0.93, green: 0.52, blue: 0.38)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            HStack(spacing: 18) {
+                Image(systemName: "apple.logo")
+                Text("Finder").bold()
+                Text("File"); Text("Edit"); Text("View"); Text("Go"); Text("Window")
+                Spacer()
+                Image(systemName: "wifi")
+                Text("Mon 7 Dec  10:41")
+            }
+            .font(.system(size: 13))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14)
+            .frame(height: 26)
+            .background(.black.opacity(0.18))
+            VStack {
+                Spacer()
+                HStack(spacing: 14) {
+                    ForEach(["folder.fill", "safari.fill", "envelope.fill", "message.fill",
+                             "photo.fill", "music.note", "gearshape.fill"], id: \.self) { name in
+                        Image(systemName: name)
+                            .font(.system(size: 26))
+                            .foregroundStyle(.white)
+                            .frame(width: 54, height: 54)
+                            .background(Color.white.opacity(0.22), in: RoundedRectangle(cornerRadius: 13))
+                    }
+                }
+                .padding(10)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22))
+                .padding(.bottom, 10)
+            }
+        }
+    }
+}
+#endif
+
+/// How the Mac's picture appears. After a warp it grows from a small rounded window at the
+/// centre to full screen; otherwise (quick reconnect, Reduce Motion) it simply fades in.
+private struct DesktopEmerge: ViewModifier {
+    let shown: Bool
+    let fromWarp: Bool
+    var anchor: UnitPoint = .center
+    let reduceMotion: Bool
+
+    func body(content: Content) -> some View {
+        let grow = fromWarp && !reduceMotion
+        content
+            .opacity(shown ? 1 : 0)
+            .animation(reduceMotion ? nil : (grow ? Motion.emergeFade : Motion.reveal), value: shown)
+            // Radius in unscaled points: ~10 pt on screen while small, square once full screen.
+            .clipShape(RoundedRectangle(cornerRadius: shown || !grow ? 0 : 160, style: .continuous))
+            // Arrival: a green glow along the desktop's edges as it lands, then gone.
+            .overlay {
+                if grow {
+                    Color.clear.keyframeAnimator(initialValue: 0.0, trigger: shown) { view, glow in
+                        view.overlay(RoundedRectangle(cornerRadius: 0)
+                            .strokeBorder(BackdropMood.connected.primaryGlow, lineWidth: 10)
+                            .blur(radius: 14)
+                            .opacity(glow))
+                    } keyframes: { _ in
+                        KeyframeTrack {
+                            LinearKeyframe(0.0, duration: shown ? 0.36 : 0.001)
+                            CubicKeyframe(shown ? 0.85 : 0.0, duration: shown ? 0.2 : 0.001)
+                            CubicKeyframe(0.0, duration: shown ? 0.45 : 0.001)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+            .scaleEffect(shown || !grow ? 1 : 0.06, anchor: anchor)
+            .animation(grow ? Motion.emerge : nil, value: shown)
+            .allowsHitTesting(shown)
+            .ignoresSafeArea()
     }
 }

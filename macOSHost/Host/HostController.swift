@@ -1080,6 +1080,10 @@ final class HostController: @unchecked Sendable {
 
     // MARK: lifecycle
 
+    /// Records the last failed Direct Wi-Fi (awdl0) dial so router -> Direct Wi-Fi auto-upgrade
+    /// cools down for 60 s instead of flapping when AWDL is unreachable.
+    private let lastDirectWiFiFailure = OSAllocatedUnfairLock<TimeInterval>(initialState: -.infinity)
+
     private func runLoop() {
         var backoff: TimeInterval = 1
         var bonjour: BonjourBrowser?
@@ -1094,8 +1098,21 @@ final class HostController: @unchecked Sendable {
             let allowsWiFiHere = deviceSerial == nil && mode.allowsWiFi
             if allowsWiFiHere && bonjour == nil {
                 let wake = runLoopWake
-                let browser = BonjourBrowser { peers in
+                let browser = BonjourBrowser { [weak self] peers in
                     if !peers.isEmpty { wake.signal() }
+                    guard let self, peers.contains(where: { $0.directInterface != nil }) else { return }
+                    let now = ProcessInfo.processInfo.systemUptime
+                    let lastFail = self.lastDirectWiFiFailure.withLock { $0 }
+                    guard now - lastFail >= 60 else { return }
+                    // Sidecar-style priority: if we fell back to router Wi-Fi before AWDL woke up,
+                    // automatically upgrade to Direct Wi-Fi (awdl0) the moment it appears.
+                    self.queue.async { [weak self] in
+                        guard let self, let wifi = self.socket as? NWFramedConnection,
+                              !wifi.isClosed, !wifi.isPeerToPeer else { return }
+                        Log.info("Direct Wi-Fi (awdl0) is now available; upgrading from router Wi-Fi")
+                        self.resetBackoff.withLock { $0 = true }
+                        wifi.close("upgrading to Direct Wi-Fi")
+                    }
                 }
                 browser.start()
                 bonjour = browser
@@ -1232,10 +1249,14 @@ final class HostController: @unchecked Sendable {
                     if attempt.direct && direct == nil { continue }
                     do {
                         try runWiFiSession(peer, via: direct)
+                        if attempt.direct { lastDirectWiFiFailure.withLock { $0 = -.infinity } }
                         sessionRan = true
                         onState(.backingOff("Wi-Fi session ended"))
                         break
                     } catch {
+                        if attempt.direct {
+                            lastDirectWiFiFailure.withLock { $0 = ProcessInfo.processInfo.systemUptime }
+                        }
                         Log.warn("\(attempt.direct ? "direct Wi-Fi" : "Wi-Fi fallback") to \(peer.name) ended: \(error)")
                     }
                 }
@@ -1598,8 +1619,8 @@ final class HostController: @unchecked Sendable {
         }
         let abr: AdaptiveBitrateController? = socket.transportKind == .wifi
             ? AdaptiveBitrateController(config: isDirectWiFi
-                ? .wifiDirect(ceilingMbps: options.bitrateMbps)
-                : .wifi(ceilingMbps: options.bitrateMbps))
+                ? .wifiDirect(ceilingMbps: min(options.bitrateMbps, 60))
+                : .wifi(ceilingMbps: min(options.bitrateMbps, 35)))
             : nil
         let notifyBrightnessNil = onBrightnessChange
         if let serial = sessionDeviceSerial, socket.transportKind == .usb {
@@ -1962,14 +1983,16 @@ final class HostController: @unchecked Sendable {
             encoder = try VideoEncoder(codec: codec, width: Int(config.pixelWidth), height: Int(config.pixelHeight),
                                        fps: fps, bitrateMbps: initialBitrate,
                                        displayP3: options.displayP3, chroma: current.chroma,
-                                       tenBit: current.tenBit, cursorInVideo: !localCursor, onUnit: onUnit)
+                                       tenBit: current.tenBit, cursorInVideo: !localCursor,
+                                       wifi: socket.transportKind == .wifi, onUnit: onUnit)
         } catch where codec == .hevc {
             Log.warn("HEVC encoder unavailable (\(error)); falling back to H.264")
             codec = .h264
             encoder = try VideoEncoder(codec: codec, width: Int(config.pixelWidth), height: Int(config.pixelHeight),
                                        fps: fps, bitrateMbps: initialBitrate,
                                        displayP3: options.displayP3, chroma: current.chroma,
-                                       tenBit: current.tenBit, cursorInVideo: !localCursor, onUnit: onUnit)
+                                       tenBit: current.tenBit, cursorInVideo: !localCursor,
+                                       wifi: socket.transportKind == .wifi, onUnit: onUnit)
         }
         pipeline.config.codec = codec
         if socket.transportKind == .wifi {
