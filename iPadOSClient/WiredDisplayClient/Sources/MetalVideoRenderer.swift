@@ -168,6 +168,28 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
     private var lastKeyframeRequestTime: CFTimeInterval = 0
     private var backlogStalls = 0
     private var activeDisplayP3 = false
+    /// Light Mode transitions (P1-191): the glass ring, in drawable pixels (under `lock`), and
+    /// the frame last drawn, redrawn through the moving ring when the Mac sends no new one.
+    struct Lens {
+        var center: SIMD2<Float>; var radius: Float; var ring: Float; var amp: Float
+        var bevel: Float = 1; var bevelAmp: Float = 0
+        /// The colour split's strength: 1 in Light Mode, more in Dark Mode (P1-195).
+        var dispersion: Float = 1
+        /// Leaving (P1-200): the colour split's two sides in the ready-to-connect screen's colour
+        /// (rgb) instead of red and blue; w = 1 turns it on.
+        var fringe = SIMD4<Float>(0, 0, 0, 0)
+        /// AirDrop-style echo ring (P1-201, prototype): 0 off, 1 on.
+        var echo: Float = 0
+        /// Arriving (P1-223): the desktop bulges toward the viewer about `center`, as if pushed
+        /// from behind. `bulge` is the centre's magnification minus one (0 = flat); `bulgeRadius`
+        /// is where it fades to nothing, in pixels. Negative (leaving, P1-224): concave, sinking
+        /// in toward `center`.
+        var bulge: Float = 0
+        var bulgeRadius: Float = 1
+    }
+    private var lens: Lens?
+    private var lastFrame: CVPixelBuffer?
+    private static let replayID = Int64.min
     private var scaledTextStrength: Float = 0
     private var backgrounded = false
     private let scaledTextEnabled = !ProcessInfo.processInfo.arguments.contains("--disable-scaled-text-detail")
@@ -180,6 +202,12 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
         #include <metal_stdlib>
         using namespace metal;
         struct Out { float4 position [[position]]; float2 uv; };
+        // The glass ring of a Light Mode transition (P1-191), in drawable pixels; amp 0 = off.
+        // Same refraction as `lensShift` in GlassWave.metal.
+        // P1-192: bevel, bevelAmp = the window's rim refraction while it lands.
+        struct Lens { float2 center; float2 quadPixels; float2 quadOrigin;
+                      float radius; float ring; float amp; float bevel; float bevelAmp; float dispersion; float echo;
+                      float bulge; float bulgeRadius; float4 fringe; };
         vertex Out vmain(uint id [[vertex_id]], constant float4 *quad [[buffer(0)]]) {
             float2 corners[4] = { float2(-1, -1), float2(1, -1), float2(-1, 1), float2(1, 1) };
             float2 uvs[4] = { float2(0, 1), float2(1, 1), float2(0, 0), float2(1, 0) };
@@ -193,11 +221,99 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
         fragment half4 fmain(Out in [[stage_in]], texture2d<half> luma [[texture(0)]],
                               texture2d<half> chroma [[texture(1)]],
                               constant float2 &siting [[buffer(0)]], constant uint &pixelMatched [[buffer(1)]],
-                              constant float &scaledTextStrength [[buffer(2)]]) {
+                              constant float &scaledTextStrength [[buffer(2)]],
+                              constant Lens &lens [[buffer(3)]]) {
             constexpr sampler s(filter::linear, address::clamp_to_edge);
             uint2 pixel = uint2(in.position.xy);
-            half lumaCode = pixelMatched ? luma.read(pixel).r : luma.sample(s, in.uv).r;
-            if (pixelMatched && scaledTextStrength > 0.0f) {
+            float2 uv = in.uv;
+            bool bent = false;
+            // P1-223: the convex desktop. Sampled inward, more toward the centre: the middle
+            // swells, the edges are drawn together, the border stays put. No colour split.
+            bool domed = false;
+            float puckerShade = 1.0f;
+            float2 puckerSmear = float2(0.0f);
+            if (lens.bulge > 0.0f) {
+                float2 rel = in.position.xy - lens.center;
+                float rn2 = min(dot(rel, rel) / (lens.bulgeRadius * lens.bulgeRadius), 1.0f);
+                uv -= rel * (lens.bulge * (1.0f - rn2)) / lens.quadPixels;
+                domed = true;
+            } else if (lens.bulge < 0.0f) {
+                // Leaving (P1-224): a Liquify-style pucker. Each radius samples from farther out
+                // (r^p, p < 1), so the picture shrinks smoothly into the centre and never folds.
+                // P1-225: its reach is an ellipse inside the picture, soft-limited by
+                // `bulgeRadius`. The old per-axis min(tx, ty) had a crease on the lines to the
+                // corners, so the desktop read as folded like a box. It still never samples
+                // outside the picture.
+                float2 rel = in.position.xy - lens.center;
+                float r = max(length(rel), 1e-3f);
+                float2 dir = rel / r;
+                float2 lo = lens.center - lens.quadOrigin, hi = lens.quadOrigin + lens.quadPixels - lens.center;
+                float2 edge = max(float2(dir.x > 0.0f ? hi.x : lo.x, dir.y > 0.0f ? hi.y : lo.y), float2(1.0f));
+                float2 k = dir / edge;
+                float inv = sqrt(dot(k, k));                       // 1 / ellipse reach
+                float invB = 1.0f / max(lens.bulgeRadius, 1.0f);
+                float reach = 1.0f / sqrt(sqrt(inv * inv * inv * inv + invB * invB * invB * invB));
+                float rn = r / max(reach, 1.0f);
+                if (rn < 1.0f) {
+                    float p = 1.0f / (1.0f - lens.bulge);
+                    float strength = min(-lens.bulge / 3.2f, 1.0f);
+                    float2 q = rel * pow(max(rn, 1e-4f), p - 1.0f);
+                    // P1-226: a twirl, up to 90° at the point and none at the reach, like water
+                    // going down a drain. Without it straight edges converged into perspective
+                    // lines and the desktop read as a corridor. The turned sample is held inside
+                    // the ellipse in its new direction, so it stays on the picture.
+                    float w = (1.0f - rn) * (1.0f - rn);
+                    float angle = 1.5708f * strength * w;
+                    float ca = cos(angle), sa = sin(angle);
+                    q = float2(ca * q.x - sa * q.y, sa * q.x + ca * q.y);
+                    float ql = length(q);
+                    if (ql > 1e-3f) {
+                        float2 qd = q / ql;
+                        float2 qk = qd / max(float2(qd.x > 0.0f ? hi.x : lo.x, qd.y > 0.0f ? hi.y : lo.y), float2(1.0f));
+                        q *= min(1.0f, 0.98f / max(ql * length(qk), 1e-4f));
+                    }
+                    uv += (q - rel) / lens.quadPixels;
+                    float depth = strength * w;
+                    puckerShade = 1.0f - 0.75f * depth;           // darker toward the point (was 0.55)
+                    puckerSmear = q * (0.18f * depth) / lens.quadPixels;   // P1-239: 0.18 (was 0.3): text read doubled
+                    domed = true;
+                }
+            }
+            float2 domedUV = uv;
+            if (lens.amp > 0.0f) {
+                float2 rel = in.position.xy - lens.center;
+                float r = max(length(rel), 1.0f);
+                float x = (r - lens.radius + lens.ring * 0.5f) / (lens.ring * 0.5f);
+                float shift = lens.amp * (x + 0.6f) * exp(-x * x);
+                if (lens.echo > 0.0f) {   // P1-201: the echo, as `lensShiftEcho`
+                    float e = (r - lens.radius + lens.ring * 1.7f + lens.ring * 0.3f) / (lens.ring * 0.3f);
+                    shift -= lens.echo * 0.4f * lens.amp * (e + 0.6f) * exp(-e * e);
+                }
+                if (abs(shift) > 0.05f) {
+                    uv -= rel / r * shift / lens.quadPixels;
+                    bent = true;
+                }
+            }
+            float2 quietBend = float2(0.0f);   // bend that refracts but splits no colour (P1-229)
+            if (lens.bevelAmp > 0.0f) {
+                float2 p = in.position.xy - lens.quadOrigin;
+                float2 a = p / lens.bevel, b = (lens.quadPixels - p) / lens.bevel;
+                float2 shift = lens.bevelAmp * float2(exp(-a.x * a.x) - exp(-b.x * b.x),
+                                                      exp(-a.y * a.y) - exp(-b.y * b.y));
+                if (abs(shift.x) + abs(shift.y) > 0.05f) {
+                    uv += shift / lens.quadPixels;
+                    bent = true;
+                    // P1-229 (owner: the fringe doubled the menu bar and made the sidebar a
+                    // rainbow, "seperti sinyal rusak"): the rim still bends the picture, but its
+                    // colour split stays on the outermost band of the rim, off the text.
+                    float d = min(min(p.x, lens.quadPixels.x - p.x), min(p.y, lens.quadPixels.y - p.y));
+                    float e = d / max(lens.bevel * 0.3f, 1.0f);
+                    quietBend = shift / lens.quadPixels * (1.0f - exp(-e * e));
+                }
+            }
+            bool direct = pixelMatched && !bent && !domed;
+            half lumaCode = direct ? luma.read(pixel).r : luma.sample(s, uv).r;
+            if (direct && scaledTextStrength > 0.0f) {
                 uint2 last = uint2(luma.get_width() - 1, luma.get_height() - 1);
                 uint2 left = uint2(max(pixel.x, 1u) - 1u, pixel.y);
                 uint2 up = uint2(pixel.x, max(pixel.y, 1u) - 1u);
@@ -213,11 +329,48 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
             }
             bool fullChroma = luma.get_width() == chroma.get_width() && luma.get_height() == chroma.get_height();
             // 4:2:0 still needs chroma reconstruction at the signalled sample position.
-            half2 chromaCode = pixelMatched && fullChroma ? chroma.read(pixel).rg : chroma.sample(s, in.uv + siting).rg;
+            half2 chromaCode = direct && fullChroma ? chroma.read(pixel).rg : chroma.sample(s, uv + siting).rg;
             // BT.709 video range (MSB-aligned 10-bit reads the same as 8-bit).
             half y = (lumaCode - half(16.0 / 255.0)) * half(255.0 / 219.0);
             half2 c = (chromaCode - half(128.0 / 255.0)) * half(255.0 / 224.0);
             half3 rgb = half3(y + 1.5748h * c.y, y - 0.1873h * c.x - 0.4681h * c.y, y + 1.8556h * c.x);
+            if (bent) {
+                // Chromatic aberration (P1-193): red bends 30% farther, blue 30% less, at most
+                // 6 pt apart (the drawable is about 2 px per point). Only where the glass bends
+                // the picture, during a transition.
+                float2 bend = uv - domedUV - quietBend;
+                float bendPixels = max(length(bend * lens.quadPixels), 0.001f);
+                // P1-195: `dispersion` scales it (stronger in Dark Mode).
+                // P1-229: at most 7 pt apart (was 12): wide enough to read as glass, not doubled.
+                float2 split = bend * min(0.3f * lens.dispersion, 7.0f * lens.dispersion / bendPixels);
+                float2 uvR = uv + split, uvB = uv - split;
+                half yR = (luma.sample(s, uvR).r - half(16.0 / 255.0)) * half(255.0 / 219.0);
+                half2 cR = (chroma.sample(s, uvR + siting).rg - half(128.0 / 255.0)) * half(255.0 / 224.0);
+                half yB = (luma.sample(s, uvB).r - half(16.0 / 255.0)) * half(255.0 / 219.0);
+                half2 cB = (chroma.sample(s, uvB + siting).rg - half(128.0 / 255.0)) * half(255.0 / 224.0);
+                if (lens.fringe.w > 0.5f) {
+                    // Leaving (P1-200): one side of the split in the screen's colour, the other in
+                    // its complement; flat areas keep their colour exactly.
+                    half3 rgbR = half3(yR + 1.5748h * cR.y, yR - 0.1873h * cR.x - 0.4681h * cR.y, yR + 1.8556h * cR.x);
+                    half3 rgbB = half3(yB + 1.5748h * cB.y, yB - 0.1873h * cB.x - 0.4681h * cB.y, yB + 1.8556h * cB.x);
+                    half3 f = half3(lens.fringe.rgb);
+                    rgb = rgbR * f + rgbB * (1.0h - f);
+                } else {
+                    rgb.r = yR + 1.5748h * cR.y;
+                    rgb.b = yB + 1.8556h * cB.x;
+                }
+            }
+            if (puckerShade < 1.0f) {
+                // P1-225: drawn into the point: a zoom blur along the pull, darkening inward.
+                half3 acc = rgb;
+                for (int i = 1; i <= 4; i++) {
+                    float2 t = uv + puckerSmear * (float(i) / 4.0f);
+                    half ty = (luma.sample(s, t).r - half(16.0 / 255.0)) * half(255.0 / 219.0);
+                    half2 tc = (chroma.sample(s, t + siting).rg - half(128.0 / 255.0)) * half(255.0 / 224.0);
+                    acc += half3(ty + 1.5748h * tc.y, ty - 0.1873h * tc.x - 0.4681h * tc.y, ty + 1.8556h * tc.x);
+                }
+                rgb = acc * 0.2h * half(puckerShade);
+            }
             return half4(saturate(rgb), 1.0h);
         }
         """
@@ -275,6 +428,19 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
         }
     }
 
+    /// Light Mode transitions (P1-191): bend the picture through the glass ring (`nil`: off),
+    /// and draw the last frame again, unless a newer one is already waiting. Main thread, once
+    /// per display frame while the ring moves; costs nothing otherwise.
+    func setLens(_ new: Lens?) {
+        let draw = lock.withLock { () -> Bool in
+            lens = new
+            guard !backgrounded, pending == nil, let lastFrame else { return false }
+            pending = (lastFrame, CACurrentMediaTime(), CACurrentMediaTime(), Self.replayID, nil)
+            return true
+        }
+        if draw { presentQueue.async { self.drawPending() } }
+    }
+
     // MARK: VideoSink
 
     var isFailed: Bool { lock.withLock { failed != nil } }
@@ -285,6 +451,7 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
         lock.withLock {
             failed = nil
             pending = nil
+            if removingImage { lastFrame = nil }
             generation += 1
             backlog.reset()
             keyframeWanted = false
@@ -378,9 +545,10 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
             let needsDraw = self.lock.withLock { () -> Bool in
                 guard self.generation == generation, !self.backgrounded else { return false }
                 let had = self.pending != nil
+                let replaced = had && self.pending?.sampleID != Self.replayID
                 let decoded = CACurrentMediaTime()
                 self.pending = (image, enqueued, decoded, sampleID, transitMS)
-                if had { self.replacedBeforeShown += 1 }
+                if replaced { self.replacedBeforeShown += 1 }
                 return !had
             }
             if needsDraw { self.presentQueue.async { self.drawPending() } }
@@ -485,6 +653,11 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
                   return pending
               }) else { return }
         let buffer = frame.buffer
+        let replay = frame.sampleID == Self.replayID
+        let lens = lock.withLock { () -> Lens? in
+            if !replay { lastFrame = buffer }
+            return self.lens
+        }
         // Match CAMetalLayer colorspace to the decoded frame's primaries so Display P3
         // streams render with full wide-gamut saturation instead of sRGB desaturation.
         let isP3 = Self.isDisplayP3(buffer)
@@ -528,6 +701,15 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
         encoder.setFragmentBytes(&textStrength, length: MemoryLayout<Float>.size, index: 2)
         var siting = Self.chromaSiting(buffer)
         encoder.setFragmentBytes(&siting, length: MemoryLayout<SIMD2<Float>>.size, index: 0)
+        // Off (amp 0) outside transitions: the frame goes straight through, as before.
+        let quad = SIMD2(Float(target.width) * rect.z / 2, Float(target.height) * rect.w / 2)
+        let origin = SIMD2(Float(target.width) * (rect.x + 1) / 2, Float(target.height) * (1 - (rect.y + rect.w + 1) / 2))
+        var lensBytes: (SIMD2<Float>, SIMD2<Float>, SIMD2<Float>, Float, Float, Float, Float, Float, Float,
+                        Float, Float, Float, SIMD4<Float>) =
+            (lens?.center ?? .zero, quad, origin, lens?.radius ?? 0, lens?.ring ?? 1, lens?.amp ?? 0,
+             lens?.bevel ?? 1, lens?.bevelAmp ?? 0, lens?.dispersion ?? 1, lens?.echo ?? 0,
+             lens?.bulge ?? 0, lens?.bulgeRadius ?? 1, lens?.fringe ?? .zero)
+        encoder.setFragmentBytes(&lensBytes, length: MemoryLayout.size(ofValue: lensBytes), index: 3)
         encoder.setFragmentTexture(CVMetalTextureGetTexture(luma), index: 0)
         encoder.setFragmentTexture(CVMetalTextureGetTexture(chroma), index: 1)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
@@ -538,7 +720,9 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
         let sampleID = frame.sampleID
         let transitMS = frame.transitMS
         #if !targetEnvironment(simulator)
-        drawable.addPresentedHandler { [weak self] shown in
+        // A redraw through the glass ring is not a new picture: it stays out of the latency
+        // meter and the reveal's picture-ready check.
+        if !replay { drawable.addPresentedHandler { [weak self] shown in
             let time = shown.presentedTime
             guard let self, time >= submitted else { return }
             let timing = PresentationTiming(total: time - enqueued, decode: decoded - enqueued,
@@ -551,12 +735,12 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
                                        timing.readyToSubmit * 1000, timing.submitToGlass * 1000))
             }
             self.notePresented(at: time, timing: timing)
-        }
+        } }
         #else
         _ = (enqueued, decoded, submitted, sampleID, transitMS, drawableAcquired, drawableRequested)
         #endif
         commands.present(drawable)
-        lock.withLock { lastSubmittedAt = submitted }
+        if !replay { lock.withLock { lastSubmittedAt = submitted } }
         commands.addCompletedHandler { [weak self] completed in
             _ = (luma, chroma) // keep textures alive until done
             let start = completed.gpuStartTime
