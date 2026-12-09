@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		B10000000000000000000011 /* ClientApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000001 /* ClientApp.swift */; };
 		B10000000000000000000020 /* ClientUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000010 /* ClientUI.swift */; };
+		B100000000000000000000E2 /* GlassWave.metal in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000E1 /* GlassWave.metal */; };
 		B100000000000000000000A2 /* MetalVideoRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000A1 /* MetalVideoRenderer.swift */; };
 		B100000000000000000000B2 /* BiometricAuthKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000B1 /* BiometricAuthKey.swift */; };
 		B10000000000000000000012 /* ClientSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000002 /* ClientSession.swift */; };
@@ -29,6 +30,7 @@
 /* Begin PBXFileReference section */
 		B10000000000000000000001 /* ClientApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientApp.swift; sourceTree = "<group>"; };
 		B10000000000000000000010 /* ClientUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientUI.swift; sourceTree = "<group>"; };
+		B100000000000000000000E1 /* GlassWave.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = GlassWave.metal; sourceTree = "<group>"; };
 		B100000000000000000000A1 /* MetalVideoRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalVideoRenderer.swift; sourceTree = "<group>"; };
 		B100000000000000000000B1 /* BiometricAuthKey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BiometricAuthKey.swift; sourceTree = "<group>"; };
 		B10000000000000000000002 /* ClientSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientSession.swift; sourceTree = "<group>"; };
@@ -74,6 +76,7 @@
 				B10000000000000000000001 /* ClientApp.swift */,
 				B10000000000000000000010 /* ClientUI.swift */,
 				B100000000000000000000A1 /* MetalVideoRenderer.swift */,
+				B100000000000000000000E1 /* GlassWave.metal */,
 				B100000000000000000000B1 /* BiometricAuthKey.swift */,
 				B10000000000000000000002 /* ClientSession.swift */,
 				B10000000000000000000003 /* VideoView.swift */,
@@ -170,6 +173,7 @@
 				B10000000000000000000011 /* ClientApp.swift in Sources */,
 				B10000000000000000000020 /* ClientUI.swift in Sources */,
 				B100000000000000000000A2 /* MetalVideoRenderer.swift in Sources */,
+				B100000000000000000000E2 /* GlassWave.metal in Sources */,
 				B100000000000000000000B2 /* BiometricAuthKey.swift in Sources */,
 				B10000000000000000000012 /* ClientSession.swift in Sources */,
 				B10000000000000000000013 /* VideoView.swift in Sources */,
@@ -218,7 +222,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 23;
+				CURRENT_PROJECT_VERSION = 24;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = WiredDisplay;
@@ -229,7 +233,7 @@
 				INFOPLIST_KEY_UIStatusBarHidden = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.5.12;
+				MARKETING_VERSION = 0.5.13;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(WD_BUNDLE_PREFIX).client";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -243,7 +247,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 23;
+				CURRENT_PROJECT_VERSION = 24;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = WiredDisplay;
@@ -254,7 +258,7 @@
 				INFOPLIST_KEY_UIStatusBarHidden = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.5.12;
+				MARKETING_VERSION = 0.5.13;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(WD_BUNDLE_PREFIX).client";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

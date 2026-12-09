@@ -2982,3 +2982,1084 @@ Evidence: `mdmclient` requests stayed pending from 03:32 to 11:23 (P1-124). Also
 - The release carries P1-169 to P1-174.
 
 **Verification:** `swift build --product WiredDisplayHost` and `swift test`: all pass on the merged `main`.
+
+## CHANGE ID: P1-175 — iPad warp: no flash or shockwave at the jump
+
+**Request:** owner, 2026-12-08: the warp does not need the "exploded" moment.
+
+**Change (`ClientUI.swift`, `WarpTunnel`):** the white radial flash and the thin shockwave ring drawn at the jump (0.44 s) are removed. The icon still collapses to a point, and the stars stretch straight into streaks; the streaks, the desktop zoom and its motion blur are unchanged, as is the timing.
+
+**Verification:** Simulator build; recording on the iPad Air 11-inch (M4) Simulator: no brightness spike at the jump, streaks then the desktop grow as before. Not tested on the iPad yet. Not released.
+
+## CHANGE ID: P1-176 — iPad warp: lines gather while Connected is read, then are drawn in
+
+**Request:** owner, 2026-12-08: as soon as the status is Connected, warp lines appear over the screen, slowly growing in number, and are finally drawn in.
+
+**Change:**
+- `ClientUI.swift`, `WarpTunnel`: `start` is optional and a new `ambientSince` starts a gathering phase. Up to 240 thin lines (white for the 7% "hot" ones, the Connected greens otherwise) stream out of the hero icon behind the status content; they appear one after another over `ambientRamp` (0.9 s) and speed up as it builds. At the hand-off each line keeps its position, reverses and accelerates into the icon with a smear trailing outward (0.26 s, staggered), together with the status elements and backdrop motes; the jump follows as before.
+- `ClientApp.swift`: `warpAmbientSince` is set when Connected shows on a fresh session (not on a quick reconnect, not with Reduce Motion) and cleared with the warp. `connectedReadTime` 600 → 900 ms, so the gathering is seen; the wait for the first picture still overlaps it. The Simulator demo follows the same steps.
+
+**Verification:** Simulator build; recording on the iPad Air 11-inch (M4) Simulator: lines appear with Connected, grow over ~0.9 s, then are drawn into the icon with the cards and title before the streaks. Not tested on the iPad yet. Not released.
+
+## CHANGE ID: P1-177 — iPad warp: longer gathering and draw-in
+
+**Request:** owner, 2026-12-08: the warp building up and the draw-in can last longer.
+
+**Change:**
+- Gathering (`WarpTunnel.ambientRamp`, `Motion.connectedReadTime`): 0.9 → 1.6 s.
+- Draw-in, `WarpTunnel` seconds from the hand-off: intake motes 0.05 + 0.42 s (was 0.03 + 0.21), field darkens from 0.45 s (0.25), stars from 0.58 s (0.32), jump at 0.80 s (0.44); gathering lines are drawn in over 0.5 s with up to 0.23 s stagger (0.26 s, 0.09 s). Everything after the jump keeps its length, shifted: `emergeFrom` 1.10 s, `end` 1.66 s, `Motion.warpRevealAt` 1100 ms.
+- Status elements (`SuckedIn`): easeIn 0.55 s (0.3) with 0.06 s per order (0.03). Hero icon (`HeroIconDeparture`): hold 0.3 s, wind-up 0.22 s, collapse 0.26 s, gone at 0.76 s (0.1 / 0.12 / 0.18, 0.38 s).
+
+**Verification:** Simulator build; recording on the iPad Air 11-inch (M4) Simulator: lines build over ~1.6 s with Connected readable, the screen is drawn into the icon over ~0.75 s, the jump and desktop follow as before. Connected to full desktop now takes about 3.3 s (was about 2.0 s). Not tested on the iPad yet. Not released.
+
+## CHANGE ID: P1-178 — iPad: reverse warp in orange when the Mac disconnects
+
+**Request:** owner, 2026-12-08: an animation for disconnecting too; the warp then in orange.
+
+**Change:**
+- `ClientUI.swift`, `WarpTunnel`: the star field is drawn by `drawStreaks` (shared, with an `inward` smear and a palette). New `recedeSince` mode (`drawRecede`, 1.15 s): a dark warm field, the forward warp's second half played backwards in the Waiting state's oranges (streaks rush inward at full speed and brake to still stars by 0.7 s), then stars and field fade to the status backdrop. New `BloomIn`: the status screen grows out of the hero icon (0.25 → 1, blur 10 → 0, 0.55 s from 0.55 s).
+- `ClientApp.swift`: when a shown session ends (not with Reduce Motion, not while a pairing code is up), `runRecede()` shrinks the desktop into the icon (`Motion.recede`, 0.5 s accelerating; gone at 0.42–0.52 s) over the reverse warp, then the status screen blooms in. A new session cancels it. The Simulator demo now also disconnects.
+- `ClientSession.endConnection` keeps the last picture (`flush(removingImage: false)`) so the desktop, not a black frame, recedes; `AppModel.clearVideoImage()` removes it when the recede ends, or at once when there is no recede. The view is hidden in both cases, and the next reveal still waits for a new frame.
+
+**Verification:** Simulator build; recording on the iPad Air 11-inch (M4) Simulator: the desktop shrinks into the icon over orange streaks, the field clears and "Ready to Connect" blooms out of the icon at ~1.1 s. On the iPad: not tested yet (the kept last picture in the Metal view needs checking there). Not released.
+
+## CHANGE ID: P1-179 — iPad: orange edge glow as "Ready to Connect" lands after a disconnect
+
+**Request:** owner, 2026-12-08: at the end of the disconnect animation, an orange glow around the screen like the green one when the desktop lands.
+
+**Change:** new `ArrivalGlow` (`ClientUI.swift`): the screen's edges glow in the Waiting orange (`BackdropMood.waiting.primaryGlow`), with the same stroke, blur and keyframes as the desktop's green arrival glow (10 pt, blur 14, up to 0.85 over 0.2 s, out over 0.5 s), 0.6 s after the session ended, as the status screen blooms in. `ClientApp.swift` puts it on top of the status overlay; it plays once, only after a recede.
+
+**Verification:** Simulator recording on the iPad Air 11-inch (M4): the orange edge glow rises as "Ready to Connect" settles and is gone ~0.7 s later. Not tested on the iPad yet. Not released.
+
+## CHANGE ID: P1-180 — iPad: "Ready to Connect" lands with an AirDrop-like bounce
+
+**Request:** owner, 2026-12-08: as the orange glow surrounds the screen, the Ready to Connect screen should build in with a bounce like AirDrop.
+
+**Change (`ClientUI.swift`, `BloomIn`):** the scale from the hero icon (0.25 → 1) now runs on `.spring(duration: 0.6, bounce: 0.42)`: it overshoots to about 1.04, rebounds slightly and settles in ~0.75 s. Blur and opacity ease in separately over 0.3 s, so the bounce reads as weight rather than a flicker. It starts 0.55 s after the session ended, so the overshoot meets the orange edge glow's peak (`ArrivalGlow`, 0.6–0.8 s).
+
+**Verification:** Simulator recording on the iPad Air 11-inch (M4): the cards and title grow past their resting size as the glow peaks, rebound and settle. Not tested on the iPad yet. Not released.
+
+## CHANGE ID: P1-181 — iPad: stronger, jelly-like bounce for "Ready to Connect"
+
+**Request:** owner, 2026-12-08: the spring is not felt enough.
+
+**Change (`ClientUI.swift`, `BloomIn`):** the spring (P1-180, ~4% overshoot) is replaced by explicit keyframes on scale, 0.25 → 1.12 (0.24 s) → 0.94 → 1.04 → 0.985 → 1.0, settled in ~0.83 s, plus a jelly wobble that stretches across and squashes along in turn (+4.5%, −3.5%, +1.8%, then still). Blur and opacity ease in over 0.25 s. The first overshoot still meets the orange glow's peak.
+
+**Verification:** Simulator recording on the iPad Air 11-inch (M4): a clear overshoot, an undershoot and a smaller rebound before the screen settles. Not tested on the iPad yet. Not released.
+
+## CHANGE ID: P1-182 — iPad: "Ready to Connect" lands with a smooth, AirDrop-like pop
+
+**Request:** owner, 2026-12-08: P1-181 is too much and too jelly-like; make it smooth, like AirDrop.
+
+**Change (`ClientUI.swift`, `BloomIn`):** the keyframed bounces and the jelly wobble are removed. The scale from the hero icon (0.25 → 1) is one `SpringKeyframe` with `response 0.45, dampingRatio 0.6`: a single soft overshoot to about 1.07, a barely visible settle (about 0.993) and rest within ~0.7 s. Blur and opacity still ease in over 0.25 s, and the overshoot still meets the orange edge glow.
+
+**Verification:** Simulator recording on the iPad Air 11-inch (M4): one gentle overshoot as the glow peaks, then still; no wobble. Not tested on the iPad yet. Not released.
+
+## CHANGE ID: P1-183 — iPad: the "Ready to Connect" pop and orange glow now play on a real disconnect
+
+**Request:** owner, 2026-12-08, from an iPad recording: no bounce and no orange glow after a disconnect.
+
+**Cause:** on the iPad the status screen is inserted when the connection phase changes, a frame before `recedeStart` is set. `BloomIn` and `ArrivalGlow` only looked at `active` in `onAppear`, so they saw `false` and never fired. The Simulator demo set both in the same update, so it hid the problem.
+
+**Change:**
+- `BloomIn` starts the pop from `.task(id: active)`; the scale animation starts with a 0.25 `LinearKeyframe` so it begins from the collapsed size.
+- `ArrivalGlow` also fires on `onChange(of: active)`.
+- The `-wdDemoWarp` demo waits 50 ms between the phase change and the recede, like the real order.
+
+**Verification:** Simulator recording with the real order: the pop and the orange edge glow play at about 0.45 s into the recede. Installed on the iPad for the owner to check. Not released.
+
+## CHANGE ID: P1-184 — iPad: the warp follows Light and Dark Mode, with glowing light strips
+
+**Request:** owner, 2026-12-08: make the animation much smoother and better, give the warp's light strips a glow, make every animation look great in Light and Dark Mode, and in Light Mode let the warp follow the light status backdrop (dark only in Dark Mode).
+
+**Change (`ClientUI.swift`, `WarpTunnel`; `ClientApp.swift`):**
+- Light Mode warps through a light room: pale mint going in, warm cream coming out. The strips are deep greens or oranges with ordinary blending, and the hot strips have a deep-coloured core. Dark Mode keeps the dark field and additive light.
+- Every strip, the gathering lines included, has a soft glow: a wider copy in a blurred layer under the sharp line. The Canvas is rendered on the GPU (`drawingGroup`).
+- The field no longer fades over the whole screen at once, which passed through grey. Going in, it closes from the edges toward the icon. Coming out, it opens from the icon as "Ready to Connect" pops in.
+- The gathering lines fade in smoothly instead of line by line.
+- The pop starts at 0.48 s (was 0.55 s) and the orange edge glow at 0.5 s, so they meet the opening field.
+
+**Verification:** Simulator recordings in Light and Dark Mode: connect and disconnect run without grey frames, the strips glow, the pop and the orange glow play. Installed on the iPad. Not released.
+
+## CHANGE ID: P1-185 — iPad, Light Mode: the desktop opens out of the warp through a soft iris
+
+**Request:** owner, 2026-12-08, about Light Mode after Connected and the warp. First: fade the desktop in from 10%. Then: the see-through desktop looked washed out ("kusam & tembus pandang"). Finally: make the transition seamless, pretty and cinematic.
+
+**Change (`ClientApp.swift`, `DesktopEmerge`; `ClientUI.swift`, `WarpTunnel`):**
+- In Light Mode the desktop is never see-through. It appears at full opacity while a copy of the light warp drawn over it (`WarpIrisHole` mask) opens a soft-edged hole from the icon over 0.9 s, easing in and out, the same iris the warp field uses. The streaks keep rushing outside the circle. The video view itself is never masked, so its path to the screen stays direct.
+- An earlier version masked the desktop itself and swapped mask views. The zoom animation cross-faded the two masks and flashed the whole desktop for about 4 frames as the iris began (owner saw it as flicker). The cover above the desktop has no such swap.
+- As it opens, the desktop settles from 1.08× to 1× over 1.2 s, like a camera coming to rest. The green edge glow comes at 0.7 s.
+- The light warp stays behind the desktop 0.45 s longer (`Motion.lightArrivalHold`), until the iris is fully open. Light Mode draws no zoom trail behind the window.
+- The root view sits on the system background instead of black. In Light Mode this removes a grey edge as the status layer cross-faded in at disconnect.
+- The Simulator demo hides the empty video view, which darkened the demo desktop, and keeps its desktop through the 50 ms before the recede, as the video view does on the iPad (it flashed the background).
+- Dark Mode is unchanged: the desktop still grows out of the warp.
+
+**Verification:** Simulator recordings in Light and Dark Mode, connect and disconnect, scanned frame by frame (60 fps): no frame-to-frame brightness jump other than the iris itself opening, and no washed-out or grey frames. Installed on the iPad. Not released.
+
+## CHANGE ID: P1-186 — iPad: a more cinematic warp (rack focus, iris close on leaving, a braking landing)
+
+**Request:** owner, 2026-12-08: make the overall animation and motion much more cinematic.
+
+**Change:**
+- **Rack focus while Connected is read** (`ClientUI.swift`, `SuckedIn`, `EnvironmentValues.wdFocusPull`). As the warp lines gather, the cards and buttons slip out of focus over 1.4 s: blur up to 5 pt, 60% opacity, 97.5% scale. The status pill softens a little. The icon, title and subtitle stay sharp, then everything is drawn in as before.
+- **Light Mode leaving** (`ClientApp.swift`, `DesktopEmerge`, `RootView`). The desktop no longer shrinks. It stays whole while the reverse warp, drawn over it, closes in a soft iris toward the icon over 0.45 s (`Motion.lightRecedeClose`). The camera eases back to 0.95×, and the desktop is let go once covered. This is the mirror of the Light Mode arrival (P1-185).
+- **Dark Mode landing** (`DesktopEmerge`). Out of the warp the desktop carries just past full size (1.022×) and eases back to rest over 0.8 s, like a camera braking.
+
+**Verification:** Simulator recordings in Light and Dark Mode, scanned frame by frame (60 fps). No flashes. The only fast brightness change is the Light Mode iris closing at its midpoint. Installed on the iPad. Not released.
+
+## CHANGE ID: P1-187 — iPad: graceful interrupted warps, and frame timing in the log
+
+**Request:** owner, 2026-12-08: handle a disconnect in the middle of the warp and a reconnect in the middle of the leaving animation, and measure animation performance on the iPad.
+
+**Change:**
+- **Disconnect mid-warp** (`ClientApp.swift`, `RootView.sessionEnded()`). The warp, iris, rack focus and icon departure fade out together over 0.4 s (`Motion.abort`) instead of cutting off. Then the Ready screen returns, or the leaving animation runs if the desktop was already shown.
+- **Reconnect mid-leaving** (`RootView.cancelRecede()`, `DesktopEmerge.dropped`). The old desktop no longer jumps back to full size. It keeps its place and is dropped: at once in Light Mode (the iris already covers it), with a 0.2 s fade in Dark Mode. The new arrival then starts cleanly.
+- **Soft returns** (`ClientUI.swift`, `SuckedIn`, `HeroIconDeparture`). Cards, buttons and the icon come back with a fade and a spring instead of jumping into place.
+- **Fix: a layout feedback loop** (`SuckedIn`). Measuring each card's frame into `@State` redrew the view, which measured again. On the Ready screen this held the CPU near 100% in the simulator. The frame is now kept in a reference object that does not redraw. Idle CPU fell to about 6%. This may also have affected earlier builds.
+- **Frame timing** (`MotionFrameProbe`). While the warp or the leaving animation is on screen, a display link counts frames. At the end it writes one line to `client.log`: `motion warp|recede: N frames, mean X ms, worst Y ms, hitches H (display Z Hz)`.
+- **Demo** (simulator only): `-wdDemoWarp -wdDemoInterrupt` runs an aborted warp, a full arrival, and a reconnect during leaving, in a loop.
+
+**Verification:** Simulator recordings of the interrupt demo in Light and Dark Mode, scanned frame by frame (60 fps). No flashes and no jumps to full size. The only fast changes are the iris opening and closing. Installed on the iPad. Not released.
+
+## CHANGE ID: P1-188 — iPad: Light Mode arrival and leaving as a glass wave
+
+**Request:** owner, 2026-12-08: bring the glass wave, distortion, light and colour change of liquidglass.onemorethink.dev into our transitions. Focus on the transitions only; the iPad's own Light/Dark switch is left as it is.
+
+**Change:**
+- **Glass wave** (`GlassWave.metal`, `ClientApp.swift`, `GlassWave`, `WaveRun`). The soft iris of the Light Mode warp cover (P1-185, P1-186) is now a wave front drawn by a SwiftUI layer shader (`.layerEffect`). Inside the front the cover is clear and the desktop shows. At the front:
+  - the warp swells outward like thick glass (44 pt), with a thin colour fringe (5 pt);
+  - a thin bright lip marks the glass edge;
+  - a band of light rises ahead of the front and trails behind it, in slow lobes that drift around the circle.
+- **Colour follows the state.** Arriving: green-teal drifting to violet. Leaving: amber to magenta. When the leaving wave reaches the icon, its light lingers there for 0.6 s and fades.
+- **Timing.** The arrival wave takes 1.1 s (was 0.9 s), on a gentler curve. The light warp stays 0.65 s behind it. The leaving wave still closes in 0.45 s, before the reverse warp opens its own iris.
+- **Interrupted arrival.** If the session ends while the wave is opening, the wave comes to rest and closes again from where it stood, instead of fading (`runRecede(from:)`). The arrival cover stays for 150 ms under the returning one, so the desktop never shows whole between them.
+- **Fix: the desktop is let go on time.** When leaving, the desktop is dropped explicitly at 0.42 s. Before, its delayed fade could run late when it was still arriving, and the old desktop showed through the reverse warp.
+- **No first-use freeze.** The shader is compiled at launch (`GlassWave.prewarm()`, iOS 18+). Compiled on first use, it froze the first arrival for about 0.7 s in the simulator.
+- The video view is never masked or passed through the shader. Dark Mode is unchanged. Reduce Motion still skips the warp.
+- Demo: `-wdDemoInterrupt` also cuts a session while the wave is opening.
+
+**Verification:** Simulator recordings in Light Mode (normal and interrupt demos), scanned frame by frame (60 fps). No flashes. The fastest change left is the wave itself. Dark Mode interrupt demo unchanged. Full-resolution frames checked for the glass edge, fringe and band.
+
+## CHANGE ID: P1-189 — iPad: the screen's edge catches the light as the desktop lands or leaves
+
+**Request:** owner, 2026-12-08: continue with the second stage of the glass-wave work: an edge shimmer as the desktop lands, and light whose colour follows the state.
+
+**Change:**
+- **Rim shimmer** (`ClientApp.swift`, `RimShimmer`; `GlassWave.metal`, `rimGlow`). Picture a wave running out from the icon: wherever it crosses the screen's edge, the edge lights up, with a soft glow and a thin bright line. It replaces the static green glow along the desktop's edges.
+  - **Dark Mode arrival:** the shimmer starts as the desktop reaches full size. It runs from the edge nearest the icon to the far corners over 0.9 s.
+  - **Light Mode arrival:** the shimmer follows the glass wave's front exactly (P1-188).
+  - **Leaving:** it runs from the far corners back toward the icon, in 0.38 s in Dark Mode and with the closing wave in Light Mode.
+- **Colour follows the state:** teal to violet when arriving, amber to magenta when leaving. Slow lobes drift the colour along the edge.
+- **Blending:** added light in Dark Mode (`plusLighter`), normal blending in Light Mode.
+- Drawn by one full-screen colour shader above the picture, only while the shimmer is lit. The picture itself is untouched. The shader is compiled at launch with the glass wave.
+- **Fix: NaN in the shaders.** `pow()` of a negative number is undefined in Metal. The glass wave's lip (P1-188) and the rim each used it on a signed distance. Those squares are now written out. The undefined result showed up as a grey panel behind the growing desktop.
+- First tries, measured and dropped: a blurred stroke cost about 5 ms a frame in the simulator; stacked strokes showed visible steps.
+
+**Verification:** Simulator recordings in Dark and Light Mode, scanned frame by frame. No flashes. Frame times back at the earlier baseline (simulator mean ~17 ms). Full-resolution frames checked: the shimmer runs from the icon's side around the edges arriving, and back toward the icon leaving.
+
+## CHANGE ID: P1-190 — iPad: the Light Mode glass wave blends into the desktop through a wide mist
+
+**Request:** owner, 2026-12-08, with a screenshot of the wave over the desktop: the blur zone should reach much further, because the edge still looked too solid and did not blend with the desktop.
+
+**Change:**
+- **Mist behind the front** (`GlassWave.metal`, `glassWave`, new `haze` parameter; `Motion.waveHaze = 260`). The pale cover no longer clears within ±16 pt of the front. It now thins over 260 pt behind the front, along a curve that stays almost opaque near the glass edge and clears gently further in. The desktop rises out of the mist instead of showing through a hard-edged hole. The swell, colour fringe, white lip and light band are unchanged.
+- **The front starts and ends off-screen** (`Motion.waveRadius`). The front starts 260 pt inside the icon and finishes 260 pt past the farthest corner. At progress 0 the cover is whole, with no misty patch at the icon at the end of leaving. At progress 1 the desktop is fully clear. The Light Mode rim shimmer uses the same front, so it stays in step.
+- The video view is still never masked or shaded; the mist applies to the warp cover only.
+
+**Verification:** simulator, Light Mode: arrival demo and mid-wave interruption demo; frame-by-frame luminance scan without jumps; full-resolution frames show the desktop fading in across a wide band behind the glass line.
+
+## CHANGE ID: P1-191 — iPad: a faster arrival, and one glass ring that refracts the desktop
+
+**Request:** owner, 2026-12-08. Three points:
+- From Connected to the desktop felt long.
+- The glass distortion could not be felt, so it needed a fairly strong refraction.
+- In Light Mode the effects did not read as one cinematic whole, cause and effect.
+
+Mid-change: the ring must not look thick.
+
+**Change:**
+- **Faster arrival.**
+  - Connected is read for 1.0 s (was 1.6 s), and its gathering lines and rack focus ramp over the same 1.0 s.
+  - The warp runs 1.4× faster (`WarpTunnel.pace`; the desktop starts 0.79 s in, was 1.1 s). The hero icon's collapse and the cards' draw-in keep in step.
+  - The Light Mode glass wave takes 0.8 s (was 1.1 s).
+  - Light Mode now arrives in about 2.6 s (was 3.8 s), and Dark Mode in about 2.3 s (was 3.25 s).
+- **Refraction of the desktop itself.** A thin glass ring (56 pt, `Motion.lensRing`) under the wave's front bends what is under it: the warp cover (`glassWave`) and the Mac's picture use one formula (`lensShift`).
+  - On the iPad, `MetalVideoRenderer` bends the picture in its existing fragment shader. `LensDriver` hands the renderer the ring once per display frame, and the last frame is redrawn when the Mac sends no new one.
+  - Redraws stay out of the latency meter and the picture-ready check. With no transition running, the lens is off and frames take the same direct path as before.
+  - On the simulator, the demo desktop gets the same bend (`DemoLens`).
+  - The refraction weakens as the ring spreads (64 → 34 pt strength over the run).
+- **One cause, one chain of effects (Light Mode).**
+  1. A white burst at the collapsing icon launches the ring.
+  2. The ring bends the desktop and the warp lines under it alike.
+  3. It pushes the desktop, which settles in step with the ring: the curve is shared, and the video's ring accounts for the scale.
+  4. It lights the screen's edge where it reaches it.
+- **Visual language.**
+  - Light lives in the glass: one bright front edge, a faint tint, and a short glow ahead.
+  - The tinted band that trailed behind the front is gone.
+  - Behind the ring the frost thins into the P1-190 mist.
+- The interruption cases (P1-187, P1-188) are unchanged: a turn-back starts the leaving ring from where the arriving one stands.
+
+**Verification:**
+- Simulator: Light Mode arrival and interruption demos, and a Dark Mode demo. Frame scans show no luminance jumps. Full-resolution frames show the refracted menu bar under the ring.
+- iPad: see the report for this change.
+
+## CHANGE ID: P1-192 — iPad: the Light Mode desktop lands with a bounce, rim refraction and edge glow; a thinner ring with a longer feather
+
+**Request:** owner, 2026-12-08, while P1-191 was being checked:
+- In Light Mode the desktop window should combine a bounce, refraction and glow on its sides.
+- Make the ring thinner, with a longer, farther feather.
+- The refraction should also hit the desktop's frame, more strongly.
+
+**Change:**
+- **Landing bounce** (`Motion.landScale`, `DesktopEmerge`).
+  - The ring drives the desktop back from its push-in (1.06×), accelerating, until it meets the screen's edges at 0.4 s.
+  - The window gives (down to about 0.975×, corners rounding up to 30 pt), springs back past rest, and settles by 1.25 s.
+  - One curve drives the scale, the corners, the rim and `LensDriver`. The video's ring therefore stays aligned while the desktop moves.
+  - The desktop is driven by a paused-when-idle `TimelineView`, so the video view is never re-hosted.
+- **Rim refraction** (`bevelShift` in `GlassWave.metal`, the same formula in `MetalVideoRenderer`). From the impact, the desktop's frame bends like the edge of a thick glass slab, magnifying toward each side (72 pt wide, up to 50 pt). It fades through the whole bounce (`Motion.landRim`).
+- **Edge glow** (`EdgeGlow`, the `rimGlow` shader lit all round): the window's sides glow teal and violet with the same envelope.
+- **Ring and feather.**
+  - The ring is 40 pt thick (was 56 pt), with a finer front edge. Its refraction is 26 pt, so it does not fold.
+  - The mist behind it reaches 420 pt (was 260 pt).
+  - The cover's fade ahead of the front is 60 pt (was 32 pt), and its glow ahead is 120 pt (was 70 pt).
+- The pale room and the cover stay until the bounce settles (`lightArrivalHold` 700 ms): during the bounce the room shows around the window.
+- Total arrival is unchanged from P1-191; the settle overlaps the end of the ring.
+
+**Verification:**
+- Simulator, Light Mode: arrival and interruption demos without luminance jumps.
+- Full-resolution frames show the rounded, glowing window and the Dock stretched toward the bottom edge.
+- iPad: see the report for this change.
+
+## CHANGE ID: P1-193 — iPad: stronger chromatic aberration and an edge highlight on the glass
+
+**Request:** owner, 2026-12-08: strengthen the chromatic aberration, and add an edge highlight.
+
+**Change:**
+- **Chromatic aberration in the desktop itself.** Wherever the glass bends the picture (the ring and the window's rim), red bends 30% farther and blue 30% less, at most 6 pt apart from green.
+  - The video does this in `MetalVideoRenderer`'s fragment shader, only for bent pixels during a transition. The simulator does it in `lensRefract`, now a layer effect.
+- **The ring.**
+  - Its refraction fringe is doubled (`waveFringe` 14 pt).
+  - Its front edge has a red line just outside and a blue line just inside.
+  - The edge is brightest where it faces a light from the upper left, with a weaker reflection on the far side.
+- **The window's edge highlight** (`edgeHighlight`, drawn with `EdgeGlow` while the desktop lands):
+  - a thin specular line along the rounded edge, lit from the upper left;
+  - a soft tinted sheen inside it;
+  - a red/blue fringe just inside the line.
+- No change outside Light Mode transitions.
+
+**Verification:** simulator, Light Mode demos; full-resolution frames show the fringed ring and the highlighted, fringed window edge. iPad: see the report for this change.
+
+## CHANGE ID: P1-194 — iPad: a much smoother hand-off from the transition to the real desktop
+
+**Request:** owner, 2026-12-08: make the hand-off from the transition to the real desktop much smoother.
+
+**Cause:**
+- The landing spring (P1-192) started at a different speed from the window's approach, so the motion kinked at the impact.
+- At 1.25 s the rim refraction (still about 5 pt), the edge glow and the last of the bounce switched off at once.
+
+**Change** (`Motion.landScale`, `landWindow`, `landRim`):
+- The approach eases in cubically, and the spring starts at exactly its speed: there is no kink at the impact.
+- The spring is softer and better damped: 0.6 s period, damping 5.5, about 0.98× at its deepest.
+- Over the last 0.4 s the bounce, corners, rim refraction and glow all fade to exactly rest. By the time the cover and the pale room go, nothing is left to pop.
+
+**Verification:** simulator, Light Mode: frame-by-frame luminance from the wave to the settled desktop. After the ring opens, no frame changes by more than 0.03. The interruption demo has no jumps. iPad: see the report for this change.
+
+## CHANGE ID: P1-195 — iPad: Dark Mode uses the glass-ring transition, with stronger refraction colour and edge highlight
+
+**Request:** owner, 2026-12-08: "sekarang sesuaikan di versi dark modenya", and strengthen the refraction, chromatic aberration and edge highlight in Dark Mode.
+
+**Change:**
+- Dark Mode arrives and leaves the way Light Mode does: the warp cover opens and closes through the glass ring, the desktop lands on the spring with rim refraction, rounded corners and edge glow, and the video refracts through the ring. The old Dark Mode growth from the icon, its trails and its braking keyframe are gone.
+- Dark Mode tuning (`Motion.dispersion`, `Motion.edgeBoost`): the colour split is 1.8× (video renderer `Lens.dispersion`, demo `lensRefract`); the ring's edge, its fringe and the window's edge highlight are 1.5× and wider; the rim glow and highlight are added light (`plusLighter`).
+- The video renderer's spare lens slot carries the dispersion; it is 1 outside Dark Mode.
+
+**Verified (simulator, Dark Mode):** arrival, interrupt and leaving demos. The first dark run after install stalled ~0.4 s once (a first-use GPU pipeline compile); the second run had no stall.
+**Not verified:** on the iPad (its appearance is Light); Better Design review unavailable (not signed in).
+
+## CHANGE ID: P1-196 — iPad: leaving also refracts, splits colour and lights the window's edge
+
+**Request:** owner, 2026-12-08: apply the refraction, chromatic aberration and edge highlight when going from connected back to ready to connect.
+
+**Change:** `Motion.leaveRim`: when the desktop recedes, its rim is struck as the camera pulls back and fades while the ring closes over it (gone by 0.45 s). It drives the video's edge refraction (with the colour split), rounded corners, the edge glow and the edge highlight, as the landing does.
+
+## CHANGE ID: P1-197 — iPad: the ready-to-connect window is pulled, then springs back, when the connection ends
+
+**Request:** owner, 2026-12-08: "tambahkan juga effect pegas di window ready to connect ketika koneksi terputus … ditarik kemudian dipentalkan".
+
+**Change:** `StatusLanding`, `Motion.statusScale/statusEnergy/statusRim`. The status window waits at the pulled-back desktop's size (0.95). Once its contents have bloomed in (0.62 s into the recede) it is tugged to 0.92 over 0.22 s, with rounded corners and a strained rim. It is then let go and springs back (period 0.55 s, about 2.5 % overshoot); the rim is struck bright at the release and fades. It reaches exactly 1 by 1.4 s. Skipped with Reduce Motion.
+
+## CHANGE ID: P1-198 — iPad: leaving takes the ready-to-connect screen's colours
+
+**Request:** owner, 2026-12-08: match the chroma colours when returning to ready to connect to that screen's environment.
+
+**Change:** `RootView.environmentTints` (the status backdrop mood's primary and secondary glow; amber while waiting). They are used by the closing ring's light, its colour fringe (`glassWave` `tinted`), the rim shimmer, the desktop's leaving edge glow and highlight (`edgeHighlight` `tinted`), and the status window's spring rim. Arrival keeps teal/violet with the red/blue fringe. The video's own colour split stays optical red/blue.
+
+## CHANGE ID: P1-199 — iPad: the ready-to-connect rim light stays on the screen's edge
+
+**Request:** owner, 2026-12-08: returning to ready to connect, the edge light first drew a frame inside the screen and only then reached the edge, so it did not feel seamless.
+
+**Cause:** P1-197 scaled the whole status window (backdrop included) to 0.92–0.95, and its rim light rode that shrunken edge.
+
+**Change:**
+- `StatusPull`: only the status screen's contents are tugged and spring back; the backdrop stays full screen.
+- `StatusRimLight`: the rim light, glow, highlight and fringe are drawn on the screen's own edge (18 pt corners) for the whole spring.
+- `RootView.statusLandAt` times both from `runRecede`. `StatusLanding` and `Motion.statusEnergy` are removed.
+
+**Verified (simulator, Dark and Light):** no inner frame; the light sits on the screen edge from its first frame.
+
+## CHANGE ID: P1-200 — iPad: effects warm-up, softer dark leaving glow, stronger light rim, environment-coloured video fringe, Transition effects switch
+
+**Request:** owner, 2026-12-08: do improvements 1, 2, 3 and 8, and add a Reduce Motion / effects-off option to the Controls panel.
+
+**Change:**
+1. `EffectsWarmup`: at launch each transition effect (warp cover with the glass wave, edge glow both ways, rim shimmer) is drawn once, 8 pt and invisible, in Light and Dark, for 0.5 s. This builds their GPU pipelines before the first transition.
+2. Dark Mode leaving: the desktop's edge glow and highlight are 0.6× (they were blown out).
+3. Light Mode: the ready-to-connect rim light is 1.7× (it was faint on the pale screen).
+8. Leaving: the video's colour split uses the ready-to-connect screen's colour instead of red/blue (`Lens.fringe`; demo `lensRefract`). Flat areas keep their colour exactly.
+- Controls ▸ Motion ▸ **Transition effects** (`wd.transitionEffects`, default on). Off, the app moves as with Reduce Motion: plain fades, no warp, glass ring, refraction or springs. With Reduce Motion on in Settings the switch shows off and is disabled. All views now read `wdReduceMotion` (Settings or the switch) instead of `accessibilityReduceMotion`.
+
+**Verified (simulator):**
+- First Dark run after a clean install: the stall at the arrival fell from ~0.43 s (25 frames) to ~0.15 s (9 frames); later runs had none.
+- Leaving fringe in amber.
+- Effects off (`-wd.transitionEffects NO`): plain fades both ways.
+
+**Not verified:** the first-run stall on the iPad in Dark Mode; the switch's look in the panel.
+
+## CHANGE ID: P1-201 — iPad: AirDrop-style ring, prototype behind a setting
+
+**Request:** owner, 2026-12-09: could the light ring use the iOS 17 AirDrop shader from a gist (dkun7944)? It was not adopted as is: 600 blur samples per pixel, iPhone Dynamic Island origin, no licence. Its ideas were prototyped in our own code instead.
+
+**Change:** `wd.ringStyle = airdrop` (`-wd.ringStyle airdrop`), off by default (`Motion.ringStyle`):
+- an echo ring trailing the front and pushing the other way (`lensShiftEcho`; also in the video renderer, `Lens.echo`);
+- a brief pull toward the icon as the ring launches;
+- a soft ripple of light on the echo.
+
+The cost is one extra term per pixel.
+
+## CHANGE ID: P1-202 — iPad: the glass ring reads as light, not three solid lines
+
+**Request:** owner, 2026-12-09: on the iPad the ring looked like three solid rings (pink, white, blue); it should look like light.
+
+**Change** (`glassWave`): one band of light replaces the uniform white lip and the two thin red/blue lines.
+- A thin core and a two-level soft bloom (12 pt and 34 pt) tinted by the ring's colours.
+- Varying round the ring: brightest facing the upper-left light, a weaker reflection opposite, two drifting hot spots, 18 % elsewhere.
+- The colour split is a wide (5 pt), faint prismatic haze that overlaps the core, only where the light is; it is still tinted when leaving (P1-198).
+
+**Verified:** simulator, Dark Mode. **Not verified:** iPad, Light Mode.
+
+## CHANGE ID: P1-203 — iPad: the window's edge light reads as light too, in Light and Dark Mode
+
+**Request:** owner, 2026-12-09: apply the light-not-lines ring (P1-202) to Light Mode as well.
+
+**Change:**
+- The glass ring already uses one shader in both modes. In Light Mode its bloom now shows as a lavender and teal haze around a soft core (checked in the simulator).
+- `edgeHighlight` (the window's edge while it lands, leaves or springs) gets the same treatment, in both modes:
+  - a thin core with a two-level bloom inside the edge;
+  - brightest facing the upper-left light, a weaker reflection opposite, 22 % elsewhere;
+  - the red/blue lines become a faint, wide prismatic haze, still tinted when leaving.
+- `rimGlow`: its white hairline is wider (1.6 pt) and swells and fades along the edge.
+
+**Verified:** simulator, Light Mode (ring and landing). **Not verified:** iPad.
+
+## CHANGE ID: P1-204 — iPad: light glows outside the ring, as in AirDrop
+
+**Request:** owner, 2026-12-09: give the outside of the ring a glow or light effect like AirDrop's.
+
+**Change** (`glassWave`):
+- Light now spills ahead of the ring's front: warm white with 30 % of the ring's tint, in two falloffs (26 pt and 90 pt), so it fades over about 200 pt.
+- It is added on top, so it brightens what it falls on.
+- It is slightly stronger where the ring is lit (P1-202).
+- The tinted haze ahead of the ring drops from 0.55 to 0.25, so it no longer reads as a bluish shadow in Light Mode.
+- The cost is a few ALU operations per pixel, during the transition only.
+
+**Verified:** simulator, Light and Dark Mode. **Not verified:** iPad.
+
+## CHANGE ID: P1-205 — iPad: the Controls button stays findable over white, and the panel flows out of it
+
+**Request:** owner, 2026-12-09: the Controls button is sometimes hard to find over a white background. Fix that without changing the Liquid Glass design, and make the press and the panel's opening follow Liquid Glass logic.
+
+**Audit:**
+1. While streaming, the button was clear glass with a white glyph and no dimming layer, so it disappeared over white Mac windows.
+2. The whole glass circle was faded to 72 % while active and to 30 % at rest. This also faded the glass's own edge.
+3. The press scaled the button and dropped its opacity to 80 % on top of the glass's `interactive()` response, so it responded twice and the glass went grey.
+4. The panel appeared beside the button (scale 0.92 and a fade) instead of coming out of it, and it closed with an ease-in.
+5. The scrim was 25 % black.
+
+**Change:**
+- **Streaming glass:** still clear, now with the dimming tint clear glass needs (24 %, or 40 % with Increase Contrast).
+- **Glyph:** a soft dark halo keeps it legible over white.
+- **Circle:** a soft shadow gives it an edge on white.
+- **Fading:** while active the button stays at 100 %; at rest it dims to 55 % (85 % with Reduce Transparency or Increase Contrast).
+- **Press:** with Liquid Glass, the glass's own `interactive()` response is the only press feedback.
+- **Panel:** it grows out of the button's centre and sinks back into it (`GlassEmerge`: scale from 12 %, blur to sharp), on springs. Open is 0.42 s with bounce 0.2; close is 0.34 s with bounce 0.1. The button folds into the panel while it is open.
+- **Placement:** the button and the panel are placed by layout instead of `offset`.
+- **Scrim:** 12 % (25 % with Increase Contrast).
+- **Reduce Motion / Reduce Transparency:** keep the earlier fade.
+
+**Verified:** simulator (open and close, Light Mode, home screen). **Not verified:** the streaming button over a real white Mac window on the iPad.
+
+## CHANGE ID: P1-206 — iPad: the Controls button's glass pours into the panel (Liquid Glass Menu motion)
+
+**Request:** owner, 2026-12-09: make the interaction like liquidglass.onemorethink.dev's Dropdown Menu, then its Menu ("lebih cocok"), on any side.
+
+**Change** (our own SwiftUI, written from the page's description; no code taken). `GlassUnfold` replaces P1-205's `GlassEmerge` for the panel:
+- **One body of glass:** the button's glass is the panel. Its outline travels from the button's 46 pt circle to the panel's rounded rectangle, and its corners from 23 to 26 pt.
+- **Pours, not scales:** each edge has its own progress. An edge with further to travel runs ahead of the rest, so the glass pours towards the panel on whichever side it lies. Left or right comes from the button's edge, above or below from where the button sits.
+- **Items stay in place:** the panel's items do not move; the glass uncovers them as it opens over them, and they fade up between 20 % and 70 % of the way.
+- **Glyph:** the button's glyph softens and goes in the first quarter. While the panel is out, the button is not there.
+- **Closing:** the same path runs back, the glyph returns, and the button comes back at the end.
+- **Springs:** open is 0.59 s with bounce 0.14; close is 0.42 s with no bounce. A close turned round half way carries on from where it is.
+- **Fallback:** Reduce Motion, Reduce Transparency and iOS before 26 keep the earlier fade and scale.
+
+**Verified:** simulator, open and close from the top-right button, Light Mode. **Not verified:** iPad, Dark Mode, the left side, streaming.
+
+## CHANGE ID: P1-207 — iPad: the Controls panel's contents ride with the glass
+
+**Request:** owner, 2026-12-09: the box looks right, but the panel's contents did not build in and out naturally. "Seharusnya dia mengikuti alur dari boxnya" (they should follow the box's flow).
+
+**Change** (`GlassUnfold`):
+- **Before:** the contents stood still at full size, cut by the moving edge of the glass as they faded.
+- **Now:** they are carried by the glass. They are moved to the centre of its current outline and scaled with its average growth (15 % to 106 %), so they pour out of the button with the box and settle as it settles, including its slight overshoot.
+- **Blur and fade:** they come out of a 5 pt blur and fade up between 10 % and 55 % of the way.
+- **Closing:** the glass carries them back into the button.
+- **No hard edge:** the glass outline still clips them, but because they move with it there is no hard cut.
+
+**Verified:** simulator, open and close, Light Mode. **Not verified:** iPad, Dark Mode, the left side.
+
+## CHANGE ID: P1-208 — iPad: light on the Controls glass's moving rim
+
+**Request:** owner, 2026-12-09: "jika diperlukan silahkan gunakan refraction, distorsi dan chroma effect" (use refraction, distortion and chroma effects where needed).
+
+**Change:** while the panel pours open or folds closed, the glass's moving outline catches the light. It uses the existing `edgeHighlight` shader, with its colour fringe. The light is strongest half way, and is gone at rest and when the panel is still. It is softer in Dark Mode (normal blend, 45 %).
+
+**Removed again (owner, same day):** "untuk chroma sepertinya bisa di takeout aja deh". The rim light drew a square shape around the rounded glass, so it is gone. The panel pours open and folds closed without rim light, distortion or chroma.
+
+**Rejected:** a `layerEffect` that bends the panel's contents near the edge. SwiftUI cannot draw the panel's UIKit-backed controls through a layer effect: they came out blank. So the light sits on the glass's edge, not on the contents seen through it.
+
+## CHANGE ID: P1-209 — iPad: smoother Dark Mode close back to the clear button
+
+**Request:** owner, 2026-12-09: in Dark Mode, closing went from the darker panel to the clear glass button too abruptly.
+
+**Change:**
+- **Dark tint:** the panel's navy tint now grows and shrinks with the glass (from 40 % to 90 % of the way), so the glass is already clear when it reaches the button's size.
+- **Glass fade:** the glass fades out over the last 22 % of the way.
+- **Glyph:** the box's glyph stays where the button's glyph is, so the two meet instead of showing twice.
+- **Button:** it fades in later and quicker (0.14 s after 0.24 s), as the glass arrives.
+
+**Verified:** simulator, Dark Mode, open and close. **Not verified:** iPad, the left side, streaming.
+
+## CHANGE ID: P1-210 — iPad: status texts change like a departures board
+
+**Request:** owner, 2026-12-09. The three status texts (Starting, Connecting, Connected) slid sideways and cross-faded, which looked generic ("agar lebih sinematik"). The owner then asked for:
+- an upward roll, "seperti boarding board di bandara";
+- "text yang lama harusnya naik dulu dan digantikan text baru... kasih efek pegas juga";
+- a cleaner pill: the text inside it looked messy.
+
+**Change:**
+- **What changes:** the title, the subtitle, and the first card's title and detail.
+- **How it rolls:** they change in place, letter by letter from the left. The old letters roll up out of their slot first. A beat later the new letters roll up from below and settle with a small spring overshoot. Nothing slides sideways and the two texts never stack.
+- **`RollingText`:** one state drives both copies, because a SwiftUI removal transition did not animate a `TextRenderer`. The per-glyph motion is in `CineGlyphRenderer`, which needs iOS 18. Older systems get a plain roll.
+- **Pill and card icon:** the old content goes up and out first, then the new content comes in with a spring (`cineSwap`). The pill now only swaps when the stage or transport changes.
+- **Reduce Motion:** a plain cross-fade.
+
+**Verified:** simulator, Light Mode, Starting → Ready to Connect. **Not verified:** the iPad, Connecting → Connected with a real Mac, Dark Mode.
+
+## CHANGE ID: P1-211 — iPad: status texts change like an airport departures board
+
+**Request:** owner, 2026-12-09:
+- "dari starting wireddisplay ke -> ready to connect -> connecting to xxxx : animasi pergerakannya seluruh text berbarengan. ketika connected hanya huruf ing ke ed yang berubah";
+- then a split-flap reference ("animasinya kaya gini"). A split-flap was built and dropped: without cards, the folding halves read as a rendering glitch;
+- then a departures-board video whose letters cycle through random letters before they settle ("kalo dibuat bgini gimana?", "oke coba buat").
+
+**Change:**
+- **Letters cycle, then settle (`RollingText`):** the changed letters show random letters of the same kind (capital, small, digit), changing every 45 ms. Spaces and punctuation stay put. For the first 35 % of the 0.55 s swap everything cycles; then the letters settle from left to right on the new text. No cards, flaps or 3D, so it fits the Liquid Glass screen.
+- **Whole line at once:** a new message (Starting → Ready to Connect → Connecting to …) changes as one line.
+- **Only the changed letters:** for the title, `RollingText(partial: true)` diffs the old and new text by character (LCS). When at least half of the text stays, only the changed runs cycle. For Connecting to X… → Connected to X, that is "ing" → "ed" and the "…". The rest stays still and slides to its new place as the line gets shorter. Kept runs shorter than 3 letters join the change around them.
+- **Settled letters land exactly in place:** one-line text is anchored on its final left edge while it cycles, so the line does not jitter as letters settle.
+- **Fixes:**
+  - The first swap cross-faded instead of animating: `RollingText` now records the text it appeared with, and ignores the status screen's own animation for its letters.
+  - The old text was cut off when the new one was shorter.
+- **Removed:** the per-glyph roll layer for `RollingText` (`RollLayer`) and the split-flap renderer. The pill and card icon keep the P1-210 roll.
+- **Reduce Motion:** the new text appears at once, with no cycling.
+
+**Verified:** simulator, Light Mode, Starting → Ready to Connect (title and subtitle). The diff splits Connecting → Connected into "Connect" | "ing"→"ed" | " to …" | "…"→"" (checked with a script). **Not verified:** the iPad, Connecting → Connected with a real Mac, Dark Mode.
+
+## CHANGE ID: P1-212 — iPad: a calmer, more cinematic departures board
+
+**Request:** owner, 2026-12-09: "ada yang bisa diimprove dari animasi tersebut agar terlihat jauh lebih rapi, cantik dan sinematik?", then "oke kerjakan sekaligus".
+
+**Change (`RollingText`, `BoardRenderer`):**
+- **Faint until settled:** a cycling letter is drawn at 38 % opacity. When it settles, it comes up to full strength in 70 ms, so the eye follows the text forming from left to right instead of reading noise.
+- **Calm letters:** random letters come only from letters of even height with no descender (no g, p, q, y, J, Q), so the line does not bounce below the baseline.
+- **Runs down like a board:** each letter changes about every 30 ms at first and slows to about 100 ms just before it stops. Later letters settle further apart (settle time grows as index^1.5).
+- **Landing click:** a settled letter drops 1.8 pt and springs back over 0.24 s, like a flap falling into place.
+- **Subtitle and card detail no longer cycle:** only the title and the card title use the board. The supporting line fades out (0.16 s), then the new one fades in and rises 6 pt after the title has mostly settled (`scramble: false`). The two never overlap.
+- **API:** the label closure now receives a `Text`, so the board can style single letters with `TextAttribute`s (iOS 18). iOS 17 shows the cycling without the opacity and the landing.
+
+**Not done:** starting the title change on the same beat as the icon and background change still needs a measurement on the device.
+
+**Verified:** simulator, Light Mode, Starting → Ready to Connect (title and subtitle). **Not verified:** the iPad, Connecting → Connected with a real Mac, Dark Mode.
+
+## CHANGE ID: P1-213 — iPad: board on the icon's beat, and on iOS 17
+
+**Request:** owner, 2026-12-09: "kerjakan juga sekalian", for the two items left open in P1-212.
+
+**Change:**
+- **On the beat:** measured in a simulator recording, the title used to start cycling about 0.17 s before the hero icon began its blue → orange change, and the background turned about 0.1 s after that. The title now starts 0.15 s late (`delay: 0.15`): it cycles while the icon changes and settles as the background turns. The subtitle follows at 0.5 s. Until the title starts, the old text keeps its centred place.
+- **iOS 17:** there is no `TextRenderer`, so the board stacks two copies of the same text with the same layout. One shows only the cycling letters, at 38 % opacity. The other shows only the settled letters (the hidden letters are drawn clear). The landing drop is a baseline offset on the letter that just settled. Only the 70 ms brightening of a settled letter is iOS 18-only.
+- **Steady left edge:** when the cycling letters were wider than the final text, the line re-centred and moved about 3 pt sideways. The overlay frame now keeps the line's width (`minWidth: 0`), so wider cycling text overflows on the right.
+- **Check:** the simulator can force the iOS 17 drawing with the launch argument `-wdBoardLegacy`. It is never compiled for a device.
+
+**Verified:** simulator, Light Mode, Starting → Ready to Connect, with the iOS 18 drawing and with the forced iOS 17 drawing. **Not verified:** the iPad (its timing may differ), a real iOS 17 device, Connecting → Connected with a real Mac, Dark Mode.
+
+## CHANGE ID: P1-214 — iPad: "ing" → "ed" stays in its own slot; checks of Connecting → Connected and Dark Mode
+
+**Request:** owner, 2026-12-09: "eh iya, cek sekalian deh", to check what P1-210 to P1-213 left unverified.
+
+**Found:** in Connecting → Connected, the changed run "ing" → "ed" covered the next word ("Connectnzxto Mac mini") or left a gap before it ("Connectrx _ to"). The random letters are not as wide as the real ones, and the run's room only shrank after the letters had started to settle.
+
+**Change:**
+- A changed run inside a line is a slot of its own. Its cycling letters sit in the middle of the slot and are cut at its edges, so they never cover the next word or leave a gap before it.
+- The slot starts with as many cycling letters as the old run had (3 for "ing") and drops to the new count (2) while everything still cycles. Its width eases from the old run to the new one over the same time.
+- Simulator only: the launch argument `-wdDemoConnecting` steps the status through "Connecting to Mac mini…" and "Connected to Mac mini" with no Mac attached. It is never compiled for a device.
+
+**Verified (simulator):**
+- Ready to Connect → Connecting to Mac mini… changes as one whole line.
+- Connecting → Connected changes only "ing" → "ed". The "…" goes away, and the rest of the line stays and slides into place.
+- Light and Dark Mode. In Dark Mode the faint cycling letters stay legible.
+
+**Not verified:** on the iPad with a real Mac, the beat on the device, and a real iOS 17 device. The Better Design review could not run: its server refused the connection and needs a new sign-in through `/mcp`.
+
+## CHANGE ID: P1-215 — iPad: the status pill changes on the same board as the title
+
+**Request:** owner, 2026-12-09, with an iPad screen recording of a real connection: "bagian ini musti dibenerin sih. atau gimana biar animasi di pil itu juga sesuai dengan status diatasnya".
+
+**Found (recording from the iPad):** on a stage change, the pill's content rolled up and down inside a one-line slot (`cineSwap`). The slot cut "Listening: USB-C · Wi-Fi" at its top and bottom, and for a moment the pill stood empty, while the title above already changed on the departures board.
+
+**Change:**
+- **Board text:** the pill's text is one `RollingText` line (`partial`, `clipsToSlot`), on the title's beat: it starts 0.3 s after the change, after the title and before the subtitle. "Connecting via USB-C" → "Connected via USB-C" changes only "ing" → "ed".
+- **Indicator:** the dot, spinner or check fades and scales in place.
+- **"Listening" text:** it is now plain text, "Listening: USB-C · Wi-Fi" (or the Wi-Fi name, or "Wi-Fi off"). The inline cable and Wi-Fi icons are gone, because the board needs one line of text.
+- **No jump:** a one-line board text now eases its width from the old text to the new one while its letters cycle, and the number of cycling letters grows or shrinks with it. So the capsule around the pill, and the centred title, no longer jump when a swap starts. With `clipsToSlot`, the cycling letters are cut at the text's edges and never spill out of the capsule.
+
+**Verified:** simulator, Light Mode, with `-wdDemoConnecting`: Ready to Connect → Connecting → Connected, for the title and the pill. **Not verified:** the iPad with a real Mac, Dark Mode for the pill.
+
+**Seen in the same recording (not changed):** on the iPad, the title first says "Connecting to Mac…" and, a moment later, "Connecting to <the Mac's name>…", once the Mac's name arrives. The board restarts for the second change.
+
+## CHANGE ID: P1-216 — iPad: the soft keyboard's key bar looks like a keyboard row
+
+**Request:** owner, 2026-12-09: "untuk layout virtual keyboard, button diatasnya tuh bisa diraphin dan diperbaiki ngga sih layoutnya? saat ini terlihat agak berantakan dan tidak well designed", then "sesuaikan dengan tampilan keyboardnya aja biar konsisten".
+
+**Found:** the bar was a `UIToolbar`. On iPadOS 26+ it draws every item as its own light glass circle: no groups, uneven gaps, light grey labels that screen text showed through, and a "Done" check mark in another style.
+
+**Change (`KeyboardAccessoryBar` in `VideoView.swift`):**
+- **Keyboard look:** a panel in the dark keyboard's grey with key-caps in the keys' grey, 9 pt key corners (the panel's corners are concentric with them), light 17 pt labels and SF Symbols. The colours were measured from the iPadOS 27 keyboard.
+- **Groups:** esc, tab · ⇧ ⌃ ⌥ ⌘ (the Mac keyboard's order) · ⌦ · ← ↑ ↓ →, with 8 pt between keys and 22 pt between groups. "Hide keyboard" (`keyboard.chevron.compact.down`, like the keyboard's own key) sits on the right.
+- **Held modifier:** a white key with a dark symbol, like Shift on the iPad keyboard. It clears after the next key, as before.
+- **Accessibility:** every key has a spoken name ("Command", "Forward Delete", …).
+- **Simulator only:** `-wdDemoKeyboard` shows the keyboard with no Mac.
+
+**Verified:** simulator, landscape: the layout, and ⌘ held. **Not verified:** the iPad with a real Mac, portrait, iOS 17.
+
+## CHANGE ID: P1-217 — iPad: the Mac keys sit on the soft keyboard as one piece
+
+**Request:** owner, 2026-12-09, after P1-216: "bisa dijadiin satu dengan keyboard bawaan ios gak ya? sekarang jadi terlihat rame banget". Then, step by step:
+- the thin bar that sits flush on the keyboard;
+- its ends where the keyboard's round corners end, with the same top corner radius;
+- straight sides (no flared feet);
+- no tab key;
+- the keys a little in from the ends;
+- the keyboard's own key styling.
+
+**Tried first:** putting the keys in the keyboard's own shortcuts row (`inputAssistantItem`). iPadOS 27 shows no such row for this input, with autocorrection on or off, so the keys vanished. Reverted.
+
+**Change (`MacKeyStrip` in `VideoView.swift`, replaces P1-216's bar):**
+- **Shape:** a 54 pt bar (36 pt keys, 9 pt above and below; owner: "ditinggikan sedikit agar tampilan barnya lebih seimbang") stands flush on the keyboard and spans to where the keyboard's top corners end (26 pt in from each side). Its top corners are the keyboard's own: 26 pt, continuous, matched point for point against the keyboard's corner in a screenshot. The sides are straight.
+- **Colour:** the keyboard is translucent, so no fixed colour can match it. A dark blur with a grey layer (`systemUltraThinMaterialDark`, white 0.132 at 0.83) was tuned to the keyboard over a light screen (56 vs 56) and a dark one (37 vs 37). `UIInputView`'s `.keyboard` style draws nothing on iPadOS 27, and Liquid Glass darkens itself over dark screens, so neither was used.
+- **Keys:** key-caps like the keyboard's: a cap a little lighter than the panel (82 vs the keyboard's 85), 10 pt continuous corners, 14 pt apart (the keyboard's gap), with 30 pt between groups. Pressed: lighter. A held modifier: a white cap with a dark symbol, like Shift.
+- **Groups:** esc · ⇧ ⌃ ⌥ ⌘ on the left and ← ↑ ↓ → on the right, 24 pt in from the bar's ends. Tab and "hide keyboard" are gone, because the keyboard has both. Forward Delete (⌦) is gone too (owner: "sepertinya tidak terlalu penting bisa ditake out aja").
+- **Hiding:** with the keyboard's own hide key, the keys now go back to the Mac screen view (`resignFirstResponder` calls `onDismiss`), so a hardware keyboard keeps working.
+
+**Verified:** simulator, landscape, Light and Dark Mode: the colour match, the corners, and ⌘ held. **Not verified:** the iPad with a real Mac, portrait, iOS 17 (the blur and caps should look the same, but this was not checked).
+
+## CHANGE ID: P1-218 — iPad: Mac controls replace the arrows on the soft keyboard's bar
+
+**Request:** owner, 2026-12-09: "arrow key juga sepertinya tidak perlu. bisa diganti jadi modifier key seperti lock mac, volume up, down dan mute".
+
+**Change:**
+- **Bar layout:** the right side of the bar (P1-217) now holds Mac controls instead of ← ↑ ↓ →: mute, volume down, volume up · lock (the owner's order), in the same key-caps.
+- **Lock:** sends the same ⌃⌘Q as the "Lock Mac" quick action.
+- **Volume and mute:** sent with `setMacVolume`, the same path as the Controls panel's slider.
+  - Volume moves in the Mac's own 1/16 steps.
+  - Turning it up or down unmutes it, as the Mac's volume keys do.
+  - The mute key is white while the Mac is muted.
+- **No Shift key:** the bar's ⇧ is gone (owner: "tombol shift kan sudah ada jadi rasanya tidak perlu"). The keyboard's own Shift still combines with a held modifier: ⌘, then $ (Shift-4) on the keyboard, sends ⌘⇧4. The left side is now esc · ⌃ ⌥ ⌘.
+- **Labels:** every symbol and "esc" on the bar is semibold (owner: "seluruh icon bisa dibuat lebih bold"). Its state is set when the keyboard opens and after each tap.
+- **Held modifiers:** they are cleared when a Mac control is tapped.
+- **Code:**
+  - `SoftKeyboardMacAction` with `VideoView.onMacAction`, handled by `AppModel.handleMacAction`.
+  - `VideoView.setMacMuted` sets the mute key's state.
+
+**Verified:** simulator: the layout and the mute key's state. **Not verified:** with a real Mac (lock, volume, mute reaching the Mac). The mute key does not follow a mute changed on the Mac while the keyboard is open.
+
+## CHANGE ID: P1-219 — iPad: the soft keyboard and its Mac-key bar follow Light Mode
+
+**Request:** owner, 2026-12-09: "sesuaikan juga tampilan keyboard ketika lightmode".
+
+**Change:**
+- **Keyboard:** the soft keyboard is no longer forced dark (`keyboardAppearance` `.dark` → `.default`). It follows the system's Light or Dark appearance.
+- **Bar:** the bar (P1-217, P1-218) follows the same appearance, with adaptive colours:
+  - **Panel:** the adaptive `systemUltraThinMaterial` blur with a grey layer. Light: (226, 226, 230) at 0.85. Dark: unchanged. Measured against the keyboard, the bar is 227 vs 226 in light and 37–39 vs 39 in dark.
+  - **Keys:** white caps with black symbols in light, like the light keyboard's keys; unchanged in dark. A pressed key turns light grey (light) or lighter (dark).
+  - **Held modifier and muted key:** a dark cap with a white symbol in light (white with a dark symbol in dark), so they stand out in both appearances.
+
+**Verified:** simulator, Light and Dark Mode: the colours and a held ⌘ in light. **Not verified:** the iPad with a real Mac; the light panel over a dark Mac desktop (it was tuned over the app's light screen).
+
+## CHANGE ID: P1-220 — iPad: Liquid Glass for the Mac-key bar in Light Mode
+
+**Request:** owner, 2026-12-09: "kalo di light dia keliatan gak terlalu liquid glass kaya native keyboardnya ya".
+
+**Change:**
+- **Light Mode:** the bar is now `UIGlassEffect(.regular)`, the keyboard's own material, instead of a blur under a nearly solid grey layer (P1-219). The glass has a light grey tint (226, 226, 230) at 0.6, so the screen behind shows through about as faintly as it does through the keyboard. Measured: bar 228 vs keyboard 226.
+- **Dark Mode:** unchanged (the tuned blur from P1-217). Glass darkens itself over a dark screen and stops matching the dark keyboard.
+- **Shape:** glass draws its own capsule. The bar's shape is now set on the view itself (`cornerConfiguration` on iOS 26, layer corners before that): round 26 pt top corners and a square bottom. The `CAShapeLayer` mask is gone.
+- **Appearance switch:** the material changes when the system appearance changes (`registerForTraitChanges`).
+
+**Verified:** simulator, Light and Dark Mode. **Not verified:** the iPad over a real Mac desktop.
+
+## CHANGE ID: P1-221 — Volume keys on the iPad's bar show the Mac's volume indicator
+
+**Request:** owner, 2026-12-09: "tombol volume up dan down kenapa di mac tidak muncul indicator bar volumenya ya?"
+
+**Cause:** the bar's volume and mute keys (P1-218) sent `.volume`. The host set the level directly through CoreAudio (`AudioDevices.setOutputVolume`), which skips macOS's own volume handling, so no indicator appeared.
+
+**Change:**
+- **iPad:** the volume and mute keys now go through the key path, as the HID keyboard-page usages Volume Up (0x80), Volume Down (0x81) and Mute (0x7F).
+- **Host:** `InputInjector` turns these usages into the Mac's media keys: NSSystemDefined aux-button events `NX_KEYTYPE_SOUND_UP` / `SOUND_DOWN` / `MUTE`. macOS then changes the volume in its own steps and shows its volume indicator, as the keyboard's F10–F12 keys do.
+- **Mute key on the iPad:** it now follows the Mac. Every volume report the host sends (about every 1–2 s, on change) updates it (`ClientSession.onMacVolume`).
+- **Not changed:** the Controls panel's volume slider still uses `.volume`, without an indicator.
+- **Constraints:** as keys, these controls follow the input setting (input is off by default, D-006). An older host ignores the new usages.
+
+**Verified:** host and iPad build, unit tests pass. The owner confirmed on the real Mac (2026-12-09): the volume indicator appears. **Note:** start the host with `open`. Starting the binary from an agent's shell makes macOS check that shell's Accessibility permission, so the host asks again and drops input.
+
+## CHANGE ID: P1-222 — DMG: a designed install window, SignRelay and the guides in "Extras", and a drive icon
+
+**Request:** owner, 2026-12-09:
+- "untuk installer host apa bisa dmgnya dibuat background sendiri dan di rapihkan sehingga user akan lebih fokus ke 'drag app to application folder'"
+- "dokumen readme dan panduan instalasi bisa dibuat satu folder sendiri"
+- "di dalam DMG itu juga perlu dimasukan app signrelay"
+- Then: match the app window's font and colours, blue rather than orange, the dark mode blue background, and "icon disk yang ada icon wireddisplaynya".
+- Then, after a design review: "kerjakan semuanya".
+
+**Change (`scripts/build-dmg.sh`, new `scripts/dmg/`):**
+- **Window:** a 640 × 500 pt Finder window without toolbar or status bar, with 96 pt icons and a drawn background (`make-background.py`, 1x + 2x in one TIFF).
+  - Style: the Setup Assistant's Dark Mode type and colours on a deep blue. SF Pro: 22 pt bold title "WiredDisplay" (no version, at the owner's request; the disk name in the title bar has it), 13 pt subtitle "Drag to Applications to install", 12 pt notes. Accent blue (64, 156, 255). The blue tag capsule. A stronger blue glow behind the main row.
+  - Main row: WiredDisplayHost and Applications, each in a soft drop frame, joined by a thick curved dashed arrow whose head follows the curve.
+  - Below a divider: one "Extras" folder, with the "ALSO ON THIS DISK" tag and two lines beside it ("SignRelay: signs and installs the iPad app", "README and Panduan Instalasi"). The main step stays the only large pair.
+- **Name plates:** Finder draws item names in black (Light Mode) or white (Dark Mode), and a DMG cannot change that. Each name sits on a blue plate sized to the 12 pt name.
+  - Every plate has luminance ≈ 0.18: black names 4.62:1, white names 4.55:1 (WCAG AA).
+  - A dimmer Extras plate was tried and dropped: black names reached only 3.56:1.
+- **Contrast check (ui-ux-pro-max):** title 15.7:1, subtitle 7.9:1, tag 5.7:1, Extras lines 15.6:1 and 9.3:1, arrow 4.3:1 (non-text, ≥ 3:1). The drop frames' outline (1.4:1) is decorative.
+- **Layout:** set by Finder through AppleScript, so building needs a logged-in session. The first build asks once to let the terminal control Finder. `.fseventsd` is removed before compression.
+- **SignRelay.app is always on the disk (in Extras):** debug-stripped and ad-hoc signed. The default source is the SignRelay project's `dist` build; `SIGN_RELAY_APP` overrides it. The build fails if SignRelay is missing.
+- **Extras folder:** `SignRelay.app`, `README.txt` and `PANDUAN-INSTALASI.txt`. Both guides mention the Setup Assistant and SignRelay.
+- **Volume icon:** macOS's own removable-drive icon (`IOStorageFamily.kext` `Removable.icns`) with the WiredDisplay artwork printed on its face (`make-volume-icon.py`), after the owner's reference ("3d dan iconnya menyatu jadi bagian di disknya", "seharusnya macos punya iconnya").
+  - The artwork is the app icon's blue gradient and windows, without the squircle edge. It is rendered at 1024 px from the built app (`render-app-icon.swift`). It covers the drive's arrow and ends in a soft curve above the silver face and lip.
+  - The drive is read from the building Mac and is not stored in the repository. Using it in the released DMG is Apple artwork; the owner chose it.
+- **No installer scripts:** the DMG still has none. The audio driver and Touch ID install from the Setup Assistant and the panel.
+
+**Verified:** the window, captured from Finder in Light Mode, with every element in place. Identifier scan of the DMG: the only hits are the public `sibawono` GitHub handle (allowed). SignRelay is ad-hoc signed with no Team ID.
+**Not verified:** the name plates in Dark Mode. **Known:** with a mouse attached, macOS shows a scroll bar at the window's right edge; the content does not scroll.
+**Note:** these builds overwrote the local `dist/WiredDisplay-0.5.12.dmg`. The published v0.5.12 assets are unchanged. Per D-045, the new DMG ships with the next version.
+
+## CHANGE ID: P1-223 — Arriving: the Mac's desktop bulges, as if pushed from behind
+
+**Request:** owner, 2026-12-09: "bisa ngga ketika di awal window desktop terlihat hingga fase ini, desktop mac dibuat cembung sehingga terasa seperti ada dorongan dari belakang" (screenshots: the desktop showing through the glass ring during the warp).
+
+**Change (iPad):**
+- `Motion.landBulge` / `Motion.bulge`: from the wave's start the desktop is convex about the icon. Its middle is magnified by `bulgeStrength` (0.42) and its edges are drawn together. The dome spans the opening the ring has made (1.15 × the ring's radius + 40 pt, at most the farthest corner), so what shows through the ring reads as one whole dome. The owner reviewed a first version, with a 0.28 dome over the whole screen, and asked "buat cembungnya lebih terlihat". It is pressed flat (1 − x³) as the ring drives the desktop back, and is flat exactly at `landImpact` (0.4 s), when the window meets the screen's edges and the rim is struck.
+- `MetalVideoRenderer`: `Lens.bulge` / `bulgeRadius`, applied before the glass ring. It samples inward only, so no edge pixels are pulled in from outside the picture. It adds no colour split: the chromatic aberration still comes only from the ring and the rim. While it is on, the pixel-matched direct path is off.
+- `GlassWave.metal` `lensRefract` (the simulator's demo desktop): the same dome, with `maxSampleOffset` widened to match.
+- Only when arriving, so leaving is unchanged. Reduce Motion and "Transition effects" off skip the wave, and the bulge with it.
+
+**Verified:** simulator (`-wdDemoWarp`, with a temporary grid drawn on the demo desktop and removed afterwards). Grid lines bow outward and the centre cells are enlarged while the ring opens. The desktop is flat by the landing bounce. Not yet checked on the iPad with a real Mac picture.
+
+## CHANGE ID: P1-224 — Leaving: the desktop is sucked into one point; a harder spring on Ready to Connect
+
+**Request:** owner, 2026-12-09:
+- "ketika koneksi mati, maka layar desktop akan mencekung seperti ke satu titik"
+- "cekungnya seperti liquify shrink"
+- "buat lebih dramatis"
+- "animasi build in bagian ini pegas dan logika animasinya harus lebih keras lagi" (screenshot: Ready to Connect)
+
+**Change (iPad):**
+- **Pucker when leaving** (`Motion.leavePinch`, a negative `bulge`). This works like Liquify's pucker:
+  - Each radius r samples from r^p of the reach, so the picture shrinks smoothly into the icon and never folds. p = 1 / (1 + strength), down to ≈ 0.24 (`pinchStrength` 3.2).
+  - The strength follows a smoothstep over the ring's close (`lightRecedeClose`, 0.45 s). The desktop is still recognisable as it starts to go and is a point by the time the ring has covered it.
+  - The reach follows the closing ring, and in every direction it stops at the picture's edge. Without that limit, clamped edge pixels smeared into streaks.
+  - Applied in `MetalVideoRenderer`, with the same formula in `GlassWave.metal` `lensRefract`.
+- **Camera pull-back:** `Motion.leavePull` is 0.9 (was 0.95).
+- **Ready to Connect spring:**
+  - `statusScale`: tugged to 0.84 (was 0.92), then let go into a stiffer, less damped spring (period 0.46 s, decay 3.4). It overshoots by about 7 % (was 2.5 %) with a visible rebound. `statusLength` is 1.6 s.
+  - `BloomIn`: spring response 0.36 and damping 0.42 (was 0.45 and 0.6).
+- **Simulator demo:**
+  - `DemoLens` keeps one structure whether a wave runs or not. Switching structures re-created the view, and the recede's effect never showed.
+  - The demo leaves the pucker out: with it on, SwiftUI drew the layer blank. The dome's reach in the demo shader is capped (`kDomeReach` / `Motion.domeReach`).
+
+**Verified:**
+- The pucker formula, in an offline render of a desktop screenshot through the same maths (edge-bounded reach, smoothstep strength, closing ring).
+- The spring curve's peak, computed at 1.073.
+- Simulator build.
+- Dark Mode (owner: "terapkan juga pada dark mode"): nothing here depends on the appearance. The dome, the pucker and the springs run on the same wave in both modes (since P1-195). A simulator run in Dark Mode showed the ring opening on the desktop and Ready to Connect springing.
+- **Not yet seen:** the pucker and the new spring on the iPad with a real Mac.
+
+## CHANGE ID: P1-225 — Transition review: smooth pucker, no dark pauses, shorter glows
+
+**Request (owner, reviewing a 44 s screen recording of the iPad):** "cek rekaman ini, kemudian menurutmu apa yang perlu diperbaiki, diimprove agar semakin terlihat sinematik". The owner approved the whole list, except that the colour fringe on landing stays: "biarkan saja, mungkin dibuat lebih sedikit cepat".
+
+**Findings from the recording:**
+- When leaving, the desktop read as folded like the corner of a box, not drawn into one point.
+- There were two almost black pauses of about 0.2–0.3 s each: after Connected collapsed into the icon, and after the ring closed.
+- The Ready to Connect edge glow stood round the screen for about 0.6 s, like a frame.
+
+**Change (iPad):**
+- **Pucker:**
+  - Its reach is now an ellipse inside the picture, soft-limited (4-norm) by `bulgeRadius`. The per-axis `min(tx, ty)` it replaces had a crease on the lines to the corners, which made the fold.
+  - A darkening (down to 45 %) and a 5-tap radial smear pull toward the point.
+  - Applied in `MetalVideoRenderer`; `GlassWave.metal` has the same ellipse.
+- **No dead air:**
+  - Warp: `starsFrom` is 0.50 and `jump` is 0.64 (were 0.58 and 0.80). The streaks move while the last lines are drawn in. The desktop's reveal time is unchanged.
+  - Recede: the field opens over 0.36–0.95 (was 0.45–1.08) and the streaks fade over 0.5–0.85 (was 0.6–0.95).
+  - Ready to Connect lands 0.08 s after the ring closes (was 0.17 s). The status screen's wait is 380 ms (was 480 ms), and `ArrivalGlow` starts after 0.4 s (was 0.5 s).
+- **Glows:**
+  - `ArrivalGlow` flashes: 0.12 s up and 0.3 s down (was 0.2 s and 0.5 s).
+  - The status rim decays at 5.5/s (was 2.6/s).
+  - The landing rim with the colour fringe decays at 4.2/s (was 2.6/s). The fringe itself is kept.
+- **Convex desktop on arrival:** `bulgeStrength` is 0.5 (was 0.42). It eases out as 1 − x⁴ (was 1 − x³), so it holds until the ring nearly fills the screen.
+
+**Verified:**
+- The simulator build succeeds.
+- The renderer's runtime MSL compiles offline with `xcrun metal`.
+- An offline render of the new pucker on a frame of the recording shows no diagonal crease.
+- **Not yet seen:** these changes on the iPad with a real Mac.
+
+## CHANGE ID: P1-226 — Pucker twirls into the point
+
+**Request (owner, after a second recording):** "cek lagi". In that recording the leaving desktop still read as a corridor, not as drawn into one point. The owner approved all three fixes: "kerjakan ketiganya".
+
+**Findings:**
+- The P1-225 crease is gone. Ready to Connect follows the streaks with almost no dark pause, and its edge glow flashes for about 0.5 s.
+- But a pure pucker turns straight edges near the point into converging perspective lines. A window edge near the middle made the desktop look like a room.
+- The leaving rim light, lit for about 0.3 s round the desktop, framed it like a box.
+
+**Change (iPad):**
+- **Twirl** (`MetalVideoRenderer`):
+  - The pucker's sample turns by up to 90° at the point, falling off as (1 − rn)² to none at the reach, like water down a drain.
+  - The turned sample is held inside the ellipse in its new direction, so it stays on the picture.
+- **Deeper point:** the darkening goes down to 25 % (was 45 %). The radial smear is 0.3 of the sample radius (was 0.18).
+- **Leaving rim light:** 0.5× in Light Mode and 0.3× in Dark Mode (was 1× and 0.6×). Its corner rounding is unchanged.
+- **Simulator demo:** `GlassWave.metal` is unchanged, because the demo leaves the pucker out (P1-224).
+
+**Verified:**
+- The simulator build succeeds.
+- The renderer's runtime MSL compiles offline with `xcrun metal`.
+- An offline render of the twirl on a frame of the second recording shows a swirl into the point with no corridor lines.
+- **Not yet seen:** this change on the iPad with a real Mac.
+
+## CHANGE ID: P1-227 — Longer pucker when leaving
+
+**Request (owner):** "menurutmu bagaimana jika durasi saat terputus dibuat sedikit lebih lama?", then "oke lakukan" to the proposal: lengthen only the pucker, to 0.7 s, slow then fast, and keep the rest tight.
+
+**Change (iPad):**
+- `Motion.lightRecedeClose` is 0.7 s (was 0.45 s). The ring closes over the same time, so the twirl (P1-226) can be seen forming.
+- `leavePinch` follows x^2.2 (was a smoothstep): slow at first, then fast into the point.
+- Everything after the pucker shifts by `Motion.recedeExtra` (0.25 s), so no dark pause comes back:
+  - `WarpTunnel.recedeLength`;
+  - the reverse warp's iris, braking and fade;
+  - the status screen's bloom wait;
+  - `ArrivalGlow`'s delay.
+- Ready to Connect now appears about 1.2 s after the disconnect (was about 1 s).
+
+**Verified:**
+- The simulator build succeeds.
+- **Not yet seen:** this change on the iPad with a real Mac.
+
+## CHANGE ID: P1-228 — Leaving plays the arrival backwards
+
+**Request (owner, after a third recording):**
+- "dari animasi layar tersedot kemudian muncul window ready to connect animasinya terasa agak tidak nyambung"
+- "seperti 2 part yang berbeda... tidak seperti ketika connected"
+
+**Cause:**
+- When connecting, everything is drawn into the hero icon, and the desktop opens out of that same point.
+- When leaving, after the desktop was drawn into the point, the whole status screen bloomed out of a blur as one window (`BloomIn`) and was tugged and sprung (`StatusPull`).
+- The reverse warp's dark field also covered the status screen until about 0.8 s, so a second beat followed the first.
+
+**Change (iPad):**
+- `BloomIn` and `StatusPull` are removed.
+- New environment value `wdEmergeAt`, set from the recede start. When it is set, the status screen plays its arrival departure backwards:
+  - The hero icon (`HeroIconDeparture`) pops out of the point, bright at first, on the hard spring (`Motion.emergeSpring`: response 0.36, damping 0.42, as P1-224).
+  - The title, subtitle, pill and cards (`SuckedIn`) fly out of the icon, nearest first, 0.06 s apart, from 0.08 s after the icon.
+- `Motion.emergeGap` is −0.22 s, measured from the end of the 0.7 s wave. The ring is visibly shut at about 0.45 s, and the first tenth of a second of the spring is too small to see.
+- The reverse warp's field opens over `0.05 + d … 0.6 + d` (was `0.36 + d … 0.95 + d`), so the icon is seen popping among the passing streaks.
+- `ArrivalGlow` fires at `lightRecedeClose + 0.35`. The status rim lands with the icon.
+
+**Verified:**
+- Simulator recording in Dark Mode (`-wdDemoWarp`): the ring closes to a flash at the point, the icon pops out of it within about 0.1 s while the streaks still run, then the title and the cards follow. There is no dark pause and no window pop.
+- The simulator showed a faint ghost of the status screen for one frame at the recede's start. It appears because the demo desktop drops at once. On the iPad the video stays until it is covered, so the ghost should not show there; this is not yet confirmed on the device.
+- **Not yet seen:** this change on the iPad with a real Mac.
+
+## CHANGE ID: P1-229 — Landing fringe off the text, its old length back
+
+**Request (owner):** "ini coba bisa diperbaiki tapi durasi animasinya dikembalikan lagi", then "maksud saya Pecahan warna di tepi kaca sekarang mengenai teks (menu "Edit Device View" tampak dobel, sidebar berpelangi). Akibatnya terlihat seperti sinyal rusak".
+
+The first message was at first taken to mean the leaving length. That edit was undone before any build went out, so P1-227's 0.7 s stays.
+
+**Change (iPad, `MetalVideoRenderer`):**
+- **Rim colour split:** the window's rim still bends the picture as it lands. Its colour split now fades out within about 0.3 × `bevel` of the edge (`quietBend`), so the menu bar and the sidebar no longer double.
+- **Split width:** at most 7 pt apart (was 12 × `dispersion`). The ring's own split is otherwise unchanged.
+- **Fringe length:** `landRim` decays at 2.6/s again (P1-225 had made it 4.2/s).
+- **Simulator demo:** `GlassWave.metal` is unchanged.
+
+**Verified:**
+- The simulator build succeeds.
+- The renderer's runtime MSL compiles offline with `xcrun metal`.
+- **Not yet seen:** this change on the iPad with a real Mac.
+
+## CHANGE ID: P1-230 — Connected into the warp in one breath, and faster
+
+**Requests (owner):**
+- "dari connected trus ke warp juga kaya gak satu nafas gak sih animasinya, ada ketarik dan muncul? jadi kaya double"
+- "bagian dari connected ke warpnya apa bisa dipercepat?"
+
+**Cause:** there were two beats.
+1. The lines and the cards were drawn into the icon.
+2. A still star field appeared, then stretched at the jump.
+
+The jump (warp 0.64) also came before the icon had collapsed (0.78), so the inward pull never handed off at one moment.
+
+**Change (iPad):**
+- **One hand-off point:**
+  - `WarpTunnel.jump` is 0.60, and `starsFrom` equals the jump: no still star field.
+  - `HeroIconDeparture` becomes a point exactly at the jump (0.18 + 0.2 + 0.22 warp time).
+  - A short flash at that point (`flash`, decay 9/s) marks the hand-off.
+  - From there a front runs out of the point over 0.3 warp seconds (`reveal` in `drawStreaks`), and streaks show only behind it, so they burst out of the point.
+- **Departures finish before the jump:** `SuckedIn` takes 0.42 warp seconds (was 0.55), with its stagger scaled 0.66. "Connected" no longer lingers after the icon is gone.
+- **Faster:**
+  - `connectedReadTime` and `ambientRamp` are 0.7 s (were 1.0 s).
+  - `WarpTunnel.pace` is 1.7 (was 1.4).
+  - `warpRevealAt` is 647 ms (= `emergeFrom` / `pace`).
+  - The desktop's growth stays 0.55 s.
+  - From Connected to the desktop now takes about 1.15 s; it was about 1.8 s.
+
+**Verified:**
+- Simulator recording in Dark Mode (`-wdDemoWarp`): the icon shrinks to a flash, the streaks burst out of that point, and the ring opens on the desktop. No still star field, no dark pause.
+- "Connected" is fully readable for only about 0.3 s, because its rolling text takes the rest of the 0.7 s.
+- **Not yet seen:** this change on the iPad with a real Mac.
+
+## CHANGE ID: P1-231 — One last edge light when leaving, on the cards' spring
+
+**Request (owner):** "ketika koneksi terputus, tolong berikan edge light terakhir setelah semua elemen muncul. kemudian edgelightnya kalau bisa dibuat seirama dengan efek pegas element yang muncul".
+
+**Change (iPad):**
+- **One edge light:** the status screen's `ArrivalGlow` flash is gone, along with its struct. `StatusRimLight` is now the only edge light when leaving.
+- **Start:** it begins when the last elements, the cards, spring out of the icon. This is `Motion.emergeLast`, 0.32 s after the icon.
+- **Shape (`Motion.statusRim`):** computed from the same spring as the elements (`emergeResponse` 0.36, `emergeDamping` 0.42, first overshoot at 0.198 s):
+  - It grows with the cards' flight and is brightest at their overshoot.
+  - It drops to about 15 % on their rebound, swells again on the second overshoot, and dies away as they settle (decay 2.4/s).
+- **Removed:** `statusScale`, `statusTug` and `statusPulled`, unused since P1-228.
+
+**Verified:**
+- Simulator build succeeds.
+- Simulator recording in Dark Mode (`-wdDemoWarp`). The screen-edge brightness follows the cards: a peak as they overshoot (12.35–12.55 s), a dip on the rebound (12.60 s), a second swell (12.80 s), then a fade to rest by about 13.7 s.
+- **Not yet seen:** this change on the iPad with a real Mac.
+
+## CHANGE ID: P1-232 — Dome held by the ring, longer pull-in, no desktop flash on leaving
+
+**Request (owner, with a fourth recording):**
+- "ketika connected: cembung buldgenya bisa dibuat hingga frame ini… saat ini kurang terasa karena animasi cukup singkat"
+- "ketika terputus, frame desktop terlihat dan muncul lagi sebentar"
+- "efek terhisapnya bisa dibuat sedikit lebih lama lagi"
+- "perbaiki semuanya"
+
+**Findings from the recording:**
+- **Desktop flash when leaving:** after the ring shut, the flat desktop showed again, dimmed under the streaks, for about 0.2 s. P1-228 had opened the reverse warp's field early, while the desktop was only dropped 30 ms before the 0.7 s wave ended.
+- **Pull-in mostly hidden:** the closing ring followed ease-in-out, so it shut at about 65 % of the wave. The rest of the pucker happened under it.
+- **Dome too brief on arrival:** the ring went from small to full in about 0.16 s, and the dome faded by time, 0.4 s into the wave.
+
+**Change (iPad):**
+- **Ring curves (`WaveRun.progress`):**
+  - Opening: `q = x + 0.8·sin(2πx)/2π`, then `q^0.75`. It is fast out of the icon, slow while the ring spans half to all of the way to the far corner, then fast off. That stage lasts about 0.4 s of the 0.8 s; it was about 0.1 s.
+  - Closing: `x²`, slow then fast, so it shuts at the end of the wave together with the pucker.
+- **Dome (`Motion.bulge`):** full strength until the ring reaches 70 % of the way to the farthest corner, then smoothly flat by 105 %. It no longer follows time; `landBulge` is removed.
+- **Longer pull-in:** `lightRecedeClose` is 0.85 s (was 0.7 s). `emergeGap` is −0.08 s (was −0.22 s).
+- **No desktop flash:**
+  - The desktop is dropped 60 ms before the wave ends (was 30 ms).
+  - The reverse warp's field opens over `0.23 + d … 0.78 + d`, so its hole appears only once the ring has shut.
+
+**Verified:**
+- Simulator recording in Dark Mode (`-wdDemoWarp`): on arrival the large ring holds over the desktop from 7.30 to 7.65 s. When leaving, the ring shuts at the end of its wave and the icon pops out of the point among the streaks.
+- The demo drops its desktop at once, so the desktop flash cannot be reproduced in the simulator.
+- **Not yet seen:** this change on the iPad with a real Mac.
+
+## CHANGE ID: P1-233 — One-breath wave timing: impact on the ring, camera with the swallow, an inhale
+
+**Request (owner):**
+- "saya merasa ada yang off dengan animasinya baik ketika connected maupun disconnected"
+- "tolong audit secara detail dan buat animasinya jauh lebih sinematik"
+
+**Audit, after P1-232:**
+1. **Edge glow out of step.** The edge glow (`front(t:)`) still followed the old ease-in-out, while the ring used P1-232's curves.
+2. **Hesitant arrival ring.** P1-232's opening curve went fast, then slow (slope 0.2), then fast again, so the ring seemed to stall mid-screen.
+3. **Impact before the ring.** On arrival, the desktop's impact (`landImpact`, 0.4 s, by time) came about 0.18 s before the ring reached the edges. The desktop bounced, and its rim glowed, while still domed under a ring that was crossing it.
+4. **Ring hidden at first when leaving.** The closing `x²` curve kept the ring off screen for the first ~0.47 s, then rushed it in.
+5. **Camera finished too early when leaving.** The camera pull-back ended at 0.6 s on an ease-in-out, before the ring shut at about 0.77 s.
+6. **Screen-dependent timing.** The ring's timing depended on the screen size: the haze offset and the distance to the far corner were mixed into the progress.
+
+**Change (iPad):**
+- **Ring stages (`waveRadius`):** three fixed stages of progress: the haze blooming out of the icon (0–0.22), the ring crossing to the far corner (0.22–0.69), and the band sweeping off. Timing is now the same on every screen size.
+- **Arrival curve (`waveEase`, opening):**
+  - The haze blooms over 12 % of the wave.
+  - The ring then crosses the screen, gathering speed (0.6 → 1.4).
+  - It strikes the edges at 72 % of the wave and sweeps off at the same speed.
+  - Every joint between stages meets at the same speed.
+- **Leaving curve (`waveEase`, closing), the mirror:**
+  - The ring glides in from past the edges.
+  - It accelerates across the screen (0.4 → 1.6) and shuts at 90 % of the wave.
+  - The glow then collapses into the point.
+- **Edge glow (`front(t:)`):** uses the same `waveEase`.
+- **Arrival timing:** `irisLength` is 0.86 s. `landImpact` = `irisLength × 0.72` = 0.62 s, the moment the ring hits the edges. `landLength` = impact + 0.85 s. The dome is flat exactly at the hit (q 0.62 → 1.0). `lightArrivalHold` is 920 ms.
+- **Leaving camera:** the pull-back runs for the whole swallow (`leaveLength` = `lightRecedeClose`) on the same accelerating curve as the dark recede, (0.55, 0, 0.85, 0.35).
+- **Anticipation (`leavePinch`):** an inhale before the swallow. The desktop swells toward the viewer for the first ~0.17 s, then sinks.
+
+**Verified:**
+- Simulator recording in Dark Mode (`-wdDemoWarp`):
+  - Arrival: the ring travels about 0.5 s without stalling and meets the edges together with the landing bounce.
+  - Leaving: the ring glides in, accelerates, shuts, and the icon pops out of the point.
+- **Not yet seen:** the pucker and the inhale on the iPad. The simulator demo has no pucker.
+
+## CHANGE ID: P1-234 — Arrival: shorter dome, stronger refraction and AirDrop light in the ring's second half
+
+**Request (owner):**
+- "ketika connected bagusan bulgenya hingga sampai setengah aja kali ya (mirip diawal) tapi efek refraction distortionnya ditambah. biar lebih terasa ketika lingkaran sudah setengah besar menuju full desktop"
+- "sama efek airdropnya juga"
+
+**Change (iPad, arriving only; leaving unchanged):**
+- **Dome (`Motion.bulge`):** full until the ring spans 30 % of the way to the farthest corner, and flat by 55 % (P1-233: flat at 100 %).
+- **Refraction:**
+  - `lensSwell` rises from 35 % to 75 % of the ring's way.
+  - With it, the ring's refraction `lensAmp` grows to about 2.5× by the edges: 26 → ~48 pt, where it used to fall to ~17 pt.
+  - Its band (`lensRing`) widens by half: 40 → 60 pt.
+  - `lensPeak` (52 pt) sets the sampling reach of the cover and the demo lens.
+- **AirDrop light:** the ring's bloom, its core, and the glow spilling ahead of it (P1-204) grow with the refraction. They become wider and brighter, up to 1.7×, through the cover's `boost`. The colour split keeps its width.
+
+**Verified:**
+- Simulator recording in Dark Mode (`-wdDemoWarp`): the dome is gone by mid-screen. From there the ring bends the desktop harder, and its light spills wider and brighter up to the edges.
+- **Not yet seen:** on the iPad.
+
+## CHANGE ID: P1-235 — The ring's light turns round it, like a comet
+
+**Request (owner):** "gimana kalau light ringnya dibuat animasi berputar?", then "kerjakan dua duanya".
+
+**Change (iPad, `GlassWave.metal` and `ClientApp.swift`):**
+- **New shader inputs:** `glassWave` takes `spin`, the light's turn in radians, and `spinDir`.
+- **What turns:** the key light, the lobes of the tint and the hot spots all turn by `spin`.
+- **Comet shape:** the key is now a bright head (±26°) with a tail fading behind it, over the old broad key.
+- **Contrast while turning:**
+  - The rest of the ring's light floor drops from 0.18 to 0.06.
+  - The outer glow follows the light more closely: 0.25 + 0.75·env, where it was 0.55 + 0.45·env.
+  - Without this the ring was saturated all round and the turn could not be seen.
+- **`Motion.ringSpin`:**
+  - **Arriving:** one turn clockwise, fastest as the ring leaves the icon. It eases out (cubic) to a stop as the ring strikes the edges (`ringHits`).
+  - **Leaving:** 1¼ turns counter-clockwise, the way the pucker twirls the desktop. It accelerates (x²) with the closing ring and is fastest as it shuts into the point.
+
+**Verified:** simulator recording in Dark Mode (`-wdDemoWarp`). The light's head is seen moving round the ring in both directions. **Not yet seen:** on the iPad.
+
+## CHANGE ID: P1-236 — Sling-ring sparks on the turning ring
+
+**Request (owner):** "putarannya seperti ring light portalnya dr strange" (Doctor Strange's sling-ring portal, YouTube `nhHzlOzjMHg`). The video itself could not be watched here. The look was built from the portal's known traits: a rim of racing sparks, and sparks flung off it.
+
+**Change (`GlassWave.metal`, `glassWave`, only while the light turns, P1-235):**
+- **Rim sparks:** short bright arcs race round the rim at three speeds, 8, 12 and 16 rad/s, in the turn's direction.
+  - Each arc has a bright head and fades behind it.
+  - About half of the 40, 66 and 92 cells per turn are lit, chosen by `sparkHash`.
+- **Flung sparks:** dashes curve back against the turn and fly outward, fading over 150 pt × `boost`. About 40 % of 72 cells per turn carry one.
+- **Colour:** a warm white pulled 35 % toward the ring's tint. They are strongest under the comet's head and follow the ring's glow.
+
+**Verified:** simulator recording in Dark Mode (`-wdDemoWarp`). On arrival (teal / violet) and on leaving (amber), the rim sparkles and curved sparks spray off it. **Not yet seen:** on the iPad.
+
+## CHANGE ID: P1-237 — Portal sparks on leaving only; a light shimmer on arrival
+
+**Request (owner):** "oke coba kita lakukan", agreeing with the recommendation:
+- Leaving: the full sling-ring portal, since a disconnect reads as a portal closing.
+- Arriving: kept clean, so the glass, its refraction (P1-234) and the turning comet (P1-235) lead and the effect does not tire on every connect.
+
+**Change (`GlassWave.metal`):**
+- **Arriving** (`spinDir` > 0): the rim's racing arcs are 40 % as strong, and no sparks are flung.
+- **Leaving:** unchanged from P1-236.
+
+**Verified:** simulator recording in Dark Mode (`-wdDemoWarp`). On arrival the rim only shimmers faintly and no sparks spray off it. **Still to check on the iPad:** whether the full-screen shader keeps 60 fps through the transition.
+
+## CHANGE ID: P1-238 — Leaving: no desktop square at the point; spark work bounded
+
+**Request (owner):** "cek", with an iPad recording (`Video-2026-12-09_16-09-25.mp4`) of P1-233 to P1-237.
+
+**Findings:**
+- **Arrival is good:**
+  - The dome lasts until about half way.
+  - The refraction band strengthens toward the edges.
+  - The ring strikes the edges with the bounce.
+  - No repeated frames at 60 fps.
+- **Leaving, desktop square:**
+  - The inhale, the ring gliding in, the twirl and the portal sparks all read.
+  - But for one or two frames after the ring shut (13.05 s), the fully puckered desktop showed at the point, squeezed into a small square.
+  - The desktop was only dropped 60 ms before the wave's end (0.79 s), after the ring had shut (0.765 s).
+- **Leaving, frame rate:** 8 of 42 frames repeated (about 50 fps), mostly while the large ring entered from the edges. The arrival had none.
+
+**Change:**
+- **Desktop drop:** at the ring's shut minus 15 ms (`lightRecedeClose × ringShuts`, 750 ms).
+- **Spark work:** the sling-ring sparks are only computed near the rim (−24 to +150 pt × `boost`), not on every pixel of the screen.
+
+**Verified:**
+- It builds.
+- **Not yet seen:** the iPad's frame rate after this change.
+
+## CHANGE ID: P1-239 — Shorter launch flash, less ghosting in the twirl, amber portal light on white
+
+**Request (owner):** "perbaiki terus pasang", for the review items of the 16:09 recording.
+
+**Change (iPad):**
+- **Launch flash (`GlassWave.metal`):** 0.2 s, opening 1.5× faster (it was 0.3 s). The ring now opens slower at first (P1-233), so the flash had been washing the first view of the desktop white.
+- **Pucker smear (`MetalVideoRenderer`):** `0.18·depth` (was 0.3). Text in the twirl ("iPhone") read doubled.
+- **Leaving light colour:**
+  - The ring's outer spill is 70 % the portal's tint (was 30 %).
+  - The sparks are 75 % the tint (was 35 %).
+  - Over a white page, the light now reads as amber instead of a white wash.
+- **Reduce Motion:** checked, no change needed. Both the warp arrival (`useWarp`) and the recede are already skipped under Reduce Motion, so the spin, sparks and inhale never run there.
+
+**Verified:** it builds, and the runtime MSL compiles offline (`xcrun metal`). **Not yet seen:** on the iPad.
+
+## CHANGE ID: P1-240 — Green glow inside the arriving ring, until it spans half the screen
+
+**Request (owner):** "Jika pas connecting di dalam lingkaran ada glow warna hijau hingga lingkaran setengah layar gimana?", then "oke coba buat".
+
+**Change (iPad):**
+- **Inner glow (`GlassWave.metal`, new parameter `inner`):** arriving only, the inside of the ring is lit with the Connected green.
+  - The colour is system green with 20 % of the ring's teal (`arrivalTints.0`) mixed in.
+  - It is strongest just inside the rim (55 % of full strength) and fades linearly to nothing at the icon, so it is not a full fill.
+  - It is light with some cover (85 % of its strength). Added teal alone turned blue-lavender over a purple desktop, so on its own it did not read as green.
+- **Fade (`Motion.innerGlow`):** the glow follows the dome. It grows in as the ring leaves the icon, holds while the ring spans less than 30 % of the way to the far corner, and is gone by 55 %. After that comes act 2: clear glass with the stronger refraction and AirDrop light (P1-234).
+- **Light and Dark Mode:** 1.1× in Dark Mode and 0.8× in Light Mode.
+
+**Verified:** in the simulator (`-wdDemoWarp`), in Dark and Light Mode, at about 1/30 s per frame. **Not yet seen:** on the iPad.
+
+## CHANGE ID: P1-241 — Release 0.5.13 (build 24)
+
+**Request (owner):** "push IPA aja ke github". The host had changed since 0.5.12 too (P1-221 Mac volume keys in `InputInjector`, P1-222 DMG). The owner chose a full release: DMG and IPA.
+
+**Change:**
+- Version 0.5.13 (build 24) in `scripts/build-host-app.sh` and the iPad project.
+- **The guide (`docs/share/PANDUAN-INSTALASI.txt`):**
+  - It names 0.5.13.
+  - Step A1 says SignRelay.app is in the DMG's Extras folder (P1-222).
+- The release carries P1-175 to P1-241.

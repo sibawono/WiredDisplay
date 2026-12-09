@@ -56,6 +56,10 @@ final class VideoView: UIView, UIPointerInteractionDelegate, UIGestureRecognizer
         didSet { if streamSize == nil { resetTouches() } }
     }
     var onInput: ((InputEvent) -> Void)?
+    /// A Mac action from the soft keyboard's bar: lock, volume, mute (P1-218).
+    var onMacAction: ((SoftKeyboardMacAction) -> Void)?
+    /// Shows the Mac's mute state on the bar's mute key.
+    func setMacMuted(_ muted: Bool) { softKeyboard.setMacMuted(muted) }
 
     /// The stream's frame rate (StreamConfig.refreshHz). Above 60 a display
     /// link asks iOS to run a ProMotion panel at up to 120 Hz while streaming
@@ -244,6 +248,7 @@ final class VideoView: UIView, UIPointerInteractionDelegate, UIGestureRecognizer
         addInteraction(pencilInteraction)
         softKeyboard.onEvents = { [weak self] events in self?.emit(events) }
         softKeyboard.onDismiss = { [weak self] in self?.becomeFirstResponder() }
+        softKeyboard.onMacAction = { [weak self] action in self?.onMacAction?(action) }
         addSubview(softKeyboard)
     }
 
@@ -766,11 +771,15 @@ final class ThreeFingerRecognizer: UIGestureRecognizer {
 
 /// Hidden `UIKeyInput` responder that summons the iPad on-screen keyboard on
 /// demand without popping it up on normal screen taps, and forwards typed
-/// characters + accessory bar keys (Esc, Tab, arrows) to the Mac as HID keys.
+/// characters + the bar's keys (esc and the modifiers) to the Mac as HID keys.
 @MainActor
 private final class SoftKeyboardInputView: UIView, UIKeyInput {
     var onEvents: (([InputEvent]) -> Void)?
     var onDismiss: (() -> Void)?
+    var onMacAction: ((SoftKeyboardMacAction) -> Void)?
+    private var muteButton: UIButton?
+
+    func setMacMuted(_ muted: Bool) { muteButton?.isSelected = muted }
 
     // Always true so Backspace works even for text already on the Mac.
     var hasText: Bool { true }
@@ -783,47 +792,53 @@ private final class SoftKeyboardInputView: UIView, UIKeyInput {
     var smartQuotesType: UITextSmartQuotesType = .no
     var smartDashesType: UITextSmartDashesType = .no
     var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
-    var keyboardAppearance: UIKeyboardAppearance = .dark
+    var keyboardAppearance: UIKeyboardAppearance = .default
 
-    /// Sticky modifier toggles for the soft keyboard accessory bar (e.g. ⌘C, ⌃C on a headless Mac).
+    /// Sticky modifier toggles for the soft keyboard's Mac keys (e.g. ⌘C, ⌃C on a headless Mac).
     private var stickyModifiers: Set<UInt16> = []
-    private var modifierButtons: [UInt16: UIBarButtonItem] = [:]
+    private var modifierButtons: [UInt16: UIButton] = [:]
 
-    private lazy var accessoryBar: UIToolbar = {
-        let bar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
-        bar.barStyle = .black
-        bar.tintColor = .white
-        func keyButton(_ title: String, usage: UInt16) -> UIBarButtonItem {
-            let item = UIBarButtonItem(title: title, style: .plain, target: self, action: #selector(accessoryKeyTapped(_:)))
-            item.tag = Int(usage)
-            return item
+    /// The Mac keys (P1-217): a thin strip in the keyboard's own colour that sits flush on top of it,
+    /// with plain white symbols like the keyboard's suggestion row. iPadOS 27 shows no shortcuts row
+    /// for this kind of input, so the keys cannot go inside the keyboard itself.
+    private lazy var macKeyStrip: UIView = {
+        let strip = MacKeyStrip()
+        @MainActor func key(_ symbol: String?, _ title: String?, _ label: String, usage: UInt16, sticky: Bool = false) -> UIButton {
+            let button = MacKeyStrip.keyButton(symbol: symbol, title: title, label: label)
+            button.tag = Int(usage)
+            if sticky {
+                button.addTarget(self, action: #selector(modifierToggled(_:)), for: .touchUpInside)
+                modifierButtons[usage] = button
+            } else {
+                button.addTarget(self, action: #selector(accessoryKeyTapped(_:)), for: .touchUpInside)
+            }
+            return button
         }
-        @MainActor func modButton(_ title: String, usage: UInt16) -> UIBarButtonItem {
-            let item = UIBarButtonItem(title: title, style: .plain, target: self, action: #selector(modifierToggled(_:)))
-            item.tag = Int(usage)
-            modifierButtons[usage] = item
-            return item
+        @MainActor func action(_ which: SoftKeyboardMacAction, _ symbol: String, _ label: String) -> UIButton {
+            let button = MacKeyStrip.keyButton(symbol: symbol, title: nil, label: label)
+            button.tag = which.rawValue
+            button.addTarget(self, action: #selector(macActionTapped(_:)), for: .touchUpInside)
+            if which == .mute { muteButton = button }
+            return button
         }
-        bar.items = [
-            keyButton("Esc", usage: 0x29),
-            keyButton("Tab", usage: 0x2B),
-            modButton("⌘", usage: 0xE3),
-            modButton("⌃", usage: 0xE0),
-            modButton("⌥", usage: 0xE2),
-            modButton("⇧", usage: 0xE1),
-            keyButton("⌦", usage: 0x4C),
-            keyButton("←", usage: 0x50),
-            keyButton("↓", usage: 0x51),
-            keyButton("↑", usage: 0x52),
-            keyButton("→", usage: 0x4F),
-            UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
-            UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(dismissTapped)),
-        ]
-        bar.sizeToFit()
-        return bar
+        strip.setGroups([
+            // No tab: the keyboard has its own (owner, 2026-12-09).
+            [key(nil, "esc", "Escape", usage: 0x29)],
+            // No Shift: the keyboard's own Shift reaches the Mac with a held ⌘, ⌃ or ⌥ (owner, 2026-12-09).
+            [key("control", nil, "Control", usage: 0xE0, sticky: true),
+             key("option", nil, "Option", usage: 0xE2, sticky: true),
+             key("command", nil, "Command", usage: 0xE3, sticky: true)],
+        ], trailing: [
+            // Mac controls instead of arrows (owner, 2026-12-09): mute, volume down, up · lock.
+            [action(.mute, "speaker.slash", "Mute"),
+             action(.volumeDown, "speaker.wave.1", "Volume Down"),
+             action(.volumeUp, "speaker.wave.3", "Volume Up")],
+            [action(.lock, "lock", "Lock Mac")],
+        ])
+        return strip
     }()
 
-    override var inputAccessoryView: UIView? { accessoryBar }
+    override var inputAccessoryView: UIView? { macKeyStrip }
 
     init() {
         super.init(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
@@ -845,7 +860,7 @@ private final class SoftKeyboardInputView: UIView, UIKeyInput {
 
     private func clearStickyModifiers() {
         for usage in stickyModifiers {
-            modifierButtons[usage]?.tintColor = .white
+            modifierButtons[usage]?.isSelected = false
         }
         stickyModifiers.removeAll()
     }
@@ -859,29 +874,184 @@ private final class SoftKeyboardInputView: UIView, UIKeyInput {
         onEvents?(wrapWithStickyModifiers([.key(usage: 0x2A, down: true), .key(usage: 0x2A, down: false)]))
     }
 
-    @objc private func modifierToggled(_ sender: UIBarButtonItem) {
+    @objc private func modifierToggled(_ sender: UIButton) {
         let usage = UInt16(sender.tag)
         if stickyModifiers.remove(usage) != nil {
-            sender.tintColor = .white
+            sender.isSelected = false
         } else {
             stickyModifiers.insert(usage)
-            sender.tintColor = .systemBlue
+            sender.isSelected = true
         }
     }
 
-    @objc private func accessoryKeyTapped(_ sender: UIBarButtonItem) {
+    @objc private func macActionTapped(_ sender: UIButton) {
+        guard let action = SoftKeyboardMacAction(rawValue: sender.tag) else { return }
+        clearStickyModifiers()
+        onMacAction?(action)
+    }
+
+    @objc private func accessoryKeyTapped(_ sender: UIButton) {
         let usage = UInt16(sender.tag)
         onEvents?(wrapWithStickyModifiers([.key(usage: usage, down: true), .key(usage: usage, down: false)]))
     }
 
-    @objc private func dismissTapped() {
-        clearStickyModifiers()
-        _ = resignFirstResponder()
-        onDismiss?()
-    }
-
     override func resignFirstResponder() -> Bool {
         clearStickyModifiers()
-        return super.resignFirstResponder()
+        let resigned = super.resignFirstResponder()
+        // Hidden with the keyboard's own key: hand keys back to the Mac screen view (P1-217).
+        if resigned { DispatchQueue.main.async { [weak self] in self?.onDismiss?() } }
+        return resigned
     }
+}
+
+/// The thin bar of Mac keys above the soft keyboard (P1-217). It takes the keyboard's look and spans
+/// to where the keyboard's round top corners end, so the two read as one keyboard.
+private final class MacKeyStrip: UIInputView {
+    static let inset: CGFloat = 26
+    static let barHeight: CGFloat = 54
+    static let gapAboveKeyboard: CGFloat = 0
+    static let height: CGFloat = barHeight + gapAboveKeyboard
+    // The keyboard's own keys, measured in the simulator: 14 pt apart, ~10 pt continuous corners,
+    // a cap a little lighter than the panel.
+    static let keyWidth: CGFloat = 56
+    static let keyHeight: CGFloat = 36
+    static let keyGap: CGFloat = 14
+    static let groupGap: CGFloat = 30
+    static let keyRadius: CGFloat = 10
+    // Light and Dark follow the keyboard (P1-219), which follows the system appearance.
+    static func adaptive(light: UIColor, dark: UIColor) -> UIColor {
+        UIColor { $0.userInterfaceStyle == .dark ? dark : light }
+    }
+    static let keyFill = adaptive(light: .white, dark: UIColor(white: 1, alpha: 0.146))
+    static let keyPressedFill = adaptive(light: UIColor(white: 0.78, alpha: 1), dark: UIColor(white: 1, alpha: 0.32))
+    static let keyLabel = adaptive(light: .black, dark: .white)
+    /// A held modifier: the label's colour as the cap, the cap's as the label.
+    static let heldFill = adaptive(light: UIColor(white: 0.12, alpha: 1), dark: .white)
+    static let heldLabel = adaptive(light: .white, dark: .black)
+    /// The panel's grey layer over the blur, tuned to the keyboard (dark: P1-217; light: P1-219).
+    static let lightGlassTint = UIColor(red: 0.886, green: 0.886, blue: 0.902, alpha: 0.6)
+    static let panelTint = adaptive(light: UIColor(red: 0.886, green: 0.886, blue: 0.902, alpha: 0.85),
+                                    dark: UIColor(white: 0.132, alpha: 0.83))
+
+    static let cornerRadius: CGFloat = 26     // the keyboard's own top corner, measured in the simulator
+
+    private let leadingStack = UIStackView()
+    private let trailingStack = UIStackView()
+    private let background = UIVisualEffectView()
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        background.frame = CGRect(x: Self.inset, y: 0, width: bounds.width - Self.inset * 2, height: Self.barHeight)
+    }
+
+    /// Light: the keyboard's Liquid Glass. Dark: a tuned blur, because glass darkens itself over a
+    /// dark screen there and stops matching the dark keyboard (P1-217, P1-220).
+    private func applyMaterial() {
+        if #available(iOS 26.0, *), traitCollection.userInterfaceStyle != .dark {
+            let glass = UIGlassEffect(style: .regular)
+            glass.tintColor = Self.lightGlassTint
+            background.effect = glass
+            background.contentView.backgroundColor = .clear
+            // Glass draws its own capsule; keep the keyboard's round top and square bottom.
+            background.cornerConfiguration = .corners(topLeftRadius: .fixed(Self.cornerRadius),
+                                                      topRightRadius: .fixed(Self.cornerRadius),
+                                                      bottomLeftRadius: .fixed(0), bottomRightRadius: .fixed(0))
+        } else {
+            background.effect = UIBlurEffect(style: .systemUltraThinMaterial)
+            background.contentView.backgroundColor = Self.panelTint
+        }
+    }
+
+
+    init() {
+        // An input view, so it can stand flush on the keyboard; it draws its own background below.
+        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: Self.height), inputViewStyle: .keyboard)
+        autoresizingMask = .flexibleWidth
+        allowsSelfSizing = true
+
+        // The keyboard's look over any screen: a blur with a grey layer, tuned against the
+        // iPadOS 27 keyboard over a light and a dark screen (P1-217).
+        // The bar stands flush on the keyboard and ends where the keyboard's round top corners end
+        // (26 pt in from each side), with the keyboard's own top corners and straight sides.
+        background.layer.cornerRadius = Self.cornerRadius
+        background.layer.cornerCurve = .continuous
+        background.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        background.clipsToBounds = true
+        addSubview(background)
+        applyMaterial()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (strip: MacKeyStrip, _) in
+            strip.applyMaterial()
+        }
+        for stack in [leadingStack, trailingStack] {
+            stack.axis = .horizontal
+            stack.alignment = .center
+            stack.spacing = Self.keyGap
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(stack)
+        }
+        NSLayoutConstraint.activate([
+            leadingStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.inset + 24),
+            leadingStack.centerYAnchor.constraint(equalTo: topAnchor, constant: Self.barHeight / 2),
+            // The keys sit clear of the bar's round ends (owner, 2026-12-09).
+            trailingStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -(Self.inset + 24)),
+            trailingStack.centerYAnchor.constraint(equalTo: leadingStack.centerYAnchor),
+            trailingStack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingStack.trailingAnchor, constant: 16),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: Self.height) }
+
+    /// Groups of keys on the left and Mac controls on the right, a wider gap between groups.
+    func setGroups(_ leading: [[UIButton]], trailing: [[UIButton]]) {
+        for (stack, groups) in [(leadingStack, leading), (trailingStack, trailing)] {
+            for (i, group) in groups.enumerated() {
+                group.forEach { stack.addArrangedSubview($0) }
+                if i < groups.count - 1, let last = group.last {
+                    stack.setCustomSpacing(Self.groupGap, after: last)
+                }
+            }
+        }
+    }
+
+    /// A key-cap like the keyboard's: a lighter cap, a bold white label (owner, 2026-12-09). Pressed: lighter;
+    /// a held modifier: a white cap with a dark symbol, as Shift shows on the iPad keyboard.
+    static func keyButton(symbol: String?, title: String?, label: String) -> UIButton {
+        var config = UIButton.Configuration.plain()
+        config.contentInsets = .zero
+        config.background.cornerRadius = keyRadius
+        config.background.backgroundColor = keyFill
+        config.baseForegroundColor = keyLabel
+        if let symbol {
+            config.image = UIImage(systemName: symbol,
+                                   withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
+        }
+        if let title {
+            var text = AttributedString(title)
+            text.font = .systemFont(ofSize: 17, weight: .semibold)
+            config.attributedTitle = text
+        }
+        let button = UIButton(configuration: config)
+        button.configurationUpdateHandler = { button in
+            var c = button.configuration
+            c?.background.backgroundColor = button.isSelected ? heldFill
+                : (button.isHighlighted ? keyPressedFill : keyFill)
+            c?.baseForegroundColor = button.isSelected ? heldLabel : keyLabel
+            button.configuration = c
+        }
+        button.accessibilityLabel = label
+        button.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(equalToConstant: title != nil ? 64 : keyWidth),
+            button.heightAnchor.constraint(equalToConstant: keyHeight),
+        ])
+        return button
+    }
+}
+
+/// The Mac controls on the soft keyboard's bar (P1-218).
+enum SoftKeyboardMacAction: Int {
+    case lock = 1, volumeDown, volumeUp, mute
 }

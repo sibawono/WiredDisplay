@@ -121,7 +121,7 @@ struct Backdrop: View {
     var mood: BackdropMood = .brand
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.wdReduceMotion) private var reduceMotion
 
     private var primaryGlow: Color { mood.primaryGlow }
     private var secondaryGlow: Color { mood.secondaryGlow }
@@ -321,7 +321,7 @@ struct StatusScreen: View {
     var onHeroIconCenter: (CGPoint) -> Void = { _ in }
     @AppStorage("wd.onboardingDone") private var onboardingDone = false
     @AppStorage("wd.lastSeenWhatsNewVersion") private var lastSeenWhatsNewVersion = ""
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.wdReduceMotion) private var reduceMotion
     @State private var waitingSince = Date()
     @State private var appeared = false
     @State private var showWhatsNew = false
@@ -398,17 +398,23 @@ struct StatusScreen: View {
                                 }
                                 .modifier(HeroIconDeparture(departing: departing))
                                 .zIndex(1)
-                            Text(heroTitle)
-                                .font(.wd(wide ? 36 : 28, weight: .bold))
-                                .tracking(-0.7)
-                                .foregroundStyle(Brand.text)
-                                .multilineTextAlignment(.center)
+                            // Starts 0.15 s late, on the beat of the hero icon's colour change; it
+                            // settles as the background turns (measured in the simulator, P1-213).
+                            RollingText(text: heroTitle, delay: 0.15, partial: true) {
+                                $0
+                                    .font(.wd(wide ? 36 : 28, weight: .bold))
+                                    .tracking(-0.7)
+                                    .foregroundStyle(Brand.text)
+                                    .multilineTextAlignment(.center)
+                            }
                                 .departs(departing, toward: heroCenter, order: 4)
-                            Text(heroSubtitle)
-                                .font(.wd(16))
-                                .foregroundStyle(Brand.muted)
-                                .multilineTextAlignment(.center)
-                                .frame(maxWidth: 500)
+                            RollingText(text: heroSubtitle, delay: 0.5, scramble: false) {
+                                $0
+                                    .font(.wd(16))
+                                    .foregroundStyle(Brand.muted)
+                                    .multilineTextAlignment(.center)
+                            }
+                            .frame(maxWidth: 500)
                                 .departs(departing, toward: heroCenter, order: 3)
 
                             statusPill
@@ -656,63 +662,60 @@ struct StatusScreen: View {
         }
     }
 
+    /// The pill's indicator; a change swaps it with a fade and a small scale (P1-215).
+    private var pillIndicatorKey: String {
+        switch info.stage {
+        case .failed: return "failed"
+        case .connected: return "connected"
+        case .connecting, .starting: return "busy"
+        case .waitingForMac: return "waiting"
+        }
+    }
+
+    /// What the pill says. It changes on the same departures board as the title (P1-215):
+    /// "Connecting via USB-C" → "Connected via USB-C" changes only "ing" → "ed".
+    private var pillText: String {
+        switch info.stage {
+        case .connected: return "Connected via \(info.activeTransport ?? "USB-C")"
+        case .connecting: return connectingPillText
+        case .waitingForMac: return "Listening: USB-C · \(wifiLabel)"
+        case .starting: return "Starting listeners…"
+        case .failed: return "Listener stopped"
+        }
+    }
+
+    private var pillTextColor: Color {
+        if case .failed = info.stage { return .red }
+        return info.stage == .starting ? Brand.muted : Brand.text
+    }
+
     private var statusPill: some View {
         HStack(spacing: 8) {
-            switch info.stage {
-            case .failed:
-                Image(systemName: "exclamationmark.circle.fill")
-                    .font(.wd(12))
-                    .foregroundStyle(.red)
-            case .connected:
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.wd(13, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.36, green: 0.78, blue: 0.18))
-            case .connecting, .starting:
-                ProgressView().controlSize(.mini).tint(stateAccent)
-            case .waitingForMac:
-                WaitingDot(color: stateAccent)
+            ZStack {
+                switch info.stage {
+                case .failed:
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.wd(12))
+                        .foregroundStyle(.red)
+                case .connected:
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.wd(13, weight: .semibold))
+                        .foregroundStyle(Color(red: 0.36, green: 0.78, blue: 0.18))
+                case .connecting, .starting:
+                    ProgressView().controlSize(.mini).tint(stateAccent)
+                case .waitingForMac:
+                    WaitingDot(color: stateAccent)
+                }
             }
+            .id(pillIndicatorKey)
+            .transition(.opacity.combined(with: .scale(scale: 0.5)))
 
-            if info.stage == .connected {
-                let transport = info.activeTransport ?? "USB-C"
-                Text("Connected via \(transport)")
-                    .font(.wd(13, weight: .semibold))
-                    .foregroundStyle(Brand.text)
-            } else if info.stage == .connecting {
-                Image(systemName: isConnectingWiFi ? "wifi" : "cable.connector")
-                    .font(.wd(12, weight: .semibold))
-                    .foregroundStyle(stateAccent)
-                Text(connectingPillText)
-                    .font(.wd(13, weight: .medium))
-                    .foregroundStyle(Brand.text)
-            } else if info.stage == .waitingForMac {
-                Text("Listening:")
-                    .font(.wd(13, weight: .regular))
-                    .foregroundStyle(Brand.muted)
-                Image(systemName: "cable.connector")
-                    .font(.wd(11, weight: .semibold))
-                    .foregroundStyle(stateAccent)
-                Text("USB-C")
-                    .font(.wd(13, weight: .medium))
-                    .foregroundStyle(Brand.text)
-                Text("·")
-                    .foregroundStyle(Brand.muted)
-                Image(systemName: info.wifiConnected ? "wifi" : "wifi.slash")
-                    .font(.wd(11, weight: .semibold))
-                    .foregroundStyle(info.wifiConnected ? stateAccent : Brand.muted)
-                Text(wifiLabel)
-                    .font(.wd(13, weight: .medium))
-                    .foregroundStyle(info.wifiConnected ? Brand.text : Brand.muted)
-            } else if info.stage == .starting {
-                Text("Starting listeners…")
-                    .font(.wd(13, weight: .medium))
-                    .foregroundStyle(Brand.muted)
-            } else {
-                Text("Listener stopped")
-                    .font(.wd(13, weight: .medium))
-                    .foregroundStyle(.red)
+            // Starts just after the title, on the same beat (P1-213), and before the subtitle.
+            RollingText(text: pillText, delay: 0.3, partial: true, clipsToSlot: true) {
+                $0.font(.wd(13, weight: .medium)).foregroundStyle(pillTextColor)
             }
         }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.4).delay(0.15), value: pillIndicatorKey)
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
         .wdGlassCapsule(
@@ -810,7 +813,7 @@ struct StatusScreen: View {
 private struct OnboardingView: View {
     let onFinish: () -> Void
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.wdReduceMotion) private var reduceMotion
     @State private var appeared = false
 
     var body: some View {
@@ -1017,6 +1020,7 @@ private struct OnboardingFeatureCard: View {
     var mood: BackdropMood? = nil
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let isDark = colorScheme == .dark
@@ -1030,18 +1034,23 @@ private struct OnboardingFeatureCard: View {
                 .foregroundStyle(accent)
                 .frame(height: 30, alignment: .leading)
                 .accessibilityHidden(true)
+                .cineSwap(symbol, glyphs: false, delay: 0.1, leave: 0.25, arrive: 0.6, alignment: .leading, reduceMotion: reduceMotion)
 
             VStack(alignment: .leading, spacing: 6) {
-                Text(title)
-                    .font(.wd(17, weight: .semibold))
-                    .tracking(-0.2)
-                    .foregroundStyle(Brand.text)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(detail)
-                    .font(.wd(14, weight: .regular))
-                    .lineSpacing(3)
-                    .foregroundStyle(Brand.muted)
-                    .fixedSize(horizontal: false, vertical: true)
+                RollingText(text: title, delay: 0.16, alignment: .topLeading) {
+                    $0
+                        .font(.wd(17, weight: .semibold))
+                        .tracking(-0.2)
+                        .foregroundStyle(Brand.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                RollingText(text: detail, delay: 0.5, alignment: .topLeading, scramble: false) {
+                    $0
+                        .font(.wd(14, weight: .regular))
+                        .lineSpacing(3)
+                        .foregroundStyle(Brand.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             if equalHeight { Spacer(minLength: 4) }
@@ -1126,7 +1135,7 @@ private struct ReplugHint: View {
 
 private struct WaitingDot: View {
     var color: Color = Brand.signal
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.wdReduceMotion) private var reduceMotion
     @State private var dim = false
 
     var body: some View {
@@ -1347,6 +1356,10 @@ struct ControlsContent: View {
     @Binding var macMuted: Bool
     @Binding var smoothGradients: Bool
     @Binding var remapControlShortcuts: Bool
+    /// Controls ▸ Transition effects (P1-200). The system setting is read through the window's
+    /// environment, which the app overrides, so read UIKit's own value here.
+    @AppStorage(Motion.transitionEffectsKey) private var transitionEffects = true
+    private var systemReduceMotion: Bool { UIAccessibility.isReduceMotionEnabled }
     var metalRenderer: Binding<Bool>? = nil
     @Binding var pencilAction: PencilAction
     var quickAction: (QuickAction) -> Void = { _ in }
@@ -1580,6 +1593,15 @@ struct ControlsContent: View {
                         .foregroundStyle(Brand.secondaryText)
                         .frame(width: 34, alignment: .trailing)
                 }
+            }
+            card("Motion") {
+                ToggleRow(symbol: "sparkles", title: "Transition effects",
+                          detail: systemReduceMotion
+                            ? "Off while Reduce Motion is on in Settings."
+                            : "Warp, glass ring and springs when connecting and disconnecting. Off: simple fades.",
+                          isOn: Binding(get: { transitionEffects && !systemReduceMotion },
+                                        set: { transitionEffects = $0 }))
+                    .disabled(systemReduceMotion)
             }
             card("Renderer & HUD") {
                 ToggleRow(symbol: "gauge.with.dots.needle.67percent", title: "Live stats HUD",
@@ -2204,60 +2226,102 @@ struct BrightnessHUD: View {
 }
 
 /// Floating Liquid Glass controls button; adapts to Light/Dark home screens and dims subtly while streaming.
+///
+/// P1-205 (owner: hard to find over white): over the Mac picture the clear glass gets the dimming
+/// layer clear glass needs, the white glyph a soft dark halo and the circle a soft shadow, so it
+/// reads on white as well as on black; resting only dims it to 55 %, not 30 %. The glass's own
+/// press response (`interactive`) is the press feedback, and the button morphs into the panel
+/// through `glassID` (Liquid Glass morph).
 struct ControlsButton: View {
     /// The button with its padding, for placing it.
     static let footprint: CGFloat = 76
     let streaming: Bool
     /// Untouched for a while during streaming: subtle yet still discoverable and tappable.
     var resting = false
+    /// Shared with the panel so the glass morphs from one into the other.
+    var glassID: Namespace.ID? = nil
     let action: () -> Void
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        let restOpacity: Double = (reduceTransparency || contrast == .increased) ? 0.70 : 0.30
-        Button(action: action) {
-            let glyph = Image(systemName: "slider.horizontal.3")
-                .font(.wd(17, weight: .semibold))
-                .foregroundStyle(streaming ? AnyShapeStyle(.white) : AnyShapeStyle(Brand.text))
-                .frame(width: 46, height: 46)
-
-            Group {
-                if #available(iOS 26.0, *), !reduceTransparency {
-                    if streaming {
-                        glyph.glassEffect(.clear.interactive(), in: .circle)
-                    } else {
-                        glyph.glassEffect(.regular.interactive(), in: .circle)
-                    }
-                } else {
-                    glyph
-                        .background(
-                            streaming
-                                ? (reduceTransparency ? Color(red: 0.11, green: 0.13, blue: 0.17) : .black.opacity(0.45))
-                                : Brand.tile,
-                            in: Circle()
-                        )
-                        .overlay(
-                            Circle().strokeBorder(
-                                streaming ? .white.opacity(contrast == .increased ? 0.55 : 0.20) : Brand.hair,
-                                lineWidth: contrast == .increased ? 1.25 : 0.5
-                            )
-                        )
-                }
+        let restOpacity: Double = (reduceTransparency || contrast == .increased) ? 0.85 : 0.55
+        let glyph = Image(systemName: "slider.horizontal.3")
+            .font(.wd(17, weight: .semibold))
+            .foregroundStyle(streaming ? AnyShapeStyle(.white) : AnyShapeStyle(Brand.text))
+            // A soft dark halo keeps the white glyph legible over white windows.
+            .shadow(color: .black.opacity(streaming ? 0.45 : 0), radius: 1.5, y: 0.5)
+            .frame(width: 46, height: 46)
+        if #available(iOS 26.0, *), !reduceTransparency {
+            Button(action: action) {
+                glyph
+                    .glassEffect(streaming ? .clear.tint(.black.opacity(contrast == .increased ? 0.40 : 0.24)).interactive()
+                                           : .regular.interactive(), in: .circle)
+                    .modifier(GlassMorphID(id: "controls", namespace: glassID))
+                    .shadow(color: .black.opacity(streaming ? 0.22 : 0.10), radius: 10, y: 3)
+                    .opacity(streaming && resting ? restOpacity : 1)
             }
-            .opacity(!streaming ? 1 : resting ? restOpacity : 0.72)
+            .buttonStyle(.plain)
+            .padding(15)
+            .contentShape(Circle().inset(by: 9))
+            .accessibilityLabel("Session controls")
+        } else {
+            Button(action: action) {
+                glyph
+                    .background(
+                        streaming
+                            ? (reduceTransparency ? Color(red: 0.11, green: 0.13, blue: 0.17) : .black.opacity(0.55))
+                            : Brand.tile,
+                        in: Circle()
+                    )
+                    .overlay(
+                        Circle().strokeBorder(
+                            streaming ? .white.opacity(contrast == .increased ? 0.55 : 0.28) : Brand.hair,
+                            lineWidth: contrast == .increased ? 1.25 : 0.5
+                        )
+                    )
+                    .shadow(color: .black.opacity(streaming ? 0.22 : 0), radius: 10, y: 3)
+                    .opacity(streaming && resting ? restOpacity : 1)
+            }
+            .buttonStyle(PressedScaleButtonStyle())
+            .hoverEffect(.lift)
+            .padding(15)
+            .accessibilityLabel("Session controls")
         }
-        .buttonStyle(PressedScaleButtonStyle())
-        .hoverEffect(.lift)
-        .padding(15)
-        .accessibilityLabel("Session controls")
+    }
+}
+
+/// `glassEffectID` when a namespace is given (iOS 26), so two glass shapes morph into each other.
+struct GlassMorphID: ViewModifier {
+    let id: String
+    let namespace: Namespace.ID?
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *), let namespace {
+            content.glassEffectID(id, in: namespace)
+        } else {
+            content
+        }
+    }
+}
+
+/// A `GlassEffectContainer` on iOS 26, so glass shapes inside can morph; a plain group before.
+struct GlassMorphContainer<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer { content }
+        } else {
+            content
+        }
     }
 }
 
 /// Subtle tactile press feedback for custom SwiftUI buttons (HIG Buttons › Best practices),
 /// honoring Reduce Motion.
 struct PressedScaleButtonStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.wdReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -2274,7 +2338,7 @@ struct PressedScaleButtonStyle: ButtonStyle {
 /// platform and appearance (system prominent styles can render grey).
 struct FilledButtonStyle: ButtonStyle {
     let fill: Color
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.wdReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -2297,10 +2361,19 @@ struct FilledButtonStyle: ButtonStyle {
 /// read and the Mac's first picture is ready. Never shown with Reduce Motion.
 struct WarpTunnel: View {
     /// When the Connected screen started to clear: one clock drives the whole hand-off.
-    let start: Date
+    /// `nil` while Connected is still being read: only the gathering lines run then.
+    let start: Date?
+    /// When Connected appeared: warp lines start to stream out of the icon, sparse and slow,
+    /// growing in number and speed until the hand-off draws them back in (P1-176).
+    var ambientSince: Date? = nil
+    /// When the session ended: the warp plays backwards out of the desktop (P1-178).
+    var recedeSince: Date? = nil
     /// Vanishing point: the hero icon everything is drawn into, the warp bursts out of, and the
     /// desktop grows from.
     var origin: UnitPoint = .center
+    /// Drawn over the desktop as the glass wave's cover (P1-195): the field is opaque in Dark
+    /// Mode too, so the desktop never shows through ahead of the ring.
+    var cover = false
 
     private struct Streak {
         let angle: Double, lateral: Double, z0: Double, speed: Double
@@ -2318,8 +2391,39 @@ struct WarpTunnel: View {
         Color(red: 0.86, green: 1.00, blue: 0.90),   // pale
     ]
     private static let field = Color(red: 0.008, green: 0.035, blue: 0.028)
+    /// Light Mode warps through a light room that matches the status backdrop (owner,
+    /// 2026-12-08): pale mint going in, warm cream coming out, with deep-coloured strips.
+    private static let lightField = Color(red: 0.93, green: 0.975, blue: 0.945)
+    private static let lightRecedeField = Color(red: 0.995, green: 0.955, blue: 0.91)
+    private static let lightRecedePalette: [Color] = [
+        Color(red: 0.97, green: 0.60, blue: 0.16),
+        BackdropMood.waiting.secondaryGlow,
+        Color(red: 0.86, green: 0.36, blue: 0.04),
+        Color(red: 0.98, green: 0.50, blue: 0.10),
+        Color(red: 0.92, green: 0.44, blue: 0.08),
+    ]
+    /// On a light backdrop added light is invisible, so the gathering lines and motes are drawn
+    /// as deeper greens with ordinary blending (P1-184).
+    private static let lightPalette: [Color] = [
+        Color(red: 0.10, green: 0.62, blue: 0.40),
+        Color(red: 0.02, green: 0.52, blue: 0.32),
+        Color(red: 0.00, green: 0.44, blue: 0.30),
+        Color(red: 0.02, green: 0.50, blue: 0.46),
+        Color(red: 0.16, green: 0.66, blue: 0.46),
+    ]
+    @Environment(\.colorScheme) private var colorScheme
+    /// Leaving the Mac is drawn in the Waiting state's oranges (P1-178), so the colour already
+    /// says where you are going back to.
+    private static let recedePalette: [Color] = [
+        Color(red: 1.00, green: 0.86, blue: 0.62),   // pale amber
+        BackdropMood.waiting.primaryGlow,             // waiting orange
+        BackdropMood.waiting.secondaryGlow,
+        Color(red: 1.00, green: 0.62, blue: 0.30),   // tangerine
+        Color(red: 1.00, green: 0.93, blue: 0.82),   // warm white
+    ]
+    private static let recedeField = Color(red: 0.035, green: 0.020, blue: 0.008)
 
-    private static func generator(_ seed0: UInt64) -> () -> Double {
+    nonisolated private static func generator(_ seed0: UInt64) -> () -> Double {
         var seed = seed0
         return {
             seed = seed &* 6364136223846793005 &+ 1442695040888963407
@@ -2328,7 +2432,7 @@ struct WarpTunnel: View {
     }
 
     /// Fixed pseudo-random fields: every warp looks the same and nothing is allocated per frame.
-    private static let streaks: [Streak] = {
+    nonisolated private static let streaks: [Streak] = {
         let next = generator(0x5EED_CAFE)
         return (0..<640).map { _ in
             Streak(angle: next() * 2 * .pi,
@@ -2348,34 +2452,149 @@ struct WarpTunnel: View {
     }()
 
     // Choreography, seconds from `start` (P1-172).
-    private static let intakeStart = 0.03, intakeLength = 0.21
-    private static let fieldFrom = 0.25
-    private static let starsFrom = 0.32
-    static let jump = 0.44
-    static let end = 1.30
-    static let emergeFrom = 0.74, emergeLength = 0.55
+    // P1-177: the draw-in takes 0.8 s (was 0.44 s) so it can be followed; the jump onward
+    // keeps its timing, shifted.
+    private static let intakeStart = 0.05, intakeLength = 0.42
+    private static let fieldFrom = 0.45
+    // P1-225 (owner review of a recording: an almost black pause after the icon collapsed):
+    // the stars come in and jump sooner (were 0.58 and 0.80), so the streaks are already
+    // moving as the last lines are drawn in. The desktop's reveal (`emergeFrom`) is unchanged.
+    // P1-230 (owner: from Connected into the warp felt like two beats, "ketarik dan muncul"):
+    // no still star field any more. The stars are born at the jump, which is the instant the
+    // hero icon becomes a point (`HeroIconDeparture`), and spread out of that point.
+    static let jump = 0.60
+    private static let starsFrom = jump
+    /// P1-191 (owner: from Connected to the desktop felt long): the stages above run 1.4×
+    /// faster; they are in warp time, `pace` × seconds. The desktop still grows over 0.55 s
+    /// (`Motion.emerge`), so its stage is 0.55 × pace long in warp time.
+    static let pace = 1.7   // P1-230 (owner: faster from Connected into the warp): was 1.4
+    static let emergeFrom = 1.10, emergeLength = 0.55 * pace
+    static let end = emergeFrom + emergeLength
+    /// Gathering lines: how many, and how long until all of them run (= Connected read time).
+    nonisolated private static let ambientCount = 240
+    nonisolated static let ambientRamp = 0.7   // P1-230: = connectedReadTime (was 1.0)
 
-    /// `timingCurve(0.6, 0, 0.15, 1)`, the desktop's growth, evaluated here so the zoom trails
-    /// sit exactly where the desktop was a few frames ago.
-    static func emergeScale(at e: Double) -> Double {
-        let x = min(max((e - emergeFrom) / emergeLength, 0), 1)
-        func bez(_ t: Double, _ p1: Double, _ p2: Double) -> Double {
-            let u = 1 - t
-            return 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t
+
+    /// The star field seen from a camera `travel` deep: thin smears from each star, bright at
+    /// the head, longer with `blur`. `inward`: the camera is pulling back, so the smear trails
+    /// outward instead.
+    private static func drawStreaks(_ gc: inout GraphicsContext, center: CGPoint, reach: CGFloat,
+                                    focal: CGFloat, travel: Double, blur: Double, alpha fade: Double,
+                                    inward: Bool, colours: [Color] = palette, light: Bool = false,
+                                    reveal: CGFloat = .infinity) {
+        guard fade > 0.002 else { return }
+        // Bright at the head, fading to nothing at the tail: a smear, not a rod.
+        func smear(_ c: Color, _ a: Double, _ from: CGPoint, _ to: CGPoint) -> GraphicsContext.Shading {
+            .linearGradient(Gradient(stops: [.init(color: c.opacity(0), location: 0),
+                                             .init(color: c.opacity(a * 0.55), location: 0.6),
+                                             .init(color: c.opacity(a), location: 1)]),
+                            startPoint: from, endPoint: to)
         }
-        var t = x
-        for _ in 0..<8 {   // solve bez_x(t) = x
-            let f = bez(t, 0.6, 0.15) - x
-            let d = 3 * (1 - t) * (1 - t) * 0.6 + 6 * (1 - t) * t * (0.15 - 0.6) + 3 * t * t * (1 - 0.15)
-            if abs(d) < 1e-6 { break }
-            t = min(max(t - f / d, 0), 1)
+        func visit(_ body: (Path, CGPoint, CGPoint, Double, CGFloat, Color, Bool) -> Void) {
+            for s in streaks {
+                let z = s.z0 - travel * s.speed
+                guard z > 0.06 else { continue }           // passed the camera
+                let head = focal * s.lateral / z
+                let tail = inward ? min(head * (1 + blur), reach * 1.3) : head / (1 + blur)
+                guard min(head, tail) < reach * 1.05 else { continue }
+                let dx = cos(s.angle), dy = sin(s.angle)
+                let tailPt = CGPoint(x: center.x + dx * tail, y: center.y + dy * tail)
+                let headPt = CGPoint(x: center.x + dx * head, y: center.y + dy * head)
+                var path = Path()
+                path.move(to: tailPt)
+                path.addLine(to: headPt)
+                let near = min(1.3 / z, 1)                  // far streaks stay dim and thin
+                // Behind the front out of the point (P1-230): none beyond it, fading in across it.
+                let behind = reveal.isInfinite ? 1 : Double(min(max((reveal - head) / (reach * 0.12), 0), 1))
+                guard behind > 0 else { continue }
+                body(path, tailPt, headPt, fade * near * behind, min(0.5 + 1.1 / z, 3.2), colours[s.colour], s.hot)
+            }
         }
-        return 0.06 + 0.94 * bez(t, 0, 1)
+        // Light bloom (P1-184): every strip glows. A soft, wide copy of the streaks in a blurred
+        // layer under the sharp ones, so each line reads as light, not a hairline.
+        gc.drawLayer { layer in
+            layer.addFilter(.blur(radius: 7))
+            layer.blendMode = light ? .normal : .plusLighter
+            visit { path, t, h, alpha, width, colour, hot in
+                layer.stroke(path, with: smear(colour, (hot ? 0.75 : 0.45) * (light ? 0.5 : 1) * alpha, t, h),
+                             style: StrokeStyle(lineWidth: width * (hot ? 7 : 4), lineCap: .round))
+            }
+        }
+        visit { path, t, h, alpha, width, colour, hot in
+            if hot {
+                gc.stroke(path, with: smear(colour, 0.55 * alpha, t, h),
+                          style: StrokeStyle(lineWidth: width * 2.2, lineCap: .round))
+                // On light, the hot core is the deepest colour; on dark, white light.
+                gc.stroke(path, with: smear(light ? colours[2] : Color.white, 0.9 * alpha, t, h),
+                          style: StrokeStyle(lineWidth: width * 0.9, lineCap: .round))
+            } else {
+                gc.stroke(path, with: smear(colour, 0.85 * alpha, t, h),
+                          style: StrokeStyle(lineWidth: width, lineCap: .round))
+            }
+        }
+    }
+
+    /// The dark field as an iris around the vanishing point (P1-184): everything inside `hole`
+    /// is clear, the field reaches full strength over a soft `feather` outside it. Replaces the
+    /// full-screen fade, which on a light backdrop passed through a muddy grey.
+    private static func drawIris(_ gc: inout GraphicsContext, size: CGSize, center: CGPoint,
+                                 hole: CGFloat, feather: CGFloat, colour: Color, alpha: Double) {
+        guard alpha > 0.002 else { return }
+        let rect = Path(CGRect(origin: .zero, size: size))
+        let outer = hole + feather
+        guard outer > 1 else { gc.fill(rect, with: .color(colour.opacity(alpha))); return }
+        let from = max(hole, 0)
+        let stops: [Gradient.Stop] = (0...6).map { i in
+            let r = from + (outer - from) * CGFloat(i) / 6
+            return .init(color: colour.opacity(alpha * smoothstep(Double((r - hole) / feather))),
+                         location: r / outer)
+        }
+        gc.fill(rect, with: .radialGradient(Gradient(stops: [.init(color: stops[0].color, location: 0)] + stops),
+                                            center: center, startRadius: 0, endRadius: outer))
+    }
+
+    nonisolated private static func smoothstep(_ x: Double) -> Double {
+        let t = min(max(x, 0), 1)
+        return t * t * (3 - 2 * t)
+    }
+
+    /// Leaving the Mac (P1-178): the desktop recedes into the icon while the camera pulls back
+    /// out of the warp, the streaks rushing inward and braking into still stars, then the
+    /// dark field clears to the status screen. `t`: seconds since the session ended.
+    static let recedeLength = 1.15 + Motion.recedeExtra   // P1-227
+    private static func drawRecede(_ gc: inout GraphicsContext, size: CGSize, center: CGPoint,
+                                   reach: CGFloat, focal: CGFloat, t: Double, light: Bool, cover: Bool = false) {
+        func ramp(_ x: Double, _ a: Double, _ b: Double) -> Double { min(max((x - a) / (b - a), 0), 1) }
+        // The field arrives under the still-large desktop, then opens from the icon outward as
+        // the status screen pops in, so the light backdrop is uncovered, not faded through grey.
+        let feather = reach * 0.45
+        // P1-225: the field opens and the streaks fade sooner (were 0.45…1.08 and 0.6…0.95),
+        // so Ready to Connect blooms while the last streaks pass instead of after a dark pause.
+        let d = Motion.recedeExtra   // P1-227: the longer pucker
+        // P1-228: opens from the icon as the ring closes (was 0.36 + d … 0.95 + d): the status
+        // contents pop out of the point there, and were hidden under this field for ~0.3 s.
+        let open = smoothstep(ramp(t, 0.23 + d, 0.78 + d))   // P1-232: after the ring shuts (was 0.05 + d)
+        drawIris(&gc, size: size, center: center, hole: (reach * 1.05 + feather) * open - feather,
+                 feather: feather, colour: light ? lightRecedeField : recedeField,
+                 alpha: (light || cover ? 1 : 0.94) * ramp(t, 0, 0.12))
+        gc.blendMode = light ? .normal : .plusLighter
+        // The forward warp's second half, played backwards: full speed at the start, braking to
+        // a stop at 0.7 s; the stars then fade with the field.
+        let p = ramp(t, 0, 0.7 + d)
+        let u = 0.5 * (1 - p)
+        let travel = 2.2 * (u - sin(2 * .pi * u) / (2 * .pi))
+        let speed = (1 - cos(2 * .pi * u)) / 2
+        let alpha = ramp(t, 0, 0.08) * (1 - ramp(t, 0.5 + d, 0.85 + d))
+        drawStreaks(&gc, center: center, reach: reach, focal: focal,
+                    travel: travel, blur: 0.004 + 1.25 * speed, alpha: alpha, inward: true,
+                    colours: light ? lightRecedePalette : recedePalette, light: light)
     }
 
     var body: some View {
         TimelineView(.animation) { context in
-            let e = max(context.date.timeIntervalSince(start), 0)
+            let now = context.date
+            let e = start.map { max(now.timeIntervalSince($0), 0) * Self.pace } ?? 0
+            let light = colorScheme == .light
             Canvas { gc, size in
                 let center = CGPoint(x: size.width * origin.x, y: size.height * origin.y)
                 let reach = max(hypot(center.x, center.y), hypot(size.width - center.x, center.y),
@@ -2383,12 +2602,81 @@ struct WarpTunnel: View {
                                 hypot(size.width - center.x, size.height - center.y))
                 let focal = 0.42 * hypot(size.width, size.height) / 2
                 let fadeOut = e < Self.end - 0.12 ? 1 : max(0, (Self.end - e) / 0.12)
+                if let recedeSince {
+                    Self.drawRecede(&gc, size: size, center: center, reach: reach, focal: focal,
+                                    t: now.timeIntervalSince(recedeSince), light: light, cover: cover)
+                    return
+                }
 
                 // The green room darkens into empty space as the last of it is drawn in.
-                let fieldIn = min(max((e - Self.fieldFrom) / (Self.jump - Self.fieldFrom), 0), 1)
-                gc.fill(Path(CGRect(origin: .zero, size: size)),
-                        with: .color(Self.field.opacity(0.94 * fieldIn * fieldIn)))
-                gc.blendMode = .plusLighter
+                // P1-184: it closes in from the edges toward the icon, like the lines, instead of
+                // darkening the whole screen at once (grey on a light backdrop).
+                if start != nil {
+                    let feather = reach * 0.45
+                    let fieldIn = Self.smoothstep((e - Self.fieldFrom) / (Self.jump - Self.fieldFrom))
+                    Self.drawIris(&gc, size: size, center: center,
+                             hole: (reach * 1.05 + feather) * (1 - fieldIn) - feather,
+                             feather: feather, colour: light ? Self.lightField : Self.field,
+                             alpha: light || cover ? 1 : 0.94)
+                }
+                gc.blendMode = light ? .normal : .plusLighter
+
+                // (0) Gathering: while Connected is read, warp lines stream out of the icon,
+                // more of them and faster as the moment builds. At the hand-off they reverse and
+                // are drawn into the icon with everything else.
+                if let ambientSince {
+                    let departAt = start.map { $0.timeIntervalSince(ambientSince) }
+                    let pre = min(now.timeIntervalSince(ambientSince), departAt ?? .infinity)
+                    let colours = light ? Self.lightPalette : Self.palette
+                    func visit(_ body: (Path, CGPoint, CGPoint, Color, Double, CGFloat, Bool) -> Void) {
+                        for i in 0..<Self.ambientCount {
+                            let s = Self.streaks[i]
+                            let appear = Self.ambientRamp * Double(i) / Double(Self.ambientCount)
+                            let tau = pre - appear
+                            guard tau > 0 else { break }
+                            let run = tau + 0.35 * tau * tau          // they speed up as it builds
+                            let rate = 0.35 + 0.3 * s.speed
+                            let phase = (run * rate + s.z0).truncatingRemainder(dividingBy: 1)
+                            let r0 = reach * (0.10 + 0.95 * pow(phase, 1.8))
+                            var head = r0, tail = r0 * (0.88 - 0.25 * phase)
+                            // Fade in as one, smoothly, instead of popping in line by line.
+                            var alpha = pow(sin(.pi * phase), 1.2) * Self.smoothstep(tau / 0.35)
+                                * (s.hot ? 0.8 : 0.45) * (light ? 1.15 : 1)
+                            if start != nil {
+                                // Drawn in: accelerating toward the icon, smear trailing outward.
+                                let p = (e - 0.05 * s.z0) / 0.5
+                                guard p < 1 else { continue }
+                                let q = max(p, 0) * max(p, 0) * max(p, 0)
+                                head = r0 * (1 - q)
+                                tail = min(r0 * 1.05, head + r0 * (0.06 + 0.5 * max(p, 0) * max(p, 0)))
+                                alpha *= (1 - q) * 1.3
+                            }
+                            guard alpha > 0.005 else { continue }
+                            let dx = cos(s.angle), dy = sin(s.angle)
+                            let h = CGPoint(x: center.x + dx * head, y: center.y + dy * head)
+                            let t = CGPoint(x: center.x + dx * tail, y: center.y + dy * tail)
+                            var path = Path(); path.move(to: t); path.addLine(to: h)
+                            let c = s.hot && !light ? Color.white : colours[s.colour]
+                            body(path, t, h, c, min(alpha, 1), 0.8 + 1.2 * phase, s.hot)
+                        }
+                    }
+                    // A soft glow under each line (P1-184).
+                    gc.drawLayer { layer in
+                        layer.addFilter(.blur(radius: 6))
+                        visit { path, t, h, c, alpha, width, hot in
+                            let g = hot && !light ? colours[1] : c
+                            layer.stroke(path, with: .linearGradient(
+                                Gradient(colors: [g.opacity(0), g.opacity(alpha * (light ? 0.35 : 0.6))]),
+                                startPoint: t, endPoint: h),
+                                         style: StrokeStyle(lineWidth: width * (hot ? 7 : 4.5), lineCap: .round))
+                        }
+                    }
+                    visit { path, t, h, c, alpha, width, _ in
+                        gc.stroke(path, with: .linearGradient(
+                            Gradient(colors: [c.opacity(0), c.opacity(alpha)]), startPoint: t, endPoint: h),
+                                  style: StrokeStyle(lineWidth: width, lineCap: .round))
+                    }
+                }
 
                 // (2) Intake: motes of the backdrop's light stream into the icon, speeding up,
                 // their smear lengthening with speed, gone as they arrive.
@@ -2405,7 +2693,7 @@ struct WarpTunnel: View {
                         let t = CGPoint(x: center.x + dx * tail, y: center.y + dy * tail)
                         var path = Path(); path.move(to: t); path.addLine(to: h)
                         let a = min(p * 4, 1) * (1 - q) * 0.8
-                        let c = Self.palette[m.colour]
+                        let c = (light ? Self.lightPalette : Self.palette)[m.colour]
                         gc.stroke(path, with: .linearGradient(
                             Gradient(colors: [c.opacity(0), c.opacity(a)]), startPoint: t, endPoint: h),
                                   style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
@@ -2414,89 +2702,36 @@ struct WarpTunnel: View {
 
                 // (1)+(4) Stars hang still, then stretch into streaks at the jump; the camera
                 // speeds up and brakes (velocity ∝ 1 − cos), and the smear follows the speed.
+                gc.blendMode = light ? .normal : .plusLighter    // light on the dark field
                 if e >= Self.starsFrom {
                     let u = min(max((e - Self.jump) / (Self.end - Self.jump), 0), 1)
                     let travel = 2.2 * (u - sin(2 * .pi * u) / (2 * .pi))
                     let speed = (1 - cos(2 * .pi * u)) / 2       // 0 … 1 … 0
                     let blur = 0.004 + 1.25 * speed
                     let starIn = min((e - Self.starsFrom) / 0.06, 1)
+                    // P1-230: a front runs out of the point; streaks show only behind it.
+                    let reveal = reach * 1.1 * CGFloat(Self.smoothstep((e - Self.jump) / 0.3))
 
-                    for s in Self.streaks {
-                        let z = s.z0 - travel * s.speed
-                        guard z > 0.06 else { continue }           // passed the camera
-                        let head = focal * s.lateral / z
-                        let tail = head / (1 + blur)
-                        guard tail < reach * 1.05 else { continue }
-                        let dx = cos(s.angle), dy = sin(s.angle)
-                        let tailPt = CGPoint(x: center.x + dx * tail, y: center.y + dy * tail)
-                        let headPt = CGPoint(x: center.x + dx * head, y: center.y + dy * head)
-                        var path = Path()
-                        path.move(to: tailPt)
-                        path.addLine(to: headPt)
-                        // Bright at the head, fading to nothing at the tail: a smear, not a rod.
-                        func smear(_ c: Color, _ a: Double) -> GraphicsContext.Shading {
-                            .linearGradient(Gradient(stops: [.init(color: c.opacity(0), location: 0),
-                                                             .init(color: c.opacity(a * 0.55), location: 0.6),
-                                                             .init(color: c.opacity(a), location: 1)]),
-                                            startPoint: tailPt, endPoint: headPt)
-                        }
-                        let near = min(1.3 / z, 1)                  // far streaks stay dim and thin
-                        let alpha = starIn * fadeOut * near
-                        let width = min(0.5 + 1.1 / z, 3.2)
-                        let colour = Self.palette[s.colour]
-                        if s.hot {
-                            gc.stroke(path, with: smear(colour, 0.28 * alpha),
-                                      style: StrokeStyle(lineWidth: width * 5, lineCap: .round))
-                            gc.stroke(path, with: smear(colour, 0.55 * alpha),
-                                      style: StrokeStyle(lineWidth: width * 2.2, lineCap: .round))
-                            gc.stroke(path, with: smear(Color.white, 0.9 * alpha),
-                                      style: StrokeStyle(lineWidth: width * 0.9, lineCap: .round))
-                        } else {
-                            gc.stroke(path, with: smear(colour, 0.85 * alpha),
-                                      style: StrokeStyle(lineWidth: width, lineCap: .round))
-                        }
-                    }
+                    Self.drawStreaks(&gc, center: center, reach: reach, focal: focal,
+                                     travel: travel, blur: blur, alpha: starIn * fadeOut, inward: false,
+                                     colours: light ? Self.lightPalette : Self.palette, light: light,
+                                     reveal: reveal)
+                }
+                // P1-230: the hand-off itself, a flash where the icon became a point.
+                let flash = e - Self.jump
+                if flash > -0.06 && flash < 0.35 {
+                    let k = flash < 0 ? (flash + 0.06) / 0.06 : exp(-9 * flash)
+                    let c = light ? Self.lightPalette[1] : Color.white
+                    let r = reach * (0.06 + 0.25 * CGFloat(max(flash, 0)))
+                    gc.fill(Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: 2 * r, height: 2 * r)),
+                            with: .radialGradient(Gradient(colors: [c.opacity(0.9 * k), (light ? c : Self.palette[1]).opacity(0.35 * k), .clear]),
+                                                  center: center, startRadius: 0, endRadius: r))
                 }
 
-                // (3) The jump: a flash and a thin shockwave ring from the collapsed icon.
-                let j = e - Self.jump
-                if j >= 0, j < 0.28 {
-                    let f = max(0, 1 - j / 0.18)
-                    if f > 0 {
-                        let r = 30 + 320 * (j / 0.18)
-                        gc.fill(Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: 2 * r, height: 2 * r)),
-                                with: .radialGradient(Gradient(colors: [Color.white.opacity(0.95 * f),
-                                                                        BackdropMood.connected.primaryGlow.opacity(0.55 * f),
-                                                                        .clear]),
-                                                      center: center, startRadius: 0, endRadius: r))
-                    }
-                    let k = j / 0.28
-                    let ring = 1 - (1 - k) * (1 - k) * (1 - k)      // easeOut
-                    let rr = 20 + ring * reach * 0.75
-                    gc.stroke(Path(ellipseIn: CGRect(x: center.x - rr, y: center.y - rr, width: 2 * rr, height: 2 * rr)),
-                              with: .color(Self.palette[0].opacity(0.7 * (1 - k))),
-                              lineWidth: 3.5 * (1 - k) + 0.5)
-                }
-
-                // Desktop motion blur: where the window was over the last ~80 ms, as soft
-                // translucent layers in a blurred pass, so it reads as a zoom smear, not outlines.
-                if e > Self.emergeFrom, e < Self.emergeFrom + Self.emergeLength {
-                    let now = Self.emergeScale(at: e)
-                    gc.drawLayer { layer in
-                        layer.addFilter(.blur(radius: 10 + 18 * now))
-                        for i in 1...10 {
-                            let sc = Self.emergeScale(at: e - Double(i) * 0.008)
-                            guard now - sc > 0.003 else { continue }
-                            let rect = CGRect(x: center.x - center.x * sc, y: center.y - center.y * sc,
-                                              width: size.width * sc, height: size.height * sc)
-                            let shape = Path(roundedRect: rect, cornerRadius: 160 * sc, style: .continuous)
-                            let a = 0.06 * (1 - Double(i) / 11)
-                            layer.fill(shape, with: .color(Self.palette[4].opacity(a)))
-                        }
-                    }
-                }
             }
         }
+        // Rendered on the GPU: the glow layers are full-screen blurs every frame.
+        .drawingGroup()
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -2506,8 +2741,35 @@ struct WarpTunnel: View {
 private extension View {
     /// When the warp starts, secondary content is drawn into the hero icon, farthest first.
     func departs(_ departing: Bool, toward target: CGPoint?, order: Int) -> some View {
-        modifier(SuckedIn(active: departing, target: target, delay: Double(order) * 0.03))
+        modifier(SuckedIn(active: departing, target: target, delay: Double(order) * 0.06))
     }
+}
+
+/// Rack focus while Connected is read (P1-186): as the warp lines gather, the cards and
+/// buttons slip out of focus and back a little, leaving the icon and its title sharp.
+extension EnvironmentValues {
+    @Entry var wdFocusPull = false
+    /// Leaving (P1-228): when the status screen's contents come out of the hero icon.
+    @Entry var wdEmergeAt: Date? = nil
+}
+
+/// Keyframes for a status element coming out of the hero point (P1-228): hidden until
+/// `at + delay`, then out on the hard spring. 0 is at the point, 1 at rest.
+private func emergeTrack(at: Date?, delay: Double) -> KeyframeTrack<Double, Double, some KeyframeTrackContent<Double>> {
+    KeyframeTrack {
+        if let at {
+            let wait = max(at.timeIntervalSinceNow + delay, 0)
+            LinearKeyframe(0.0, duration: 0.001)
+            LinearKeyframe(0.0, duration: max(wait, 0.001))
+            SpringKeyframe(1.0, duration: 0.9, spring: Motion.emergeSpring)
+        } else {
+            LinearKeyframe(1.0, duration: 0.001)
+        }
+    }
+}
+
+private final class RestFrame {
+    var frame: CGRect = .zero
 }
 
 /// Shrinks a view toward a point outside it, which pulls it into that point as it goes.
@@ -2515,21 +2777,51 @@ private struct SuckedIn: ViewModifier {
     let active: Bool
     let target: CGPoint?
     let delay: Double
-    @State private var frame: CGRect = .zero
+    /// Where the view sits at rest. A plain reference, not view state: it is only read when
+    /// the warp starts, and storing it as state re-ran this body every frame the screen moved
+    /// (it pinned the main thread during the gathering lines, P1-187).
+    @State private var rest = RestFrame()
+    @Environment(\.wdFocusPull) private var focusPull
+    @Environment(\.wdEmergeAt) private var emergeAt
 
     func body(content: Content) -> some View {
+        // Depth from the hero: the farther from the icon (lower order), the softer.
+        let depth = delay <= 0.06 ? 1.0 : delay <= 0.12 ? 0.35 : 0
+        let pulled = focusPull && !active ? depth : 0
+        let content = content
+            .blur(radius: 5 * pulled)
+            .opacity(1 - 0.4 * pulled)
+            .scaleEffect(1 - 0.025 * pulled)
+            .animation(.timingCurve(0.45, 0, 0.25, 1, duration: 1.0), value: focusPull)
         let anchor: UnitPoint = {
+            let frame = rest.frame
             guard let t = target, frame.width > 0, frame.height > 0 else { return .center }
             return UnitPoint(x: (t.x - frame.minX) / frame.width, y: (t.y - frame.minY) / frame.height)
         }()
         content
             // Measured only at rest: re-measuring while shrinking feeds back into the anchor and
             // never settles.
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { if !active { frame = $0 } }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { new in
+                if !active && emergeAt == nil { rest.frame = new }
+            }
+            // Leaving (P1-228): out of the hero point, the reverse of being drawn in: nearest
+            // first (the order runs the other way), on the hard spring.
+            .keyframeAnimator(initialValue: 1.0, trigger: emergeAt) { view, p in
+                let q = min(max(p, 0), 1)
+                return view.scaleEffect(0.04 + 0.96 * p, anchor: anchor)
+                    .blur(radius: 4 * (1 - q))
+                    .opacity(min(q * 3, 1))
+            } keyframes: { _ in
+                emergeTrack(at: emergeAt, delay: 0.08 + (0.24 - delay))
+            }
             .scaleEffect(active ? 0.04 : 1, anchor: anchor)
+            // The scale never animates back: growing back while measured moves the anchor every
+            // frame, which moves the view again, and never settles (it pinned the CPU, P1-187).
+            .animation(active ? .easeIn(duration: 0.42 / WarpTunnel.pace).delay(delay * 0.66 / WarpTunnel.pace) : nil, value: active)
             .blur(radius: active ? 4 : 0)
             .opacity(active ? 0 : 1)
-            .animation(active ? .easeIn(duration: 0.3).delay(delay) : nil, value: active)
+            // Back in place after an interrupted warp (P1-187): it fades back in, never pops.
+            .animation(active ? .easeIn(duration: 0.42 / WarpTunnel.pace).delay(delay * 0.66 / WarpTunnel.pace) : .easeOut(duration: 0.4), value: active)
     }
 }
 
@@ -2537,19 +2829,522 @@ private struct SuckedIn: ViewModifier {
 /// to a bright point.
 private struct HeroIconDeparture: ViewModifier {
     let departing: Bool
+    @Environment(\.wdEmergeAt) private var emergeAt
 
     func body(content: Content) -> some View {
         content
+            // Leaving (P1-228): the reverse of its collapse. It pops out of the point the desktop
+            // went into, bright at first, and lands on the hard spring.
+            .keyframeAnimator(initialValue: 1.0, trigger: emergeAt) { view, p in
+                view.scaleEffect(max(p, 0)).brightness(0.5 * (1 - min(max(p, 0), 1)))
+                    .opacity(min(max(p, 0) * 4, 1))
+            } keyframes: { _ in
+                emergeTrack(at: emergeAt, delay: 0)
+            }
             .keyframeAnimator(initialValue: 1.0, trigger: departing) { view, scale in
                 view.scaleEffect(scale).brightness((1 - scale) * 0.5)
             } keyframes: { _ in
                 KeyframeTrack {
-                    LinearKeyframe(1.0, duration: departing ? 0.1 : 0.001)
-                    CubicKeyframe(departing ? 0.85 : 1.0, duration: departing ? 0.12 : 0.001)
-                    CubicKeyframe(departing ? 0.0 : 1.0, duration: departing ? 0.18 : 0.001)
+                    if departing {
+                        // In step with the warp's jump (P1-191: 1.4× faster). P1-230: it becomes
+                        // a point exactly at `WarpTunnel.jump` (0.18 + 0.2 + 0.22 = 0.6), where the
+                        // stars burst out of it; it ended 0.14 later than the jump before.
+                        LinearKeyframe(1.0, duration: 0.18 / WarpTunnel.pace)
+                        CubicKeyframe(0.85, duration: 0.2 / WarpTunnel.pace)
+                        CubicKeyframe(0.0, duration: 0.22 / WarpTunnel.pace)
+                    } else {
+                        // Returning after an interrupted warp (P1-187): springs back.
+                        SpringKeyframe(1.0, duration: 0.5, spring: .smooth(duration: 0.45))
+                    }
                 }
             }
             .opacity(departing ? 0 : 1)
-            .animation(departing ? .linear(duration: 0.04).delay(0.38) : nil, value: departing)
+            .animation(departing ? .linear(duration: 0.04).delay((WarpTunnel.jump - 0.03) / WarpTunnel.pace) : .easeOut(duration: 0.25), value: departing)
+    }
+}
+
+
+// Cinematic text swap for the status screen (P1-210, owner: the three status texts slid and
+// looked generic; "agar lebih sinematik"). The old text and the new one share one place, so
+// nothing slides. The old one rises and dissolves into a blur, letter by letter. The new one
+// settles out of a blur, letter by letter, a moment later. Reduce Motion gets a plain cross-fade.
+
+/// Draws a text glyph by glyph like a departures board (P1-210). `progress` runs 0 → 1 over
+/// the whole swap. A leaving text rolls up out of its slot first, letter by letter. An arriving
+/// text follows a beat later, rolling up from below and settling with a little spring
+/// (owner: "text yang lama harusnya naik dulu dan digantikan text baru... kasih efek pegas juga").
+@available(iOS 18.0, *)
+struct CineGlyphRenderer: TextRenderer, Animatable {
+    var progress: Double
+    var leaving: Bool
+    /// Letter by letter from the left; off, the whole text moves as one line.
+    var stagger: Bool = true
+
+    var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    /// Damped spring from 0 to 1 with one overshoot of about 15 %.
+    static func spring(_ p: Double) -> Double {
+        1 - exp(-5.2 * p) * cos(2 * .pi * 1.35 * p)
+    }
+
+    func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
+        var slices: [Text.Layout.RunSlice] = []
+        for line in layout { for run in line { for slice in run { slices.append(slice) } } }
+        let n = Double(max(slices.count, 1))
+        let spread = stagger ? min(0.22, 0.012 * n) : 0   // the wave across the letters
+        let slot = layout.first.map { $0.typographicBounds.rect.height } ?? 20
+        for (i, slice) in slices.enumerated() {
+            let order = Double(i) / n
+            var c = ctx
+            if leaving {
+                // Out first: 0 … 0.45 of the swap, accelerating upwards.
+                let start = order * spread
+                let p = min(max((progress - start) / 0.23, 0), 1)
+                guard p < 0.999 else { continue }
+                c.opacity = 1 - p * p
+                if p > 0 { c.addFilter(.blur(radius: p * 2)) }
+                c.translateBy(x: 0, y: -slot * p * p)
+            } else {
+                // In a beat later: 0.28 … 1, from below, with a spring.
+                let start = 0.28 + order * spread
+                let p = min(max((progress - start) / (1 - 0.28 - spread), 0), 1)
+                guard p > 0.001 else { continue }
+                let y = p >= 1 ? 0 : slot * (1 - Self.spring(p))
+                c.opacity = min(1, p * 4)
+                if p < 0.2 { c.addFilter(.blur(radius: (0.2 - p) * 10)) }
+                c.translateBy(x: 0, y: y)
+            }
+            c.draw(slice)
+        }
+    }
+}
+
+/// The swap itself: glyph by glyph for text, a blur dissolve for anything else.
+struct CineSwapTransition: Transition {
+    var glyphs: Bool
+    var reduceMotion: Bool
+
+    @ViewBuilder
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        let shown = phase.isIdentity
+        if reduceMotion {
+            content.opacity(shown ? 1 : 0)
+        } else if glyphs, #available(iOS 18.0, *) {
+            content.textRenderer(CineGlyphRenderer(progress: shown ? 1 : 0, leaving: false))
+        } else {
+            content
+                .opacity(shown ? 1 : 0)
+                .offset(y: shown ? 0 : (phase == .didDisappear ? -18 : 18))
+        }
+    }
+}
+
+extension View {
+    /// Replaces this view in place when `key` changes, with the cinematic swap.
+    /// `delay` staggers title, subtitle and pill so the line of text reads as one wave.
+    /// The old view leaves first (`leave` seconds); the new one starts as it is nearly gone, so the
+    /// two never sit on top of each other.
+    func cineSwap<K: Hashable>(_ key: K, glyphs: Bool = true, delay: Double = 0, leave: Double = 0.5,
+                               arrive: Double = 0.8,
+                               alignment: Alignment = .center, reduceMotion: Bool) -> some View {
+        ZStack(alignment: alignment) {
+            self
+                .id(key)
+                .transition(AnyTransition.asymmetric(
+                    insertion: AnyTransition(CineSwapTransition(glyphs: glyphs, reduceMotion: reduceMotion))
+                        .animation(reduceMotion ? .easeOut(duration: 0.25)
+                                   : .spring(duration: arrive, bounce: 0.35).delay(leave * 0.6 + delay)),
+                    removal: AnyTransition(CineSwapTransition(glyphs: glyphs, reduceMotion: reduceMotion))
+                        .animation(reduceMotion ? .easeIn(duration: 0.2)
+                                   : .easeIn(duration: leave).delay(delay))))
+        }
+        // The slot the letters roll through: nothing shows above or below it.
+        .mask(Rectangle().padding(.horizontal, -600).padding(.vertical, -2))
+        .animation(.default, value: key)
+    }
+}
+
+/// A text that changes like a departures board (P1-210 to P1-212). The letters cycle through
+/// random letters and settle on the new text from left to right, as on an airport board. Owner: a
+/// new message ("Starting…" → "Ready to Connect" → "Connecting to …") changes as one whole line,
+/// but when only a word ending changes ("Connecting to …" → "Connected to …") only those letters
+/// cycle, and the rest of the line slides to its new place. With `scramble` off (a supporting
+/// line under a board title), the text only fades and rises into place.
+struct RollingText<Label: View>: View {
+    let text: String
+    var delay: Double = 0
+    var duration: Double = 0.6
+    var alignment: Alignment = .center
+    /// Cycle only the letters that changed when most of the text stays (one-line texts only).
+    var partial: Bool = false
+    /// The board effect; off, a quiet fade for supporting text.
+    var scramble: Bool = true
+    /// Cut the cycling letters at the text's own edges (text inside a capsule, such as the pill).
+    var clipsToSlot: Bool = false
+    @ViewBuilder let label: (Text) -> Label
+
+    struct Segment: Equatable {
+        var old: String?
+        var new: String
+        var changed: Bool
+    }
+
+    /// How long a settled letter takes to land (its small drop, its light coming up).
+    static var landing: Double { 0.24 }
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var current: String?
+    @State private var segments: [Segment] = []
+    @State private var showNew = true
+    @State private var rolling = false
+    @State private var startedAt = Date.distantPast
+    @State private var generation = 0
+
+    private var shownSegments: [Segment] {
+        // Until the first swap, the text this view first appeared with. The new `text` is only
+        // shown through `swap`, never straight from the parent's (cross-fading) transaction.
+        segments.isEmpty ? [Segment(old: nil, new: current ?? text, changed: true)] : segments
+    }
+
+    var body: some View {
+        Group {
+            if !scramble {
+                let shown = current ?? text
+                ZStack(alignment: alignment) {
+                    label(Text(verbatim: shown))
+                        .id(shown)
+                        // The old line is gone before the new one rises in: they never overlap.
+                        .transition(.asymmetric(
+                            insertion: .opacity.combined(with: .offset(y: 6))
+                                .animation(.smooth(duration: 0.45).delay(delay + 0.18)),
+                            removal: .opacity.animation(.easeOut(duration: 0.16).delay(delay))))
+                }
+            } else {
+                let segs = shownSegments
+                if segs.count == 1 {
+                    segmentView(segs[0], inLine: false)
+                } else {
+                    HStack(spacing: 0) {
+                        ForEach(Array(segs.enumerated()), id: \.offset) { _, seg in
+                            segmentView(seg, inLine: true)
+                        }
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text)
+        // The status screen animates when its headline changes; that must not cross-fade the
+        // letters here, which change on their own clock.
+        .animation(nil, value: text)
+        .onAppear { if current == nil { current = text } }
+        .onChange(of: text) { old, new in swap(from: old, to: new) }
+    }
+
+    @ViewBuilder
+    private func segmentView(_ seg: Segment, inLine: Bool) -> some View {
+        if !seg.changed {
+            label(Text(verbatim: seg.new)).fixedSize()
+        } else {
+            // Settled letters are anchored on the left, so each one lands exactly where it stays.
+            let anchor: Alignment = inLine ? .leading
+                : Alignment(horizontal: partial ? .leading : alignment.horizontal, vertical: alignment.vertical)
+            // An invisible copy holds the space. In a line, its width eases from the old text to
+            // the new one, so the letters after it slide to their new place.
+            Group {
+                if inLine {
+                    label(Text(verbatim: showNew ? seg.new : (seg.old ?? seg.new))).fixedSize()
+                } else {
+                    // A one-line text keeps the new text's width, so its letters settle in place.
+                    // Wrapped text keeps room for the old one too, so it never wraps short.
+                    ZStack(alignment: alignment) {
+                        if partial {
+                            // A one-line text eases its width from the old text to the new one while
+                            // everything cycles, so the line (and a capsule around it) never jumps.
+                            label(Text(verbatim: showNew ? seg.new : (seg.old ?? seg.new)))
+                        } else {
+                            if rolling, let old = seg.old { label(Text(verbatim: old)) }
+                            label(Text(verbatim: seg.new))
+                        }
+                    }
+                }
+            }
+            .hidden()
+            .overlay(alignment: inLine ? .leading : alignment) {
+                if rolling, !reduceMotion {
+                    TimelineView(.animation) { timeline in
+                        let t = timeline.date.timeIntervalSince(startedAt)
+                        Group {
+                            if t < 0 {
+                                label(Text(verbatim: seg.old ?? seg.new))
+                            } else {
+                                boardFace(seg.new, at: t,
+                                          from: (inLine || partial) ? seg.old.map { Self.letterCount($0) } : nil)
+                            }
+                        }
+                        .fixedSize(horizontal: inLine || partial, vertical: false)
+                        // `minWidth: 0` keeps the frame at the slot's width when the cycling text is
+                        // wider. A whole line overflows on the right, so it never re-centres; before
+                        // it starts, the old text keeps its own (centred) place. A changed run inside
+                        // a line ("ing" → "ed") is a slot of its own: its cycling letters sit in the
+                        // middle of it and are cut at its edges, so they neither cover the next word
+                        // nor leave a gap before it.
+                        .frame(minWidth: 0, maxWidth: .infinity,
+                               alignment: inLine ? .center : (t < 0 ? alignment : anchor))
+                        .mask(Rectangle().padding(.horizontal, (inLine || clipsToSlot) ? 0 : -600).padding(.vertical, -12))
+                    }
+                } else {
+                    label(Text(verbatim: seg.new))
+                        .fixedSize(horizontal: inLine, vertical: false)
+                        .frame(maxWidth: inLine ? nil : .infinity, alignment: anchor)
+                }
+            }
+        }
+    }
+
+    private func swap(from previous: String, to new: String) {
+        let oldText = current ?? previous
+        guard oldText != new else { return }
+        generation += 1
+        let mine = generation
+        var still = Transaction()
+        still.disablesAnimations = true
+        if !scramble {
+            withAnimation(.easeInOut(duration: 0.25)) { current = new }
+            return
+        }
+        withTransaction(still) {
+            segments = (partial && !reduceMotion) ? Self.diff(oldText, new)
+                                                  : [Segment(old: oldText, new: new, changed: true)]
+            current = new
+            showNew = reduceMotion
+            rolling = !reduceMotion
+            startedAt = Date().addingTimeInterval(delay)
+        }
+        guard !reduceMotion else { return }
+        // The line makes room while everything still cycles, so no gap opens in it.
+        DispatchQueue.main.async {
+            guard mine == generation else { return }
+            withAnimation(.easeInOut(duration: duration * 0.35).delay(delay)) { showNew = true }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay + duration + Self.landing + 0.05) {
+            guard mine == generation else { return }
+            withTransaction(still) { rolling = false }
+        }
+    }
+
+    static func letterCount(_ s: String) -> Int { s.filter { $0.isLetter || $0.isNumber }.count }
+
+    /// When letter `i` of `n` settles. The first 35 % of the time everything cycles; then the
+    /// letters settle from the left, further apart towards the end, like a board running down.
+    static func settleTime(_ i: Int, of n: Int, duration: Double) -> Double {
+        duration * (0.35 + 0.65 * pow(Double(i + 1) / Double(max(n, 1)), 1.5))
+    }
+
+    /// The board mid-change. Letters not yet settled show a random letter of the same kind
+    /// (capital, small, digit) at low opacity; each slows down before it stops. Settled letters
+    /// come up to full strength with a small drop as they land. Spaces and punctuation stay put.
+    /// How the board text is drawn. iOS 18 marks letters for `BoardRenderer`. iOS 17 has no
+    /// renderer, so it stacks two copies with the same layout: one shows only the cycling letters
+    /// (drawn faint), the other only the settled ones; the landing drop is a baseline offset.
+    enum BoardMode { case attributes, faint, solid }
+
+    static func boardText(_ text: String, at t: Double, duration: Double, seed: Int,
+                          mode: BoardMode = .attributes, startCount: Int? = nil) -> Text {
+        var chars = Array(text)
+        // A changed run inside a line ("ing" → "ed") starts with as many cycling letters as the
+        // old run had and drops to the new count while everything still cycles, so no gap opens
+        // between it and the rest of the line.
+        let cycleEnd = duration * 0.35
+        // A whole line does the same: its letters grow or shrink with the width.
+        if let from = startCount, t < cycleEnd {
+            let letters = letterCount(text)
+            let n = Int((Double(from) + Double(letters - from) * (t / cycleEnd)).rounded())
+            if n > letters {
+                chars += Array(repeating: Character("x"), count: n - letters)
+            } else if n < letters {
+                // Keep the first n letters (and the spaces and marks among them).
+                var kept = 0
+                chars = Array(chars.prefix { c in
+                    guard c.isLetter || c.isNumber else { return true }
+                    kept += 1
+                    return kept <= n
+                })
+            }
+        }
+        var out = Text(verbatim: "")
+        var plain = ""
+        func flush() {
+            guard !plain.isEmpty else { return }
+            let run = Text(verbatim: plain)
+            out = out + (mode == .faint ? run.foregroundStyle(Color.clear) : run)
+            plain = ""
+        }
+        for (i, c) in chars.enumerated() {
+            let settle = settleTime(i, of: chars.count, duration: duration)
+            let age = t - settle
+            guard c.isLetter || c.isNumber, age < landing else { plain.append(c); continue }
+            flush()
+            if age >= 0 {
+                out = out + landed(Text(verbatim: String(c)), age: age, mode: mode)
+            } else {
+                // Changes every ~30 ms at first, slowing to ~100 ms just before it stops.
+                let u = min(max(t / settle, 0), 1)
+                let tick = Int(settle / 0.06 * (1 - (1 - u) * (1 - u)))
+                out = out + cycling(Text(verbatim: String(randomLetter(like: c, i, tick, seed))), mode: mode)
+            }
+        }
+        flush()
+        return out
+    }
+
+    /// The landing drop, in points: down 1.8 pt and back over `landing` seconds.
+    static func drop(_ age: Double) -> Double {
+        let k = min(max(age / landing, 0), 1)
+        return 1.8 * sin(.pi * k) * (1 - k * 0.5)
+    }
+
+    private static func cycling(_ t: Text, mode: BoardMode) -> Text {
+        switch mode {
+        case .attributes:
+            if #available(iOS 18.0, *) { return t.customAttribute(BoardCycling()) }
+            return t
+        case .faint: return t
+        case .solid: return t.foregroundStyle(Color.clear)
+        }
+    }
+
+    private static func landed(_ t: Text, age: Double, mode: BoardMode) -> Text {
+        switch mode {
+        case .attributes:
+            if #available(iOS 18.0, *) { return t.customAttribute(BoardLanding(age: age)) }
+            return t
+        case .faint: return t.foregroundStyle(Color.clear).baselineOffset(-drop(age))
+        case .solid: return t.baselineOffset(-drop(age))
+        }
+    }
+
+    /// The simulator can force the iOS 17 drawing with `-wdBoardLegacy`, to check it.
+    private static var forceLegacy: Bool {
+        #if targetEnvironment(simulator)
+        ProcessInfo.processInfo.arguments.contains("-wdBoardLegacy")
+        #else
+        false
+        #endif
+    }
+
+    @ViewBuilder
+    private func boardFace(_ s: String, at t: Double, from: Int? = nil) -> some View {
+        if #available(iOS 18.0, *), !Self.forceLegacy {
+            label(Self.boardText(s, at: t, duration: duration, seed: generation, startCount: from))
+                .textRenderer(BoardRenderer())
+        } else {
+            legacyBoardFace(s, at: t, from: from)
+        }
+    }
+
+    private func legacyBoardFace(_ s: String, at t: Double, from: Int?) -> some View {
+        ZStack(alignment: .topLeading) {
+            label(Self.boardText(s, at: t, duration: duration, seed: generation, mode: .faint, startCount: from))
+                .opacity(0.38)
+            label(Self.boardText(s, at: t, duration: duration, seed: generation, mode: .solid, startCount: from))
+        }
+    }
+
+    private static func randomLetter(like c: Character, _ i: Int, _ tick: Int, _ seed: Int) -> Character {
+        var h = UInt64(truncatingIfNeeded: i &* 7919 &+ tick &* 104_729 &+ seed &* 15_485_863)
+        h = (h ^ (h >> 13)) &* 0x5bd1e995
+        h ^= h >> 15
+        let pool: [Character] = c.isNumber ? digits : (c.isUppercase ? capitals : smalls)
+        return pool[Int(h % UInt64(pool.count))]
+    }
+
+    // Letters of even height and middling width: no descenders (g, p, q, y), so the line stays
+    // calm while it cycles.
+    private static var capitals: [Character] { Array("ABCDEHKMNORSUVXZ") }
+    private static var smalls: [Character] { Array("acemnorsuvxz") }
+    private static var digits: [Character] { Array("0123456789") }
+
+    /// Splits the change into kept and changed runs (a character LCS). Falls back to one whole
+    /// change when less than half the text stays, or when only scraps would stay.
+    static func diff(_ a: String, _ b: String) -> [Segment] {
+        let x = Array(a), y = Array(b)
+        let whole = [Segment(old: a, new: b, changed: true)]
+        guard !x.isEmpty, !y.isEmpty, x.count * y.count < 20_000 else { return whole }
+        var dp = Array(repeating: Array(repeating: 0, count: y.count + 1), count: x.count + 1)
+        for i in stride(from: x.count - 1, through: 0, by: -1) {
+            for j in stride(from: y.count - 1, through: 0, by: -1) {
+                dp[i][j] = x[i] == y[j] ? dp[i + 1][j + 1] + 1 : max(dp[i + 1][j], dp[i][j + 1])
+            }
+        }
+        // Walk the table into runs.
+        var segs: [Segment] = []
+        var keep = "", oldRun = "", newRun = ""
+        func flushChange() {
+            if !oldRun.isEmpty || !newRun.isEmpty {
+                segs.append(Segment(old: oldRun, new: newRun, changed: true))
+                oldRun = ""; newRun = ""
+            }
+        }
+        func flushKeep() {
+            if !keep.isEmpty { segs.append(Segment(old: keep, new: keep, changed: false)); keep = "" }
+        }
+        var i = 0, j = 0
+        while i < x.count || j < y.count {
+            if i < x.count, j < y.count, x[i] == y[j] {
+                flushChange(); keep.append(x[i]); i += 1; j += 1
+            } else if j < y.count, i == x.count || dp[i][j + 1] >= dp[i + 1][j] {
+                flushKeep(); newRun.append(y[j]); j += 1
+            } else {
+                flushKeep(); oldRun.append(x[i]); i += 1
+            }
+        }
+        flushKeep(); flushChange()
+        // Scraps (a kept run under 3 letters between changes) join the change around them.
+        var merged: [Segment] = []
+        for seg in segs {
+            if let last = merged.last, last.changed, (seg.changed || seg.new.count < 3) {
+                merged[merged.count - 1].old = (last.old ?? "") + (seg.old ?? "")
+                merged[merged.count - 1].new = last.new + seg.new
+            } else if !seg.changed, seg.new.count < 3, merged.isEmpty {
+                merged.append(Segment(old: seg.old, new: seg.new, changed: true))
+            } else {
+                merged.append(seg)
+            }
+        }
+        let kept = merged.filter { !$0.changed }.reduce(0) { $0 + $1.new.count }
+        guard Double(kept) >= 0.5 * Double(max(x.count, y.count)) else { return whole }
+        return merged
+    }
+}
+
+/// A board letter still cycling: drawn faint until it settles (P1-212).
+@available(iOS 18.0, *)
+struct BoardCycling: TextAttribute {}
+
+/// A board letter that has just settled, `age` seconds ago.
+@available(iOS 18.0, *)
+struct BoardLanding: TextAttribute { var age: Double }
+
+/// Draws the departures board: cycling letters at 38 % opacity; a settled letter comes up to full
+/// strength in 70 ms and drops 1.8 pt, springing back, like a flap falling into place.
+@available(iOS 18.0, *)
+struct BoardRenderer: TextRenderer {
+    func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
+        for line in layout {
+            for run in line {
+                var c = ctx
+                if run[BoardCycling.self] != nil {
+                    c.opacity = 0.38
+                } else if let land = run[BoardLanding.self] {
+                    c.opacity = 0.38 + 0.62 * min(1, land.age / 0.07)
+                    c.translateBy(x: 0, y: RollingText<EmptyView>.drop(land.age))
+                }
+                c.draw(run)
+            }
+        }
     }
 }

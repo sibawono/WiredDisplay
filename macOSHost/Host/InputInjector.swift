@@ -501,6 +501,7 @@ final class InputInjector: @unchecked Sendable {
     }
 
     private func key(_ usage: UInt16, down: Bool) {
+        if let media = Self.mediaKey(forUsage: usage) { return postMediaKey(media, down: down) }
         guard let virtualKey = KeyMap.virtualKey(forUsage: usage) else { return }
         keysSinceLog += 1
         if keysSinceLog == 1 || keysSinceLog % 200 == 0 { Log.info("INPUT keyboard events: \(keysSinceLog)") }
@@ -524,6 +525,28 @@ final class InputInjector: @unchecked Sendable {
         } else if usage == repeatUsage {
             stopRepeat() // releasing an earlier key leaves the newest one repeating
         }
+    }
+
+    /// HID keyboard-page Mute, Volume Up and Volume Down (P1-221) as NX_KEYTYPE_* media keys.
+    private static func mediaKey(forUsage usage: UInt16) -> Int? {
+        switch usage {
+        case 0x80: return 0 // NX_KEYTYPE_SOUND_UP
+        case 0x81: return 1 // NX_KEYTYPE_SOUND_DOWN
+        case 0x7F: return 7 // NX_KEYTYPE_MUTE
+        default: return nil
+        }
+    }
+
+    /// Posts a media key as the Mac's own keyboard does (an NSSystemDefined aux-button event), so
+    /// macOS changes the volume in its own steps and shows its volume indicator (P1-221).
+    private func postMediaKey(_ nxKey: Int, down: Bool) {
+        let state = down ? 0xA : 0xB
+        guard let event = NSEvent.otherEvent(with: .systemDefined, location: .zero,
+                                             modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(state << 8)),
+                                             timestamp: 0, windowNumber: 0, context: nil, subtype: 8,
+                                             data1: (nxKey << 16) | (state << 8), data2: -1)
+        else { return }
+        event.cgEvent?.post(tap: .cghidEventTap)
     }
 
     private func postKey(_ virtualKey: UInt16, down: Bool, usage: UInt16, autorepeat: Bool = false) {

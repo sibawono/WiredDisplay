@@ -238,6 +238,8 @@ final class ClientSession: @unchecked Sendable {
     /// Local cursor (D-038), delivered on the main queue.
     var onCursor: (@MainActor @Sendable (Float, Float, Bool) -> Void)?
     var onCursorImage: (@MainActor @Sendable (CursorImage) -> Void)?
+    /// The Mac's volume and mute, whenever the Mac reports them (keeps the soft keyboard's mute key true).
+    var onMacVolume: (@MainActor @Sendable (Float, Bool) -> Void)?
     private var reportedBrightness: Float?
 
     /// The iPad rotated (D-039): the next hello carries the new shape, and a
@@ -617,7 +619,9 @@ final class ClientSession: @unchecked Sendable {
         } else {
             current.cancel()
         }
-        renderer.flush(removingImage: true)
+        // The last picture stays in the (soon hidden) video view so it can recede into the icon;
+        // the app clears it once that is done (`AppModel.clearVideoImage`, P1-178).
+        renderer.flush(removingImage: false)
         let wasStreaming = config != nil
         config = nil
         shownInWindow = 0
@@ -763,6 +767,7 @@ final class ClientSession: @unchecked Sendable {
                 ui { $0.qualityPreset = min(Int(raw), 2) }
             case .volume(let level, let muted):
                 ui { $0.macVolume = level; $0.macMuted = muted }
+                if let apply = onMacVolume { DispatchQueue.main.async { MainActor.assumeIsolated { apply(level, muted) } } }
             case .authChallenge(let requestID, let service, let username, let reason, let nonce):
                 if service == "lockscreen" || service == "admin" {
                     guard BiometricAuthKey.publicKey() != nil else {
