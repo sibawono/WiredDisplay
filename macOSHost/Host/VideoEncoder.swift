@@ -33,7 +33,7 @@ final class VideoEncoder: @unchecked Sendable {
     }
 
     /// One compression session plus the optional GPU conversion feeding it.
-    private struct Lane {
+    private struct Lane: @unchecked Sendable {
         let session: VTCompressionSession
         let transfer: VTPixelTransferSession?
         let pool: CVPixelBufferPool?
@@ -126,6 +126,15 @@ final class VideoEncoder: @unchecked Sendable {
     private let motion: Lane
     private let still: Lane?
     private let fps: Int
+    /// Maximum frames allowed in-flight inside VideoToolbox concurrently.
+    /// Apple Silicon Media Engine is internally pipelined: keeping 2-3 frames
+    /// in flight lets 120 Hz sustain full 120 fps even when single-frame encode
+    /// latency is ~9-10 ms, while still bounding latency tightly.
+    private let maxInFlightEncode: Int
+    /// Idle flush delay after the last HEVC frame submission so low-FPS typing
+    /// or clicks never sit in Apple Silicon's 1-frame lookahead buffer, while
+    /// continuous 60/120 Hz motion never blocks on CompleteFrames.
+    private let idleFlushDelay: Double
     private let onUnit: @Sendable (SampleBuffers.EncodedFrame, UInt64) -> Void
     private let invalidated = OSAllocatedUnfairLock(initialState: false)
     private let signposter = OSSignposter(subsystem: "com.wireddisplay.host", category: "encoder")
@@ -199,6 +208,8 @@ final class VideoEncoder: @unchecked Sendable {
          onUnit: @escaping @Sendable (SampleBuffers.EncodedFrame, UInt64) -> Void) throws {
         self.codec = codec
         self.fps = max(fps, 1)
+        self.maxInFlightEncode = 3
+        self.idleFlushDelay = EncoderRateLimits.hevcIdleFlushDelay(fps: self.fps)
         self.cursorInVideo = cursorInVideo
         self.wifi = wifi
         self.onUnit = onUnit
@@ -657,14 +668,22 @@ final class VideoEncoder: @unchecked Sendable {
     }
 
     /// Single-slot latest-wins handoff to `encodeQueue`: prevents unbounded queue buildup
-    /// when GPU conversion (~1.5 ms) outpaces VideoToolbox encoding (e.g. 4:4:4 keyframes or 120 Hz).
+    /// when GPU conversion (~1.5 ms) outpaces VideoToolbox encoding (e.g. 4:4:4 keyframes or 120 Hz),
+    /// while allowing up to `maxInFlightEncode` frames in VideoToolbox concurrently so Apple Silicon's
+    /// pipelined Media Engine sustains full 120 fps.
     private let encodeHandoffLock = NSLock()
     private var encodeRunning = false
+    private var inFlightEncode = 0
+    private var hevcEncodeSeq: UInt64 = 0
+    /// Monotonic timestamp (CLOCK_UPTIME_RAW) of the previous submission on `encodeQueue`.
+    /// Accessed exclusively on `encodeQueue` to distinguish continuous motion (< 25 ms gap)
+    /// from idle/typing bursts (>= 25 ms gap) without extra locking.
+    private var lastSubmitNanos: UInt64 = 0
     private var pendingEncode: PreparedFrame?
 
     private func enqueuePrepared(_ frame: PreparedFrame) {
         let shouldStart: Bool = encodeHandoffLock.withLock {
-            if encodeRunning {
+            if encodeRunning || inFlightEncode >= maxInFlightEncode {
                 var next = frame
                 if let replaced = pendingEncode {
                     next.job = next.job.forcing(replaced.job.force)
@@ -674,6 +693,7 @@ final class VideoEncoder: @unchecked Sendable {
                 return false
             }
             encodeRunning = true
+            inFlightEncode += 1
             return true
         }
         guard shouldStart else { return }
@@ -686,12 +706,51 @@ final class VideoEncoder: @unchecked Sendable {
             encodePrepared(item.job, pixelBuffer: item.pixelBuffer, presentationTime: item.presentationTime,
                            sourceAgeAtSubmit: item.sourceAgeAtSubmit, convertStart: item.convertStart, converted: item.converted)
             current = encodeHandoffLock.withLock {
-                if let next = pendingEncode {
+                if inFlightEncode < maxInFlightEncode, let next = pendingEncode {
                     pendingEncode = nil
+                    inFlightEncode += 1
                     return next
                 }
                 encodeRunning = false
                 return nil
+            }
+        }
+    }
+
+    private func releaseEncodeSlot() {
+        let next: PreparedFrame? = encodeHandoffLock.withLock {
+            inFlightEncode = max(0, inFlightEncode - 1)
+            guard !encodeRunning, inFlightEncode < maxInFlightEncode, let pending = pendingEncode else { return nil }
+            pendingEncode = nil
+            encodeRunning = true
+            inFlightEncode += 1
+            return pending
+        }
+        if let next {
+            encodeQueue.async { [weak self] in self?.drainEncodes(next) }
+        }
+    }
+
+    /// Flushes Apple Silicon's HEVC lookahead buffer only when a burst goes idle
+    /// and a frame is still held inside VideoToolbox. Continuous 60/120 Hz motion
+    /// supersedes the sequence number before the timer fires, so it never stalls.
+    private func scheduleIdleFlush(lane: Lane, sequence: UInt64) {
+        repeatQueue.asyncAfter(deadline: .now() + idleFlushDelay) { [weak self] in
+            guard let self, !self.invalidated.withLock({ $0 }) else { return }
+            let stillPending = self.encodeHandoffLock.withLock {
+                self.hevcEncodeSeq == sequence && self.inFlightEncode > 0
+            }
+            guard stillPending else { return }
+            self.encodeQueue.async { [weak self] in
+                guard let self, !self.invalidated.withLock({ $0 }) else { return }
+                let shouldFlush = self.encodeHandoffLock.withLock {
+                    self.hevcEncodeSeq == sequence && self.inFlightEncode > 0
+                }
+                guard shouldFlush else { return }
+                self.submitLock.lock()
+                defer { self.submitLock.unlock() }
+                guard !self.invalidated.withLock({ $0 }) else { return }
+                VTCompressionSessionCompleteFrames(lane.session, untilPresentationTimeStamp: .invalid)
             }
         }
     }
@@ -745,60 +804,81 @@ final class VideoEncoder: @unchecked Sendable {
 
     private func encodePrepared(_ job: Job, pixelBuffer: CVPixelBuffer, presentationTime: CMTime,
                                 sourceAgeAtSubmit: Double, convertStart: UInt64, converted: UInt64) {
-        submitLock.lock()
-        defer { submitLock.unlock() }
-        guard !invalidated.withLock({ $0 }), outputLock.withLock({ job.epoch == epoch }) else { return }
         let lane = job.lane
-        let frameEpoch = job.epoch
-        let frameProperties = job.force ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
-        let kind: VideoCodecKind = codec == .hevc ? .hevc : .h264
-        let onUnit = onUnit
-        let outputLock = outputLock
-        let stats = stats
-        let submitted = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-        let label = lane.label
-        let signposter = signposter
-        let signpostID = signposter.makeSignpostID()
-        let signpostState = signposter.beginInterval("encodeFrame", id: signpostID)
-        let status = VTCompressionSessionEncodeFrame(
-            lane.session, imageBuffer: pixelBuffer, presentationTimeStamp: presentationTime, duration: .invalid,
-            frameProperties: frameProperties, infoFlagsOut: nil) { [weak self] status, _, sample in
-                signposter.endInterval("encodeFrame", signpostState)
-                guard status == noErr, let sample else {
-                    if status != noErr { Log.warn("encode failed: \(status)") }
-                    return
-                }
-                do {
-                    let frame = try SampleBuffers.annexBPayload(from: sample, codec: kind)
-                    stats.encoded(label: label, nanos: clock_gettime_nsec_np(CLOCK_UPTIME_RAW) &- submitted,
-                                  bytes: frame.annexB.count)
-                    outputLock.lock()
-                    defer { outputLock.unlock() }
-                    guard self?.epoch == frameEpoch else { return } // superseded lane
-                    let sent = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-                    if FrameSampling.isSampled(sent), sourceAgeAtSubmit.isFinite {
-                        let toSendQueue = Double(sent &- convertStart) / 1e6
-                        Log.info(String(format: "frame host %llu: capture->sendQueue %.3f ms; capture->convert %.3f; convert %.3f; convert->submit %.3f; encode+pack %.3f",
-                                        sent, sourceAgeAtSubmit * 1000 + toSendQueue, sourceAgeAtSubmit * 1000,
-                                        Double(converted &- convertStart) / 1e6,
-                                        Double(submitted &- converted) / 1e6,
-                                        Double(sent &- submitted) / 1e6))
+        let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        let delta: UInt64? = lastSubmitNanos == 0 ? nil : (now &- lastSubmitNanos)
+        let pipelineAsync = codec == .hevc && EncoderRateLimits.shouldPipelineHEVC(sinceLastSubmitNanos: delta)
+        lastSubmitNanos = now
+        let submittedOK: Bool = {
+            submitLock.lock()
+            defer { submitLock.unlock() }
+            guard !invalidated.withLock({ $0 }), outputLock.withLock({ job.epoch == epoch }) else { return false }
+            let frameEpoch = job.epoch
+            let frameProperties = job.force ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
+            let kind: VideoCodecKind = codec == .hevc ? .hevc : .h264
+            let onUnit = onUnit
+            let outputLock = outputLock
+            let stats = stats
+            let submitted = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            let label = lane.label
+            let signposter = signposter
+            let signpostID = signposter.makeSignpostID()
+            let signpostState = signposter.beginInterval("encodeFrame", id: signpostID)
+            let status = VTCompressionSessionEncodeFrame(
+                lane.session, imageBuffer: pixelBuffer, presentationTimeStamp: presentationTime, duration: .invalid,
+                frameProperties: frameProperties, infoFlagsOut: nil) { [weak self] status, _, sample in
+                    defer { self?.releaseEncodeSlot() }
+                    signposter.endInterval("encodeFrame", signpostState)
+                    guard status == noErr, let sample else {
+                        if status != noErr { Log.warn("encode failed: \(status)") }
+                        return
                     }
-                    onUnit(frame, sent)
-                } catch {
-                    Log.warn("encoded sample not convertible: \(error)")
+                    do {
+                        let frame = try SampleBuffers.annexBPayload(from: sample, codec: kind)
+                        stats.encoded(label: label, nanos: clock_gettime_nsec_np(CLOCK_UPTIME_RAW) &- submitted,
+                                      bytes: frame.annexB.count)
+                        outputLock.lock()
+                        defer { outputLock.unlock() }
+                        guard self?.epoch == frameEpoch else { return } // superseded lane
+                        let sent = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+                        if FrameSampling.isSampled(sent), sourceAgeAtSubmit.isFinite {
+                            let toSendQueue = Double(sent &- convertStart) / 1e6
+                            Log.info(String(format: "frame host %llu: capture->sendQueue %.3f ms; capture->convert %.3f; convert %.3f; convert->submit %.3f; encode+pack %.3f",
+                                            sent, sourceAgeAtSubmit * 1000 + toSendQueue, sourceAgeAtSubmit * 1000,
+                                            Double(converted &- convertStart) / 1e6,
+                                            Double(submitted &- converted) / 1e6,
+                                            Double(sent &- submitted) / 1e6))
+                        }
+                        onUnit(frame, sent)
+                    } catch {
+                        Log.warn("encoded sample not convertible: \(error)")
+                    }
                 }
+            if status != noErr {
+                Log.warn("encode submit failed: \(status)")
+                if job.force { requestKeyframe() }
+                return false
             }
-        if status != noErr {
-            Log.warn("encode submit failed: \(status)")
-            if job.force { requestKeyframe() }
+            // Adaptive Motion Pipelining: for isolated/low-FPS frames (typing, clicks, idle
+            // updates with >= 25 ms gap), flush immediately for ~9.6 ms latency. During
+            // continuous 60/120 Hz motion (< 25 ms gap), skip the sync flush so Apple Silicon's
+            // Media Engine pipelines up to 3 frames concurrently (sustaining 60 fps 4:4:4 10-bit
+            // @ 200 Mb/s and 120 fps 4:2:0 10-bit).
+            if codec == .hevc && !pipelineAsync {
+                VTCompressionSessionCompleteFrames(lane.session, untilPresentationTimeStamp: presentationTime)
+            }
+            return true
+        }()
+        if !submittedOK {
+            releaseEncodeSlot()
             return
         }
-        // Apple Silicon HEVC standard RC rejects MaxFrameDelayCount=0 (-12900) and can hold
-        // 1 frame in its lookahead buffer (100+ ms latency on low-FPS typing/clicks). Complete
-        // immediately on encodeQueue so the last frame of a burst is delivered without waiting.
-        if codec == .hevc {
-            VTCompressionSessionCompleteFrames(lane.session, untilPresentationTimeStamp: presentationTime)
+        if pipelineAsync {
+            let seq = encodeHandoffLock.withLock { () -> UInt64 in
+                hevcEncodeSeq &+= 1
+                return hevcEncodeSeq
+            }
+            scheduleIdleFlush(lane: lane, sequence: seq)
         }
     }
 

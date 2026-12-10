@@ -487,6 +487,16 @@ final class HostFleet: @unchecked Sendable {
         UserDefaults.standard.set(follow, forKey: HostController.refreshKey)
         controllers.forEach { $0.setRefreshFollowsIPad(follow) }
     }
+
+    func setProBitrate(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: HostController.proBitrateKey)
+        controllers.forEach { $0.setProBitrate(enabled) }
+    }
+
+    func setDisplayP3(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: HostController.displayP3Key)
+        controllers.forEach { $0.setDisplayP3(enabled) }
+    }
     func setLocalCursor(_ enabled: Bool) {
         UserDefaults.standard.set(enabled, forKey: HostController.localCursorKey)
         controllers.forEach { $0.setLocalCursor(enabled) }
@@ -519,6 +529,13 @@ final class HostFleet: @unchecked Sendable {
         let clamped = min(max(balance, 0), HostController.maxBothSpeakersBalance)
         UserDefaults.standard.set(clamped, forKey: HostController.bothSpeakersBalanceKey)
         controllers.forEach { $0.updateBothSpeakers() }
+    }
+    func setBothSpeakersPlacement(_ placement: SpeakerPlacement) {
+        UserDefaults.standard.set(placement.rawValue, forKey: HostController.bothSpeakersPlacementKey)
+        controllers.forEach { $0.updateBothSpeakers() }
+    }
+    func playStereoTest() {
+        focus?.playStereoTest()
     }
 
     func setCamera(enabled: Bool, centerStage: Bool) {

@@ -46,9 +46,23 @@ final class InputGateTests: XCTestCase {
 final class DisplaySpaceTests: XCTestCase {
     func testIPadAir13Sizes() {
         let sizes = DisplaySpace.modeSizes(panelWidth: 2732, panelHeight: 2048, hiDPI: true)
+        XCTAssertEqual(sizes[.larger], CGSize(width: 1174, height: 880))
         XCTAssertEqual(sizes[.native], CGSize(width: 1366, height: 1024))
         XCTAssertEqual(sizes[.more], CGSize(width: 1536, height: 1152))
         XCTAssertEqual(sizes[.most], CGSize(width: 1708, height: 1280))
+    }
+
+    func testLargerMatchesNative2xUnderIPadOSMoreSpaceZoom() {
+        let sizes = DisplaySpace.modeSizes(panelWidth: 3180, panelHeight: 2384, hiDPI: true)
+        XCTAssertEqual(sizes[.larger], CGSize(width: 1368, height: 1026))
+        XCTAssertEqual(DisplaySpace.native.wireID, 0)
+        XCTAssertEqual(DisplaySpace.more.wireID, 1)
+        XCTAssertEqual(DisplaySpace.most.wireID, 2)
+        XCTAssertEqual(DisplaySpace.larger.wireID, 3)
+        for space in DisplaySpace.allCases {
+            XCTAssertEqual(DisplaySpace(wireID: space.wireID), space)
+        }
+        XCTAssertNil(DisplaySpace(wireID: 99))
     }
 
     func testSidesAreEvenInPortraitToo() {

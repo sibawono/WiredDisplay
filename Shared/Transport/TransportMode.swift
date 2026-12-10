@@ -43,5 +43,10 @@ public protocol FramedTransport: AnyObject, Sendable {
     func start()
     @discardableResult func send(_ stream: StreamType, payload: [UInt8]) -> Bool
     func sendVideo(_ payload: [UInt8], isKeyframe: Bool, timestampNanos: UInt64?) -> FramedSocket.VideoResult
+    func setMaxVideoFrames(_ count: Int)
     func close(_ reason: String)
+}
+
+public extension FramedTransport {
+    func setMaxVideoFrames(_ count: Int) {}
 }

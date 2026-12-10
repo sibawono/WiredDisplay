@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreMedia
 import Foundation
+import IOKit
 import IOKit.pwr_mgt
 import Network
 import os
@@ -391,6 +392,8 @@ final class HostController: @unchecked Sendable {
         var camera = false
         var cameraCenterStage = true
         var activeTransport: ActiveTransportKind?
+        /// USB-C only: negotiated link speed in bit/s reported by usbmuxd (e.g. 480 Mbps vs 10 Gbps).
+        var usbLinkSpeedBps: Int?
         /// Wi-Fi only: true over the direct Mac-iPad link (AWDL), false through the router.
         var wifiDirect: Bool?
         var streamingSince: Date?
@@ -409,6 +412,8 @@ final class HostController: @unchecked Sendable {
     }
 
     private let sessionStatus = OSAllocatedUnfairLock(initialState: SessionStatus())
+    /// Negotiated USB link speed for the active usbmuxd session (nil on Wi-Fi/AOA/ADB or when unknown).
+    private let activeUSBLinkSpeedBps = OSAllocatedUnfairLock<Int?>(initialState: nil)
     /// Lock-protected weak-free references for non-blocking live telemetry reads from `@MainActor`.
     private let telemetryRefs = OSAllocatedUnfairLock<(encoder: VideoEncoder?, socket: (any FramedTransport)?)>(initialState: (nil, nil))
     var status: SessionStatus {
@@ -598,6 +603,69 @@ final class HostController: @unchecked Sendable {
             do { try restartVideo() } catch {
                 Log.warn("refresh change failed: \(error)")
                 queue.async { [self] in socket?.close("refresh change failed: \(error)") }
+            }
+        }
+    }
+
+    // MARK: Pro bitrate (200 Mb/s over USB 3 / Thunderbolt)
+
+    static let proBitrateKey = "proBitrate200"
+    private let proBitrateEnabled = OSAllocatedUnfairLock(
+        initialState: UserDefaults.standard.object(forKey: HostController.proBitrateKey) as? Bool ?? false)
+    var proBitrate: Bool { proBitrateEnabled.withLock { $0 } }
+
+    /// Sends the current Pro bitrate state and USB 3/Thunderbolt availability to clients
+    /// that advertise `.proBitrateControl`.
+    private func sendProBitrateState(on socket: any FramedTransport) {
+        guard !socket.isClosed, peerCapabilitiesLock.withLock({ $0.contains(.proBitrateControl) }) else { return }
+        let available = socket.transportKind == .usb &&
+            EncoderRateLimits.isUSBSuperSpeed(bps: activeUSBLinkSpeedBps.withLock { $0 })
+        send(.proBitrate(enabled: proBitrate, available: available), on: socket)
+    }
+
+    /// Toggles the opt-in 200 Mbit/s USB 3 / Thunderbolt bitrate ceiling live without
+    /// rebuilding the encoder or interrupting the stream.
+    func setProBitrate(_ enabled: Bool) {
+        let changed = proBitrateEnabled.withLock { current -> Bool in
+            defer { current = enabled }
+            return current != enabled
+        }
+        UserDefaults.standard.set(enabled, forKey: Self.proBitrateKey)
+        guard changed else { return }
+        videoQueue.async { [self] in
+            guard let pipeline = video, let socket = pipeline.socket, !socket.isClosed else { return }
+            sendProBitrateState(on: socket)
+            guard socket.transportKind == .usb, let encoder = pipeline.encoder else { return }
+            let target = EncoderRateLimits.usbTargetBitrateMbps(
+                baseMbps: options.bitrateMbps,
+                fps: pipeline.fps,
+                usbLinkSpeedBps: activeUSBLinkSpeedBps.withLock { $0 },
+                proBitrate: enabled)
+            encoder.updateBitrate(target)
+            sessionStatus.withLock { $0.bitrateMbps = target }
+        }
+    }
+
+    // MARK: Wide Color (Display P3)
+
+    static let displayP3Key = "displayP3"
+    private let displayP3Enabled = OSAllocatedUnfairLock(
+        initialState: UserDefaults.standard.object(forKey: HostController.displayP3Key) as? Bool ?? false)
+    var displayP3: Bool { options.displayP3 || displayP3Enabled.withLock { $0 } }
+
+    /// Toggles Display P3 wide color vs sRGB. Recreates the virtual display and
+    /// restarts capture + encoder so primaries and colorspace tags match end-to-end.
+    func setDisplayP3(_ enabled: Bool) {
+        let changed = displayP3Enabled.withLock { current -> Bool in
+            defer { current = enabled }
+            return current != enabled
+        }
+        UserDefaults.standard.set(enabled, forKey: Self.displayP3Key)
+        guard changed else { return }
+        videoQueue.async { [self] in
+            do { try restartVideo() } catch {
+                Log.warn("Display P3 change failed: \(error)")
+                queue.async { [self] in socket?.close("Display P3 change failed: \(error)") }
             }
         }
     }
@@ -814,15 +882,30 @@ final class HostController: @unchecked Sendable {
         let value = UserDefaults.standard.object(forKey: bothSpeakersBalanceKey) as? Double ?? defaultBothSpeakersBalance
         return min(max(value, 0), maxBothSpeakersBalance)
     }
+    static let bothSpeakersPlacementKey = "bothSpeakersPlacement"
+    static var bothSpeakersPlacement: SpeakerPlacement {
+        guard let raw = UserDefaults.standard.string(forKey: bothSpeakersPlacementKey),
+              let placement = SpeakerPlacement(rawValue: raw) else { return .standard }
+        return placement
+    }
 
     /// Updates the local Mac speaker mirror to match UserDefaults.
     func updateBothSpeakers() {
         let enabled = Self.bothSpeakers
         let delayMs = Self.bothSpeakersDelayMs
         let gain = Float(Self.bothSpeakersBalance)
+        let placement = Self.bothSpeakersPlacement
         queue.async { [self] in
             guard let audio else { return }
-            audioQueue.async { audio.setLocalMirror(enabled: enabled, delayMs: delayMs, gain: gain) }
+            audioQueue.async { audio.setLocalMirror(enabled: enabled, delayMs: delayMs, gain: gain, placement: placement) }
+        }
+    }
+
+    /// Plays a brief Left -> Center -> Right chime through Both Speakers (Mac + iPad).
+    func playStereoTest() {
+        queue.async { [self] in
+            guard let audio else { return }
+            audioQueue.async { audio.playStereoTest() }
         }
     }
 
@@ -1407,6 +1490,41 @@ final class HostController: @unchecked Sendable {
         lastWait = (text, Date())
     }
 
+    /// Reads the true physical USB link speed from IOKit `IOUSBHostDevice` (`"Device Speed"`),
+    /// matching macOS System Information (e.g. 10 Gbps even when `usbmuxd` reports 480 Mbps).
+    private static func iokitUSBLinkSpeedBps(locationID: Int?, serialNumber: String) -> Int? {
+        guard let matching = IOServiceMatching("IOUSBHostDevice") else { return nil }
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS else {
+            return nil
+        }
+        defer { IOObjectRelease(iterator) }
+        let normalizedSerial = serialNumber.replacingOccurrences(of: "-", with: "").lowercased()
+        var fallbackBySerial: Int?
+        var service = IOIteratorNext(iterator)
+        while service != 0 {
+            defer {
+                IOObjectRelease(service)
+                service = IOIteratorNext(iterator)
+            }
+            guard let speedNum = IORegistryEntryCreateCFProperty(service, "Device Speed" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber,
+                  let bps = EncoderRateLimits.usbLinkSpeedBps(iokitDeviceSpeed: speedNum.intValue) else {
+                continue
+            }
+            if let locationID,
+               let locNum = IORegistryEntryCreateCFProperty(service, "locationID" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber,
+               locNum.intValue == locationID {
+                return bps
+            }
+            if fallbackBySerial == nil, !normalizedSerial.isEmpty,
+               let ioSerial = IORegistryEntryCreateCFProperty(service, "USB Serial Number" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String,
+               ioSerial.replacingOccurrences(of: "-", with: "").lowercased() == normalizedSerial {
+                fallbackBySerial = bps
+            }
+        }
+        return fallbackBySerial
+    }
+
     private func runSession(_ device: UsbmuxDevice) throws {
         let connection = try UsbmuxConnection()
         do {
@@ -1415,7 +1533,12 @@ final class HostController: @unchecked Sendable {
             throw SessionError.notListening
         }
         let descriptor = try connection.detachTunnel()
-        Log.info("connected to device \(device.deviceID) over USB, port \(SessionConstants.clientPort)")
+        let physicalSpeed = Self.iokitUSBLinkSpeedBps(locationID: device.locationID, serialNumber: device.serialNumber)
+            ?? device.connectionSpeed
+        let speedSuffix = EncoderRateLimits.usbLinkSpeedLabel(bps: physicalSpeed).map { " (\($0))" } ?? ""
+        Log.info("connected to device \(device.deviceID) over USB\(speedSuffix), port \(SessionConstants.clientPort)")
+        activeUSBLinkSpeedBps.withLock { $0 = physicalSpeed }
+        defer { activeUSBLinkSpeedBps.withLock { $0 = nil } }
         lastGoodSerial = device.serialNumber
         sessionDeviceSerial = device.serialNumber
         // Name and model from lockdownd, read while the handshake runs so a
@@ -1613,6 +1736,7 @@ final class HostController: @unchecked Sendable {
             localMirrorEnabled: Self.bothSpeakers,
             localMirrorDelayMs: Self.bothSpeakersDelayMs,
             localMirrorGain: Float(Self.bothSpeakersBalance),
+            localMirrorPlacement: Self.bothSpeakersPlacement,
             workQueue: audioQueue
         ) { [weak socket] packet in
             socket?.send(.speaker, payload: packet.encoded())
@@ -1647,6 +1771,9 @@ final class HostController: @unchecked Sendable {
             sessionStatus.withLock {
                 $0 = SessionStatus()
                 $0.activeTransport = socket.transportKind
+                if socket.transportKind == .usb {
+                    $0.usbLinkSpeedBps = activeUSBLinkSpeedBps.withLock { $0 }
+                }
             }
             sessionIdentity.withLock { $0 = nil }
             if ownsAudio { audioRouter.iPadRoute(speaker: false, microphone: false) }
@@ -1859,7 +1986,7 @@ final class HostController: @unchecked Sendable {
         let cap = options.fpsOverride ?? (refreshFollowsIPad ? 120 : 60)
         let fps = options.forceRefresh ?? max(min(cap, Int(hello.maxRefreshHz)), 24)
         Log.info("refresh: iPad up to \(hello.maxRefreshHz) Hz, \(options.fpsOverride != nil ? "fixed" : refreshFollowsIPad ? "following the iPad" : "60 Hz chosen") -> \(fps) Hz")
-        var config = try pipeline.display.create(for: hello, refreshHz: Double(fps), wideColor: options.displayP3,
+        var config = try pipeline.display.create(for: hello, refreshHz: Double(fps), wideColor: displayP3,
                                                  space: Self.rememberedSpace(for: sessionDeviceSerial) ?? options.space,
                                                  serialNumber: Self.displaySerial(for: sessionDeviceSerial))
         guard let displayID = pipeline.display.displayID else {
@@ -1935,12 +2062,14 @@ final class HostController: @unchecked Sendable {
             $0.refreshHz = Int(streamed.refreshHz)
             $0.streamingSince = Date()
         }
-        if let matchedSpace, let idx = VirtualDisplayController.Space.allCases.firstIndex(of: matchedSpace) {
-            send(.displaySpace(UInt8(idx)), on: socket)
+        if let matchedSpace,
+           matchedSpace.wireID <= 2 || peerCapabilitiesLock.withLock({ $0.contains(.displaySpaceLarger) }) {
+            send(.displaySpace(matchedSpace.wireID), on: socket)
         }
         if let preset = qualityPreset, let idx = QualityPreset.allCases.firstIndex(of: preset) {
             send(.qualityPreset(UInt8(idx)), on: socket)
         }
+        sendProBitrateState(on: socket)
         let defaultOut = AudioDevices.defaultDevice(input: false)
         if let vol = AudioDevices.outputVolume(defaultOut) {
             send(.volume(level: vol, muted: AudioDevices.outputMuted(defaultOut)), on: socket)
@@ -1960,6 +2089,8 @@ final class HostController: @unchecked Sendable {
     private func startEncoding(_ pipeline: VideoPipeline) throws {
         guard let socket = pipeline.socket, let hello = pipeline.hello else { return }
         let config = pipeline.config, fps = pipeline.fps
+        // Keep ~50-67 ms of send-queue headroom across both 60 Hz (4 frames) and 120 Hz (6 frames).
+        socket.setMaxVideoFrames(fps > 60 ? 6 : 4)
         let current = effectiveQuality(over: socket.transportKind)
         if socket.transportKind == .wifi, quality.withLock({ $0.chroma }) != .c420 {
             Log.info("Wi-Fi: streaming 4:2:0; the chosen 4:4:4 quality applies over USB-C")
@@ -1977,12 +2108,19 @@ final class HostController: @unchecked Sendable {
             }
         }
         var codec: VideoCodec = (options.codec == .hevc && hello.codecs.contains(VideoCodec.hevc)) ? .hevc : .h264
-        let initialBitrate = queue.sync { self.abrController?.currentMbps } ?? options.bitrateMbps
+        let defaultBitrate = socket.transportKind == .usb
+            ? EncoderRateLimits.usbTargetBitrateMbps(
+                baseMbps: options.bitrateMbps,
+                fps: fps,
+                usbLinkSpeedBps: activeUSBLinkSpeedBps.withLock { $0 },
+                proBitrate: proBitrate)
+            : options.bitrateMbps
+        let initialBitrate = queue.sync { self.abrController?.currentMbps } ?? defaultBitrate
         let encoder: VideoEncoder
         do {
             encoder = try VideoEncoder(codec: codec, width: Int(config.pixelWidth), height: Int(config.pixelHeight),
                                        fps: fps, bitrateMbps: initialBitrate,
-                                       displayP3: options.displayP3, chroma: current.chroma,
+                                       displayP3: displayP3, chroma: current.chroma,
                                        tenBit: current.tenBit, cursorInVideo: !localCursor,
                                        wifi: socket.transportKind == .wifi, onUnit: onUnit)
         } catch where codec == .hevc {
@@ -1990,7 +2128,7 @@ final class HostController: @unchecked Sendable {
             codec = .h264
             encoder = try VideoEncoder(codec: codec, width: Int(config.pixelWidth), height: Int(config.pixelHeight),
                                        fps: fps, bitrateMbps: initialBitrate,
-                                       displayP3: options.displayP3, chroma: current.chroma,
+                                       displayP3: displayP3, chroma: current.chroma,
                                        tenBit: current.tenBit, cursorInVideo: !localCursor,
                                        wifi: socket.transportKind == .wifi, onUnit: onUnit)
         }
@@ -2013,7 +2151,7 @@ final class HostController: @unchecked Sendable {
                      "encode \(config.pixelWidth)x\(config.pixelHeight) with the area-filter downscale")
         }
         try pipeline.capture.start(displayID: pipeline.captureID, pixelWidth: Int(captureSize.width),
-                                   pixelHeight: Int(captureSize.height), fps: fps, displayP3: options.displayP3,
+                                   pixelHeight: Int(captureSize.height), fps: fps, displayP3: displayP3,
                                    bgra: encoder.wantsBGRA, showsCursor: !localCursor,
                                    onFrame: { buffer, time, dirty, deliveredAt in
                                        if let report = captureMeter.tick() { Log.info("video captured: \(report)") }
@@ -2032,6 +2170,7 @@ final class HostController: @unchecked Sendable {
         sessionStatus.withLock {
             $0.codec = codecName
             $0.encoding = "\(chroma) · \(current.tenBit ? 10 : 8)-bit"
+            $0.bitrateMbps = initialBitrate
         }
         updateCursorEcho(pipeline)
         Log.info("encoding \(codec) \(current.chroma.rawValue) \(current.tenBit ? 10 : 8)-bit, cursor \(localCursor ? "drawn on the iPad" : "in the video")")
@@ -2065,8 +2204,9 @@ final class HostController: @unchecked Sendable {
         }
         Log.info("display mode changed: now looks like \(width)x\(height) pt; telling the iPad")
         send(.streamConfig(pipeline.config), on: socket)
-        if let space, let idx = VirtualDisplayController.Space.allCases.firstIndex(of: space) {
-            send(.displaySpace(UInt8(idx)), on: socket)
+        if let space,
+           space.wireID <= 2 || peerCapabilitiesLock.withLock({ $0.contains(.displaySpaceLarger) }) {
+            send(.displaySpace(space.wireID), on: socket)
         }
         // A new "looks like" mode has a new framebuffer size: capture it at
         // its own size again (own downscale).
@@ -2297,7 +2437,7 @@ final class HostController: @unchecked Sendable {
         let space = Self.rememberedSpace(for: sessionDeviceSerial) ?? options.space
         let serial = Self.displaySerial(for: sessionDeviceSerial)
         guard var newConfig = pipeline.display.resizeInPlace(for: hello, refreshHz: Double(pipeline.fps),
-                                                             wideColor: options.displayP3, space: space,
+                                                             wideColor: displayP3, space: space,
                                                              serialNumber: serial) else {
             try restartVideo(hello: hello)
             return
@@ -2472,10 +2612,34 @@ final class HostController: @unchecked Sendable {
                 }
                 abrController = abr
             }
-            let currentMbps = abrController?.currentMbps ?? options.bitrateMbps
-            sessionStatus.withLock {
+            let snapBitrate: Int = sessionStatus.withLock {
                 $0.rttMs = ewma
-                $0.bitrateMbps = currentMbps
+                if let abrMbps = abrController?.currentMbps {
+                    $0.bitrateMbps = abrMbps
+                } else if $0.bitrateMbps == nil {
+                    $0.bitrateMbps = options.bitrateMbps
+                }
+                return $0.bitrateMbps ?? options.bitrateMbps
+            }
+            if peerCapabilitiesLock.withLock({ $0.contains(.proBitrateControl) }) {
+                let encTelemetry = encoder?.liveTelemetry ?? (fps: 0, encodeP50Ms: 0)
+                let transportText: String = {
+                    switch socket.transportKind {
+                    case .usb:
+                        let d = EncoderRateLimits.usbTransportDisplay(bps: activeUSBLinkSpeedBps.withLock { $0 })
+                        return d.detail.map { "\(d.title) · \($0)" } ?? d.title
+                    case .wifi:
+                        return sessionStatus.withLock({ $0.wifiDirect == true }) ? "Direct Wi-Fi" : "Wi-Fi"
+                    }
+                }()
+                send(.liveStats(
+                    fpsTenths: UInt16(clamping: Int((encTelemetry.fps * 10).rounded())),
+                    encodeMsTenths: UInt16(clamping: Int((encTelemetry.encodeP50Ms * 10).rounded())),
+                    rttMsTenths: UInt16(clamping: Int((ewma * 10).rounded())),
+                    bitrateMbps: UInt16(clamping: snapBitrate),
+                    dropped: UInt32(clamping: socket.droppedVideoFrames),
+                    transport: transportText
+                ), on: socket)
             }
             if Int.random(in: 0..<30) == 0 {
                 Log.info(String(format: "control RTT %.2f ms (ewma %.2f), video dropped %d, held for backlog %d",
@@ -2539,9 +2703,8 @@ final class HostController: @unchecked Sendable {
                 } catch { Log.warn("microphone route not applied: \(error)") }
             }
         case .displaySpace(let raw):
-            let spaces = VirtualDisplayController.Space.allCases
-            guard spaces.indices.contains(Int(raw)) else { return }
-            setDisplaySpace(spaces[Int(raw)])
+            guard let space = DisplaySpace(wireID: raw) else { return }
+            setDisplaySpace(space)
         case .qualityPreset(let raw):
             let presets = QualityPreset.allCases
             // Backward compatibility: older clients may still send 3 (legacy High Color -> Ultra).
@@ -2550,6 +2713,10 @@ final class HostController: @unchecked Sendable {
             let preset = presets[index]
             setQuality(preset)
             onQualityChanged?(preset)
+        case .proBitrate(let enabled, _):
+            setProBitrate(enabled)
+        case .liveStats:
+            break
         case .volume(let level, let muted):
             let defaultOut = AudioDevices.defaultDevice(input: false)
             AudioDevices.setOutputVolume(defaultOut, level)

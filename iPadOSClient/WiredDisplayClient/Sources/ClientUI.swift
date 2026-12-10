@@ -1345,6 +1345,9 @@ struct ControlsContent: View {
     let summary: SessionSummary
     @Binding var displaySpace: Int
     @Binding var qualityPreset: Int
+    @Binding var proBitrate: Bool
+    var proBitrateAvailable: Bool
+    var livePerformance: LivePerformanceSnapshot
     @Binding var brightness: Double
     @Binding var showStatsHUD: Bool
     @Binding var speaker: Bool
@@ -1556,6 +1559,7 @@ struct ControlsContent: View {
             }
             card("Display Space") {
                 Picker("Display Space", selection: $displaySpace) {
+                    Text("Larger").tag(3)
                     Text("Default").tag(0)
                     Text("More").tag(1)
                     Text("Most").tag(2)
@@ -1577,6 +1581,21 @@ struct ControlsContent: View {
                     Text(Self.qualityDetails[qualityPreset])
                         .font(.caption).foregroundStyle(Brand.secondaryText)
                 }
+                Divider().overlay(Color.primary.opacity(0.08))
+                Toggle(isOn: $proBitrate) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Pro bitrate (200 Mb/s)")
+                            .font(.subheadline.weight(.medium))
+                        Text(proBitrate
+                             ? (proBitrateAvailable ? "Active at 200 Mb/s over USB 3 / Thunderbolt"
+                                : "Waiting for USB 3 / Thunderbolt (≥ 5 Gb/s)")
+                             : "Higher ceiling for video & color work on USB 3 / Thunderbolt")
+                            .font(.caption)
+                            .foregroundStyle(Brand.secondaryText)
+                    }
+                }
+                .tint(Brand.blue)
+                .disabled(!summary.streaming)
             }
             card("Brightness") {
                 HStack(spacing: 10) {
@@ -1603,9 +1622,27 @@ struct ControlsContent: View {
                                         set: { transitionEffects = $0 }))
                     .disabled(systemReduceMotion)
             }
+            if summary.streaming {
+                card("Live Performance") {
+                    let cols = Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .leading), count: 3)
+                    LazyVGrid(columns: cols, alignment: .leading, spacing: 10) {
+                        liveMetric("Transport", livePerformance.transportShort ?? "--")
+                        liveMetric("FPS", livePerformance.fps > 0 ? String(format: "%.1f fps", livePerformance.fps) : "--")
+                        liveMetric("Encode", livePerformance.encodeMs.map { String(format: "%.1f ms", $0) } ?? "--")
+                        liveMetric("Glass", livePerformance.glassMs.map { String(format: "%.1f ms", $0) } ?? "--")
+                        liveMetric("RTT", livePerformance.rttMs.map { String(format: "%.1f ms", $0) } ?? "--")
+                        liveMetric("Bitrate", livePerformance.bitrateMbps.map { "\($0) Mb/s" } ?? "--")
+                    }
+                    if livePerformance.dropped > 0 {
+                        Text("Dropped frames: \(livePerformance.dropped)")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                }
+            }
             card("Renderer & HUD") {
                 ToggleRow(symbol: "gauge.with.dots.needle.67percent", title: "Live stats HUD",
-                          detail: "Show FPS and latency in the corner.", isOn: $showStatsHUD)
+                          detail: "Draggable pill at top-center (double-tap to reset).", isOn: $showStatsHUD)
                 if let metalRenderer {
                     Divider().overlay(panelDivider)
                     ToggleRow(symbol: "bolt.horizontal", title: "Metal renderer",
@@ -2160,37 +2197,169 @@ private struct ShortcutRow: View {
     }
 }
 
-/// Compact optional live stream stats pill (FPS, latency, codec).
+/// Live Performance telemetry mirrored from the Mac host plus client glass latency.
+struct LivePerformanceSnapshot: Equatable {
+    var transport: String?
+    var fps: Double = 0
+    var encodeMs: Double?
+    var glassMs: Double?
+    var rttMs: Double?
+    var bitrateMbps: Int?
+    var dropped: Int = 0
+
+    /// Compact transport string for the 3-column grid and top-center pill.
+    var transportShort: String? {
+        guard let transport else { return nil }
+        return transport.replacingOccurrences(of: "USB 3.1/3.2 · ", with: "USB ")
+            .replacingOccurrences(of: "USB 3.2 · ", with: "USB ")
+            .replacingOccurrences(of: "USB 3.0 · ", with: "USB ")
+            .replacingOccurrences(of: "USB-C 2.0 · ", with: "USB 2.0 ")
+            .replacingOccurrences(of: "Thunderbolt · ", with: "TB ")
+    }
+}
+
+private func liveMetric(_ label: String, _ value: String) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+        Text(label)
+            .font(.caption2)
+            .foregroundStyle(Brand.secondaryText)
+        Text(value)
+            .font(.footnote.weight(.semibold).monospacedDigit())
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+}
+
+/// Draggable top-center Live Stats HUD pill aligned with the empty middle of the macOS menu bar.
+/// Uses a fixed named coordinate space so dragging never jitters or flickers; double-tap to reset.
+struct DraggableStatsHUD: View {
+    let fps: Double
+    let glassMs: Double?
+    let encodeMs: Double?
+    let rttMs: Double?
+    let bitrateMbps: Int?
+    let dropped: Int
+    let transport: String?
+    let codec: String?
+
+    @AppStorage("statsHUDOffsetX") private var savedX: Double = 0
+    @AppStorage("statsHUDOffsetY") private var savedY: Double = 0
+    @State private var dragStart: CGPoint?
+    @State private var liveX: Double?
+    @State private var liveY: Double?
+
+    var body: some View {
+        GeometryReader { geo in
+            let maxX = max(geo.size.width / 2 - 150, 0)
+            let maxY = max(geo.size.height - 56, 0)
+            let currentX = min(max(liveX ?? savedX, -maxX), maxX)
+            let currentY = min(max(liveY ?? savedY, 0), maxY)
+            StatsHUD(fps: fps, glassMs: glassMs, encodeMs: encodeMs, rttMs: rttMs,
+                     bitrateMbps: bitrateMbps, dropped: dropped, transport: transport, codec: codec)
+                .contentShape(Capsule())
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 2, coordinateSpace: .named("statsHUDCanvas"))
+                        .onChanged { value in
+                            if dragStart == nil {
+                                dragStart = CGPoint(x: savedX, y: savedY)
+                            }
+                            let origin = dragStart ?? CGPoint(x: savedX, y: savedY)
+                            liveX = min(max(origin.x + value.translation.width, -maxX), maxX)
+                            liveY = min(max(origin.y + value.translation.height, 0), maxY)
+                        }
+                        .onEnded { value in
+                            let origin = dragStart ?? CGPoint(x: savedX, y: savedY)
+                            let finalX = min(max(origin.x + value.translation.width, -maxX), maxX)
+                            let finalY = min(max(origin.y + value.translation.height, 0), maxY)
+                            savedX = finalX
+                            savedY = finalY
+                            liveX = nil
+                            liveY = nil
+                            dragStart = nil
+                        }
+                )
+                .simultaneousGesture(
+                    TapGesture(count: 2).onEnded {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                            savedX = 0
+                            savedY = 0
+                            liveX = nil
+                            liveY = nil
+                            dragStart = nil
+                        }
+                    }
+                )
+                .position(x: geo.size.width / 2 + currentX, y: 20 + currentY)
+        }
+        .coordinateSpace(name: "statsHUDCanvas")
+    }
+}
+
+/// Compact optional live stream stats pill (FPS, encode/glass latency, bitrate, transport).
 struct StatsHUD: View {
-    let fps: Int
-    let latencyMs: Double?
+    let fps: Double
+    let glassMs: Double?
+    let encodeMs: Double?
+    let rttMs: Double?
+    let bitrateMbps: Int?
+    let dropped: Int
+    let transport: String?
     let codec: String?
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
+    private var statusColor: Color {
+        if dropped > 0 { return .orange }
+        if let glassMs, glassMs > 40 { return .yellow }
+        return .green
+    }
+
+    private var compactTransport: String? {
+        LivePerformanceSnapshot(transport: transport).transportShort
+    }
+
     var body: some View {
-        HStack(spacing: 7) {
-            Circle().fill(Color.green).frame(width: 6, height: 6)
-            Text("\(fps) fps")
+        HStack(spacing: 6) {
+            Circle().fill(statusColor).frame(width: 6, height: 6)
+            Text(String(format: "%.0f fps", fps.rounded()))
                 .font(.caption.monospacedDigit().weight(.semibold))
-            if let latencyMs {
-                Text(String(format: "· %.1f ms", latencyMs))
+            if let encodeMs {
+                Text(String(format: "· Enc %.1f ms", encodeMs))
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(.white.opacity(0.88))
+            } else if let glassMs {
+                Text(String(format: "· %.1f ms", glassMs))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.88))
             }
-            if let codec {
+            if let rttMs {
+                Text(String(format: "· RTT %.1f ms", rttMs))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.78))
+            }
+            if let bitrateMbps {
+                Text("· \(bitrateMbps) Mb/s")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.78))
+            }
+            if let compactTransport {
+                Text("· \(compactTransport)")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.72))
+            } else if let codec {
                 Text("· \(codec)")
                     .font(.caption2.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(.white.opacity(0.72))
             }
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 12).padding(.vertical, 6)
+        .padding(.horizontal, 12).padding(.vertical, 5)
         .wdGlassCapsule(
-            tint: Color(red: 0.06, green: 0.09, blue: 0.14).opacity(0.35),
-            interactive: false,
-            fallbackFill: reduceTransparency ? Color(red: 0.11, green: 0.13, blue: 0.17) : Color.black.opacity(0.55),
-            fallbackStroke: .white.opacity(contrast == .increased ? 0.45 : 0.12)
+            tint: Color(red: 0.06, green: 0.09, blue: 0.14).opacity(0.38),
+            interactive: true,
+            fallbackFill: reduceTransparency ? Color(red: 0.11, green: 0.13, blue: 0.17) : Color.black.opacity(0.58),
+            fallbackStroke: .white.opacity(contrast == .increased ? 0.45 : 0.14)
         )
         .environment(\.colorScheme, .dark)
     }

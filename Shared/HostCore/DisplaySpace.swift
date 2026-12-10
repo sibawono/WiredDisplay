@@ -1,23 +1,47 @@
 import CoreGraphics
 
-/// "Looks like" sizes offered for the virtual display: `native` is the panel at @2x; `more` and
-/// `most` scale the UI down. The panel is always streamed at its native pixels.
+/// "Looks like" sizes offered for the virtual display: `larger` enlarges UI (~0.86x, matching
+/// native @2x on iPads using iPadOS Display Zoom: More Space); `native` is the panel at @2x;
+/// `more` and `most` scale the UI down. The panel is always streamed at its native pixels.
 public enum DisplaySpace: String, CaseIterable, Sendable {
-    case native, more, most
+    case larger, native, more, most
 
     public var title: String {
         switch self {
+        case .larger: return "Larger"
         case .native: return "Default"
-        case .more: return "More Space"
-        case .most: return "Most Space"
+        case .more: return "More"
+        case .most: return "Most"
         }
     }
 
     public var factor: Double {
         switch self {
+        case .larger: return 0.86
         case .native: return 1
         case .more: return 1.125
         case .most: return 1.25
+        }
+    }
+
+    /// Stable wire identifier for `.displaySpace(UInt8)` so older iPad clients keep
+    /// 0 = Default, 1 = More, 2 = Most, while newer clients also understand 3 = Larger.
+    public var wireID: UInt8 {
+        switch self {
+        case .native: return 0
+        case .more: return 1
+        case .most: return 2
+        case .larger: return 3
+        }
+    }
+
+    public init?(wireID: UInt8) {
+        switch wireID {
+        case 0: self = .native
+        case 1: self = .more
+        case 2: self = .most
+        case 3: self = .larger
+        default: return nil
         }
     }
 

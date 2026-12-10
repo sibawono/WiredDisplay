@@ -46,6 +46,7 @@ struct PanelSnapshot {
     var iPadBatteryLevel: Int?
     var iPadBatteryCharging = false
     var transportLabel: String?
+    var transportDetail: String?
     var liveFPS: Double = 0
     var liveEncodeP50Ms: Double = 0
     var liveRTTMs: Double?
@@ -78,11 +79,15 @@ struct PanelSnapshot {
     var autoSwitchAudio = true
     var matchRefresh = true
     var localCursor = true
+    var proBitrate = false
+    var usbSuperSpeed = false
+    var displayP3 = false
     var clipboardSyncEnabled = true
     var autoSwitchMicrophone = true
     var bothSpeakers = false
     var bothSpeakersDelayMs: Double = 45
     var bothSpeakersBalance: Double = 1.0
+    var bothSpeakersPlacement: SpeakerPlacement = .standard
     var paired: [Paired] = []
     var connectionCode: String?
     var touchID = TouchIDSetup(sudoModule: false, lockScreenPlugin: false, installedKey: nil, iPadKey: nil)
@@ -124,6 +129,8 @@ struct PanelActions {
     var setOpenAtLogin: (Bool) -> Void = { _ in }
     var setAutoSwitchAudio: (Bool) -> Void = { _ in }
     var setMatchRefresh: (Bool) -> Void = { _ in }
+    var setProBitrate: (Bool) -> Void = { _ in }
+    var setDisplayP3: (Bool) -> Void = { _ in }
     var setKeepDisplayAwake: (Bool) -> Void = { _ in }
     var setKeepMacAwake: (Bool) -> Void = { _ in }
     var setTransportMode: (TransportMode) -> Void = { _ in }
@@ -134,6 +141,8 @@ struct PanelActions {
     var setBothSpeakers: (Bool) -> Void = { _ in }
     var setBothSpeakersDelayMs: (Double) -> Void = { _ in }
     var setBothSpeakersBalance: (Double) -> Void = { _ in }
+    var setBothSpeakersPlacement: (SpeakerPlacement) -> Void = { _ in }
+    var playStereoTest: () -> Void = {}
     var setCamera: (Bool, Bool) -> Void = { _, _ in }
     var openOBS: () -> Void = {}
     var getOBS: () -> Void = {}
@@ -277,7 +286,7 @@ struct StatusPanelView: View {
         return .primary.opacity(0.8)
     }
 
-    private func diagnosticMetric(label: String, value: String) -> some View {
+    private func diagnosticMetric(label: String, value: String, subtitle: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(label)
                 .font(.system(size: 10))
@@ -286,6 +295,14 @@ struct StatusPanelView: View {
                 .font(.system(size: 11.5, weight: .semibold))
                 .monospacedDigit()
                 .lineLimit(1)
+                .minimumScaleFactor(0.85)
+            if let subtitle {
+                Text(subtitle)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(Color.caption)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -518,6 +535,21 @@ struct StatusPanelView: View {
                                : "The cursor is part of the video (as before)",
                            isOn: Binding(get: { s.localCursor },
                                          set: { model.snapshot.localCursor = $0; model.actions.setLocalCursor($0) }))
+                CardDivider()
+                ToggleLine(title: "Pro bitrate (200 Mb/s)",
+                           detail: s.proBitrate
+                               ? (s.usbSuperSpeed ? "Active at 200 Mb/s over USB 3 / Thunderbolt"
+                                  : "Waiting for USB 3 / Thunderbolt (≥ 5 Gb/s)")
+                               : "Higher ceiling for video, color work, and fast motion on USB 3 / Thunderbolt",
+                           isOn: Binding(get: { s.proBitrate },
+                                         set: { model.snapshot.proBitrate = $0; model.actions.setProBitrate($0) }))
+                CardDivider()
+                ToggleLine(title: "Wide Color (Display P3)",
+                           detail: s.displayP3
+                               ? "Streaming in Display P3 wide gamut (matches iPad Air / Pro panels)"
+                               : "Standard sRGB color gamut",
+                           isOn: Binding(get: { s.displayP3 },
+                                         set: { model.snapshot.displayP3 = $0; model.actions.setDisplayP3($0) }))
             }
             if s.looksLike != nil {
                 Card {
@@ -544,7 +576,7 @@ struct StatusPanelView: View {
                     let bitrateText = s.liveBitrateMbps.map { "\($0) Mb/s" } ?? "--"
                     let columns = Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .leading), count: 3)
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
-                        diagnosticMetric(label: "Transport", value: s.transportLabel ?? "--")
+                        diagnosticMetric(label: "Transport", value: s.transportLabel ?? "--", subtitle: s.transportDetail)
                         diagnosticMetric(label: "FPS", value: fpsText)
                         diagnosticMetric(label: "Encode", value: encText)
                         diagnosticMetric(label: "RTT", value: rttText)
@@ -685,12 +717,38 @@ struct StatusPanelView: View {
                                          set: { model.snapshot.bothSpeakers = $0; model.actions.setBothSpeakers($0) }))
                 if s.bothSpeakers {
                     CardDivider()
+                    AcousticPlacementMap(
+                        placement: Binding(
+                            get: { s.bothSpeakersPlacement },
+                            set: { next in
+                                model.snapshot.bothSpeakersPlacement = next
+                                model.actions.setBothSpeakersPlacement(next)
+                            }),
+                        canTest: s.speaker,
+                        onPlayTest: { model.actions.playStereoTest() }
+                    )
+                    CardDivider()
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack {
+                        HStack(spacing: 6) {
                             Text("Sync delay").font(.system(size: 11, weight: .semibold))
                             Spacer()
+                            Button("USB 45") {
+                                let ms = AcousticStageDSP.recommendedSyncDelayMs(isWiFi: false)
+                                model.snapshot.bothSpeakersDelayMs = ms
+                                model.actions.setBothSpeakersDelayMs(ms)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            Button("Wi-Fi 65") {
+                                let ms = AcousticStageDSP.recommendedSyncDelayMs(isWiFi: true)
+                                model.snapshot.bothSpeakersDelayMs = ms
+                                model.actions.setBothSpeakersDelayMs(ms)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
                             Text("\(Int(s.bothSpeakersDelayMs.rounded())) ms")
                                 .font(.system(size: 11)).foregroundStyle(Color.caption).monospacedDigit()
+                                .frame(minWidth: 36, alignment: .trailing)
                         }
                         NativeSlider(
                             value: Binding(
@@ -1756,5 +1814,207 @@ final class FileTransferNotifier: NSObject, UNUserNotificationCenterDelegate {
             }
         }
         completionHandler()
+    }
+}
+
+/// Mini interactive desk map for Dual-Speaker Acoustic Placement (Tab Audio).
+/// Users can click any magnetic slot or drag the iPad tile to Above, Left, or Right of the Mac.
+private struct AcousticPlacementMap: View {
+    @Binding var placement: SpeakerPlacement
+    var canTest: Bool
+    var onPlayTest: () -> Void
+    @State private var dragPoint: CGPoint?
+
+    private static let spatialSlots: [SpeakerPlacement] = [.aboveMac, .leftOfMac, .rightOfMac]
+
+    private func slotCenter(_ slot: SpeakerPlacement, width: CGFloat) -> CGPoint {
+        let midX = width / 2
+        switch slot {
+        case .aboveMac: return CGPoint(x: midX, y: 27)
+        case .leftOfMac: return CGPoint(x: max(46, midX - 86), y: 74)
+        case .rightOfMac: return CGPoint(x: min(width - 46, midX + 86), y: 74)
+        case .standard: return CGPoint(x: midX, y: 27)
+        }
+    }
+
+    private func nearestSlot(to point: CGPoint, width: CGFloat) -> SpeakerPlacement {
+        Self.spatialSlots.min { a, b in
+            let pa = slotCenter(a, width: width)
+            let pb = slotCenter(b, width: width)
+            return hypot(pa.x - point.x, pa.y - point.y) < hypot(pb.x - point.x, pb.y - point.y)
+        } ?? .aboveMac
+    }
+
+    /// Auto-detects the current Mac hardware family via CoreTypes UTType so the Desk Map
+    /// shows the right SF Symbol on both Intel and all Apple Silicon generations.
+    private static let macDeviceIcon: String = MacSpeakerProfile.currentMacSFSymbol()
+
+    private var macRoleBadge: (text: String, tint: Color) {
+        switch placement {
+        case .standard: return ("L+R", .secondary)
+        case .aboveMac: return ("Warm Body", .orange)
+        case .leftOfMac: return ("R", .accentColor)
+        case .rightOfMac: return ("L", .accentColor)
+        }
+    }
+
+    private var iPadRoleBadge: String {
+        switch placement {
+        case .standard: return "L+R"
+        case .aboveMac: return "Wide Stereo"
+        case .leftOfMac: return "L"
+        case .rightOfMac: return "R"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text("Acoustic placement")
+                    .font(.system(size: 11, weight: .semibold))
+                Spacer()
+                Button {
+                    onPlayTest()
+                } label: {
+                    Label("Test", systemImage: "speaker.wave.2")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(!canTest)
+                .help("Play a brief Left · Center · Right test chime on Mac + iPad")
+
+                Button {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                        placement = .standard
+                    }
+                } label: {
+                    Label("Standard", systemImage: placement == .standard ? "checkmark" : "arrow.counterclockwise")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(placement == .standard)
+                .help("Reset to identical stereo on both speakers")
+            }
+
+            GeometryReader { geo in
+                let width = geo.size.width
+                let macPos = CGPoint(x: width / 2, y: 76)
+                let hoveredSlot = dragPoint.map { nearestSlot(to: $0, width: width) }
+
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.primary.opacity(0.035))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                        )
+
+                    // Magnetic drop slots (Above / Left / Right of Mac)
+                    ForEach(Self.spatialSlots, id: \.self) { slot in
+                        let center = slotCenter(slot, width: width)
+                        let isHighlighted = hoveredSlot == slot
+                        Button {
+                            withAnimation(.spring(response: 0.26, dampingFraction: 0.78)) {
+                                placement = slot
+                            }
+                        } label: {
+                            VStack(spacing: 1) {
+                                Text(slot.title)
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .foregroundStyle(isHighlighted ? Color.accentColor : Color.secondary.opacity(0.75))
+                            }
+                            .frame(width: 68, height: 34)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(isHighlighted ? Color.accentColor.opacity(0.12) : Color.clear)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(
+                                        isHighlighted ? Color.accentColor : Color.primary.opacity(0.16),
+                                        style: StrokeStyle(lineWidth: 1, dash: [3, 3])
+                                    )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .position(center)
+                    }
+
+                    // Fixed Mac anchor in the middle-bottom
+                    VStack(spacing: 1.5) {
+                        HStack(spacing: 3) {
+                            Image(systemName: Self.macDeviceIcon)
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("Mac")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(.primary)
+                        Text(macRoleBadge.text)
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(macRoleBadge.tint)
+                    }
+                    .frame(width: 68, height: 34)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.primary.opacity(0.08))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.16), lineWidth: 1)
+                            )
+                    )
+                    .position(macPos)
+
+                    // Draggable iPad tile when a spatial placement is active
+                    if placement != .standard {
+                        let activeCenter = dragPoint ?? slotCenter(placement, width: width)
+                        VStack(spacing: 1.5) {
+                            HStack(spacing: 3) {
+                                Image(systemName: "ipad.landscape")
+                                    .font(.system(size: 10, weight: .semibold))
+                                Text("iPad")
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
+                            Text(iPadRoleBadge)
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .opacity(0.9)
+                        }
+                        .foregroundStyle(.white)
+                        .frame(width: 68, height: 34)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.accentColor)
+                                .shadow(color: Color.accentColor.opacity(0.32), radius: 4, y: 1)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .gesture(
+                            DragGesture(minimumDistance: 2, coordinateSpace: .named("deskMap"))
+                                .onChanged { value in
+                                    dragPoint = CGPoint(
+                                        x: min(max(value.location.x, 36), width - 36),
+                                        y: min(max(value.location.y, 19), 89)
+                                    )
+                                }
+                                .onEnded { value in
+                                    let target = nearestSlot(to: value.location, width: width)
+                                    withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                                        placement = target
+                                        dragPoint = nil
+                                    }
+                                }
+                        )
+                        .position(activeCenter)
+                    }
+                }
+            }
+            .coordinateSpace(name: "deskMap")
+            .frame(height: 108)
+
+            Text(placement == .standard
+                 ? "Tap Above, Left, or Right to place your iPad around the Mac (or drag it anytime)."
+                 : placement.detail)
+                .font(.system(size: 10.5))
+                .foregroundStyle(Color.caption)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

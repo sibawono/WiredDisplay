@@ -19,7 +19,7 @@ public struct SendScheduler: Sendable {
         public var audioDropped = 0
     }
 
-    public let maxVideoFrames: Int
+    public private(set) var maxVideoFrames: Int
     public let maxUrgentFrames: Int
     private var control = Deque<[UInt8]>()
     private var input = Deque<[UInt8]>()
@@ -38,6 +38,11 @@ public struct SendScheduler: Sendable {
 
     public var isEmpty: Bool { control.isEmpty && input.isEmpty && audio.isEmpty && video.isEmpty }
     public var queuedVideoFrames: Int { video.count }
+
+    /// Adjusts the video queue ceiling dynamically (e.g. 6 frames / 50 ms at 120 Hz vs 4 / 67 ms at 60 Hz).
+    public mutating func setMaxVideoFrames(_ count: Int) {
+        maxVideoFrames = max(1, count)
+    }
 
     /// Control, input and audio (any non-video stream). Never traps: an earlier
     /// `precondition` here crashed the host on the first audio packet (BUG-027).
@@ -123,7 +128,7 @@ public struct PendingFrame: Sendable {
 /// Priority scheduler for unencrypted `PendingFrame`s, with `.cursor` coalescing
 /// and separate congestion-drop accounting for ABR.
 public struct PendingSendScheduler: Sendable {
-    public let maxVideoFrames: Int
+    public private(set) var maxVideoFrames: Int
     public let maxUrgentFrames: Int
     private var control = Deque<PendingFrame>()
     private var input = Deque<PendingFrame>()
@@ -144,6 +149,11 @@ public struct PendingSendScheduler: Sendable {
         control.isEmpty && pendingCursor == nil && input.isEmpty && audio.isEmpty && video.isEmpty
     }
     public var queuedVideoFrames: Int { video.count }
+
+    /// Adjusts the video queue ceiling dynamically (e.g. 6 frames / 50 ms at 120 Hz vs 4 / 67 ms at 60 Hz).
+    public mutating func setMaxVideoFrames(_ count: Int) {
+        maxVideoFrames = max(1, count)
+    }
 
     public mutating func enqueue(urgent frame: PendingFrame) {
         switch frame.stream {

@@ -42,6 +42,10 @@ public struct CodecSet: OptionSet, Sendable, Hashable {
     public static let clipboardSync = CodecSet(rawValue: 1 << 4)
     /// Peer supports 1-tap Lock Screen unlock (`macLockState` / `requestUnlock` control messages).
     public static let remoteUnlock = CodecSet(rawValue: 1 << 5)
+    /// Peer understands `.displaySpace(3)` (`DisplaySpace.larger`).
+    public static let displaySpaceLarger = CodecSet(rawValue: 1 << 6)
+    /// Peer supports bidirectional Pro bitrate (200 Mb/s) toggle sync (`proBitrate` control message).
+    public static let proBitrateControl = CodecSet(rawValue: 1 << 7)
 
     public func contains(_ codec: VideoCodec) -> Bool {
         // Explicit type: a bare `.h264` resolves to VideoCodec and recursed forever.
@@ -196,6 +200,11 @@ public enum ControlMessage: Sendable, Equatable {
     case fileEnd(transferID: UInt32, cancelled: Bool)
     /// Bidirectional: receiver confirmation (accepted/saved or rejected with reason).
     case fileAck(transferID: UInt32, accepted: Bool, message: String)
+    /// Bidirectional: opt-in 200 Mb/s Pro bitrate toggle state (host also reports USB 3/TB availability).
+    case proBitrate(enabled: Bool, available: Bool)
+    /// Host -> client (~1 Hz on pong): live performance telemetry for iPad HUD & Live Performance card.
+    case liveStats(fpsTenths: UInt16, encodeMsTenths: UInt16, rttMsTenths: UInt16,
+                   bitrateMbps: UInt16, dropped: UInt32, transport: String)
 }
 
 /// Canonical message format signed by the iPad Secure Enclave and verified by `pam_wireddisplay.so`.
@@ -328,7 +337,7 @@ public enum InputEvent: Sendable, Equatable {
 
 public enum SessionCodec {
     private enum ControlTag: UInt8 {
-        case hello = 1, streamConfig, requestKeyframe, ping, pong, bye, audioRoute, videoActive, authHello, authProof, decodeFailed, brightness, cursor, cursorImage, panelSize, displaySpace, qualityPreset, volume, sleepMac, authChallenge, authResponse, biometricPublicKey, cameraState, cameraRequestKeyframe, hostNotice, clipboardText, macLockState, requestUnlock, batteryStatus, fileStart, fileChunk, fileEnd, fileAck
+        case hello = 1, streamConfig, requestKeyframe, ping, pong, bye, audioRoute, videoActive, authHello, authProof, decodeFailed, brightness, cursor, cursorImage, panelSize, displaySpace, qualityPreset, volume, sleepMac, authChallenge, authResponse, biometricPublicKey, cameraState, cameraRequestKeyframe, hostNotice, clipboardText, macLockState, requestUnlock, batteryStatus, fileStart, fileChunk, fileEnd, fileAck, proBitrate, liveStats
     }
 
     private enum InputTag: UInt8 {
@@ -466,6 +475,18 @@ public enum SessionCodec {
             writer.u32(transferID)
             writer.u8(accepted ? 1 : 0)
             writer.string(truncatedUTF8(message, maxBytes: SessionConstants.maxReasonBytes))
+        case .proBitrate(let enabled, let available):
+            writer.u8(ControlTag.proBitrate.rawValue)
+            writer.u8(enabled ? 1 : 0)
+            writer.u8(available ? 1 : 0)
+        case .liveStats(let fpsTenths, let encodeMsTenths, let rttMsTenths, let bitrateMbps, let dropped, let transport):
+            writer.u8(ControlTag.liveStats.rawValue)
+            writer.u16(fpsTenths)
+            writer.u16(encodeMsTenths)
+            writer.u16(rttMsTenths)
+            writer.u16(bitrateMbps)
+            writer.u32(dropped)
+            writer.string(truncatedUTF8(transport, maxBytes: 48))
         case .cursorImage(let image):
             writer.u8(ControlTag.cursorImage.rawValue)
             writer.f32(image.width)
@@ -567,7 +588,7 @@ public enum SessionCodec {
             message = .panelSize(width: width, height: height)
         case .displaySpace:
             let raw = try reader.u8()
-            guard raw <= 2 else { throw WireError.invalidValue("displaySpace \(raw)") }
+            guard raw <= 3 else { throw WireError.invalidValue("displaySpace \(raw)") }
             message = .displaySpace(raw)
         case .qualityPreset:
             let raw = try reader.u8()
@@ -652,6 +673,19 @@ public enum SessionCodec {
             let accepted = try reader.u8() != 0
             let text = try reader.string(maxBytes: SessionConstants.maxReasonBytes)
             message = .fileAck(transferID: transferID, accepted: accepted, message: text)
+        case .proBitrate:
+            let enabled = try reader.u8() != 0
+            let available = try reader.u8() != 0
+            message = .proBitrate(enabled: enabled, available: available)
+        case .liveStats:
+            let fpsTenths = try reader.u16()
+            let encodeMsTenths = try reader.u16()
+            let rttMsTenths = try reader.u16()
+            let bitrateMbps = try reader.u16()
+            let dropped = try reader.u32()
+            let transport = try reader.string(maxBytes: 48)
+            message = .liveStats(fpsTenths: fpsTenths, encodeMsTenths: encodeMsTenths, rttMsTenths: rttMsTenths,
+                                 bitrateMbps: bitrateMbps, dropped: dropped, transport: transport)
         case .cursorImage:
             let width = try reader.f32(), height = try reader.f32()
             let hotX = try reader.f32(), hotY = try reader.f32()

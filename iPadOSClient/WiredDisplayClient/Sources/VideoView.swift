@@ -149,7 +149,10 @@ final class VideoView: UIView, UIPointerInteractionDelegate, UIGestureRecognizer
         let maximum = Float(window?.screen.maximumFramesPerSecond ?? 60)
         let link = CADisplayLink(target: self, selector: #selector(refreshPacerTick(_:)))
         let preferred = min(Float(streamRefreshHz), maximum)
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: min(80, preferred), maximum: preferred, preferred: preferred)
+        // Lock the ProMotion floor to `preferred` (e.g. 120 Hz) while streaming > 60 Hz so
+        // LTPO panels do not step down to 80-90 Hz on minor frame arrival jitter; the link is
+        // invalidated as soon as streaming stops so normal LTPO power saving resumes.
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: preferred, maximum: preferred, preferred: preferred)
         link.add(to: .main, forMode: .common)
         refreshPacer = link
         ClientLog.write("refresh: stream \(streamRefreshHz) Hz, screen up to \(Int(maximum)) Hz, requested \(Int(preferred)) Hz")

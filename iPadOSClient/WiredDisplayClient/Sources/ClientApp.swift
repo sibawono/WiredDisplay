@@ -370,6 +370,8 @@ final class AppModel {
         var codecs: CodecSet = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) ? [.h264, .hevc] : [.h264]
         codecs.insert(.clipboardSync)
         codecs.insert(.remoteUnlock)
+        codecs.insert(.displaySpaceLarger)
+        codecs.insert(.proBitrateControl)
         return Hello(role: .client, deviceName: UIDevice.current.name, pixelWidth: width, pixelHeight: height,
                      scale: max(scale, 1), maxRefreshHz: max(refresh, 1), codecs: codecs,
                      pixelsPerInch: Self.pixelsPerInch())
@@ -772,14 +774,18 @@ struct RootView: View {
                 }
             }
 
-            if showStatsHUD, connection.phase == .streaming, connection.liveFPS > 0 {
-                StatsHUD(fps: connection.liveFPS,
-                         latencyMs: connection.liveLatencyMs,
-                         codec: connection.streamConfig.map { $0.codec == .hevc ? "HEVC" : "H.264" })
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .padding(.top, 16).padding(.leading, 16)
-                    .transition(.opacity)
-                    .allowsHitTesting(false)
+            if showStatsHUD, connection.phase == .streaming, (connection.liveFPS > 0 || connection.hostFPS > 0) {
+                DraggableStatsHUD(
+                    fps: connection.hostFPS > 0 ? connection.hostFPS : Double(connection.liveFPS),
+                    glassMs: connection.liveLatencyMs,
+                    encodeMs: connection.hostEncodeMs,
+                    rttMs: connection.hostRTTMs,
+                    bitrateMbps: connection.hostBitrateMbps,
+                    dropped: connection.hostDropped,
+                    transport: connection.hostTransport,
+                    codec: connection.streamConfig.map { $0.codec == .hevc ? "HEVC" : "H.264" }
+                )
+                .transition(.opacity)
             }
 
             VStack(spacing: 10) {
@@ -1319,6 +1325,19 @@ struct ControlsPanel: View {
             qualityPreset: Binding(
                 get: { connection.qualityPreset ?? 0 },
                 set: { connection.qualityPreset = $0; app.session?.setQualityPreset($0) }),
+            proBitrate: Binding(
+                get: { connection.proBitrateEnabled },
+                set: { connection.proBitrateEnabled = $0; app.session?.setProBitrate($0) }),
+            proBitrateAvailable: connection.proBitrateAvailable,
+            livePerformance: LivePerformanceSnapshot(
+                transport: connection.hostTransport,
+                fps: connection.hostFPS > 0 ? connection.hostFPS : Double(connection.liveFPS),
+                encodeMs: connection.hostEncodeMs,
+                glassMs: connection.liveLatencyMs,
+                rttMs: connection.hostRTTMs,
+                bitrateMbps: connection.hostBitrateMbps,
+                dropped: connection.hostDropped
+            ),
             brightness: Binding(
                 get: { Double(connection.screenBrightness) },
                 set: { app.setScreenBrightness(Float($0)) }),
