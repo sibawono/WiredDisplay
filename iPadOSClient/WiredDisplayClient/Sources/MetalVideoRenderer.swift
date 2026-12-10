@@ -561,6 +561,9 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
             }
             let needsDraw = self.lock.withLock { () -> Bool in
                 guard self.generation == generation, !self.backgrounded else { return false }
+                if let current = self.pending, current.sampleID != Self.replayID, sampleID < current.sampleID {
+                    return false
+                }
                 let had = self.pending != nil
                 let replaced = had && self.pending?.sampleID != Self.replayID
                 let decoded = CACurrentMediaTime()

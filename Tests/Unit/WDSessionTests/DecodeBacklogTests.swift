@@ -108,4 +108,22 @@ final class DecodeBacklogTests: XCTestCase {
         XCTAssertEqual(backlog.admit(isKeyframe: true, now: 0), .decode, "one waiting frame: not behind")
         XCTAssertEqual(backlog.admit(isKeyframe: true, now: 0), .decodeSkippingQueued)
     }
+
+    /// P1-245: flush() advances generation so invalidated async decode frames never call
+    /// finished(). reset() must clear `admitted`, otherwise a zombie timestamp trips
+    /// `maxAge` permanently and locks rendering to keyframes (~1.5 fps).
+    func testResetClearsStaleInFlightTimestamps() {
+        var backlog = DecodeBacklog(limit: 30, skipAfter: 6, maxAge: 0.15)
+        XCTAssertEqual(backlog.admit(isKeyframe: true, now: 0.0), .decode)
+        XCTAssertEqual(backlog.admit(isKeyframe: false, now: 0.016), .decode)
+        // Simulate flush() while those 2 async frames are still in flight (no finished() calls).
+        backlog.reset()
+        XCTAssertEqual(backlog.queued, 0)
+        // 1 second later (> maxAge): new stream must decode smoothly, never stall.
+        XCTAssertEqual(backlog.admit(isKeyframe: true, now: 1.0), .decode)
+        backlog.finished()
+        XCTAssertEqual(backlog.admit(isKeyframe: false, now: 1.016), .decode)
+        backlog.finished()
+        XCTAssertEqual(backlog.queued, 0)
+    }
 }

@@ -4103,3 +4103,15 @@ The jump (warp 0.64) also came before the icon had collapsed (0.78), so the inwa
 ## CHANGE ID: P1-244 — WiredDisplay 0.5.14 (build 25): version bump, guide
 
 **Change:** bumped `CFBundleShortVersionString`/`MARKETING_VERSION` to `0.5.14` and `CFBundleVersion`/`CURRENT_PROJECT_VERSION` to `25`, and updated `docs/share/PANDUAN-INSTALASI.txt` for release `v0.5.14` (bundling P1-242 and P1-243).
+
+## CHANGE ID: P1-245 — Fix iPad 1.5 fps freeze loop after flush with async decompression
+
+**Root Cause:** In `P1-242`, `MetalVideoRenderer.decode` switched to `._EnableAsynchronousDecompression` and guarded `backlog.finished()` behind `self.generation == generation`. However, `DecodeBacklog.reset()` (called from `flush()` alongside `generation += 1`) only cleared `waitingForKeyframe` without clearing `admitted`. Any in-flight async frame invalidated by `flush()` (reconnect, Display P3 toggle, resolution change) left a permanent zombie timestamp in `admitted[0]`, causing `isTooOld(now)` (`> 0.15 s`) to fire on every delta frame thereafter and locking the iPad display to keyframe-only ~1.5 fps.
+
+**Change:**
+- **`Shared/Session/DecodeBacklog.swift`:** cleared `admitted` inside `reset()`.
+- **`iPadOSClient/WiredDisplayClient/Sources/MetalVideoRenderer.swift`:** added monotonic `sampleID` guard so an older async decode callback can never overwrite a newer pending frame.
+- **`Tests/Unit/WDSessionTests/DecodeBacklogTests.swift`:** added `testResetClearsStaleInFlightTimestamps`.
+- **Version bump:** `0.5.15 (build 26)` in `scripts/build-host-app.sh`, `project.pbxproj`, and `docs/share/PANDUAN-INSTALASI.txt`.
+
+**Verified:** full `swift test` (all green, including 11/11 `DecodeBacklogTests`), verified live on iPad (`metal on glass: 60.0 fps`, `0` stalls).
