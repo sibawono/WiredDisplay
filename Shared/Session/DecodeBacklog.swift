@@ -59,8 +59,13 @@ public struct DecodeBacklog: Sendable, Equatable {
         if !admitted.isEmpty { admitted.removeFirst() }
     }
 
-    /// The renderer was flushed: the next frame it gets is a keyframe anyway.
-    public mutating func reset() { waitingForKeyframe = false }
+    /// The renderer was flushed (and generation advanced): clear pending admission
+    /// timestamps so invalidated in-flight async frames cannot leave zombie entries
+    /// that permanently trip `maxAge` and lock the decoder to keyframe-only 1.5 fps.
+    public mutating func reset() {
+        admitted.removeAll(keepingCapacity: true)
+        waitingForKeyframe = false
+    }
 
     private func isTooOld(_ now: Double) -> Bool {
         guard let oldest = admitted.first else { return false }
