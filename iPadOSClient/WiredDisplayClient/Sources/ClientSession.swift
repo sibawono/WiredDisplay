@@ -38,6 +38,15 @@ final class ConnectionModel {
     var displaySpace: Int?
     /// Current Mac Quality preset (0 = Balanced, 1 = Pro, 2 = Ultra, 3 = High Color); nil if unknown.
     var qualityPreset: Int?
+    var proBitrateEnabled = false
+    var proBitrateAvailable = false
+    /// Host-reported Live Performance telemetry (~1 Hz).
+    var hostFPS: Double = 0
+    var hostEncodeMs: Double?
+    var hostRTTMs: Double?
+    var hostBitrateMbps: Int?
+    var hostDropped = 0
+    var hostTransport: String?
     var speakerOn = false
     var microphoneOn = false
     /// Set while an unknown Mac waits for the user to confirm pairing (D-023).
@@ -765,6 +774,20 @@ final class ClientSession: @unchecked Sendable {
                 ui { $0.displaySpace = Int(raw) }
             case .qualityPreset(let raw):
                 ui { $0.qualityPreset = min(Int(raw), 2) }
+            case .proBitrate(let enabled, let available):
+                ui {
+                    $0.proBitrateEnabled = enabled
+                    $0.proBitrateAvailable = available
+                }
+            case .liveStats(let fpsTenths, let encodeMsTenths, let rttMsTenths, let bitrateMbps, let dropped, let transport):
+                ui {
+                    $0.hostFPS = Double(fpsTenths) / 10.0
+                    $0.hostEncodeMs = encodeMsTenths > 0 ? Double(encodeMsTenths) / 10.0 : nil
+                    $0.hostRTTMs = rttMsTenths > 0 ? Double(rttMsTenths) / 10.0 : nil
+                    $0.hostBitrateMbps = bitrateMbps > 0 ? Int(bitrateMbps) : nil
+                    $0.hostDropped = Int(dropped)
+                    $0.hostTransport = transport.isEmpty ? nil : transport
+                }
             case .volume(let level, let muted):
                 ui { $0.macVolume = level; $0.macMuted = muted }
                 if let apply = onMacVolume { DispatchQueue.main.async { MainActor.assumeIsolated { apply(level, muted) } } }
@@ -870,9 +893,9 @@ final class ClientSession: @unchecked Sendable {
         }
     }
 
-    /// Ask the Mac to change its Display Space (0 = Default, 1 = More, 2 = Most).
+    /// Ask the Mac to change its Display Space (0 = Default, 1 = More, 2 = Most, 3 = Larger).
     func setDisplaySpace(_ index: Int) {
-        guard (0...2).contains(index) else { return }
+        guard (0...3).contains(index) else { return }
         queue.async { [self] in
             guard trustedPeer != nil, let connection else { return }
             send(stream: .control, payload: SessionCodec.encode(.displaySpace(UInt8(index))), on: connection)
@@ -885,6 +908,14 @@ final class ClientSession: @unchecked Sendable {
         queue.async { [self] in
             guard trustedPeer != nil, let connection else { return }
             send(stream: .control, payload: SessionCodec.encode(.qualityPreset(UInt8(index))), on: connection)
+        }
+    }
+
+    /// Ask the Mac to toggle Pro bitrate (200 Mb/s over USB 3 / Thunderbolt).
+    func setProBitrate(_ enabled: Bool) {
+        queue.async { [self] in
+            guard trustedPeer != nil, let connection else { return }
+            send(stream: .control, payload: SessionCodec.encode(.proBitrate(enabled: enabled, available: false)), on: connection)
         }
     }
 

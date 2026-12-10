@@ -62,7 +62,8 @@ public final class UsbmuxConnection {
             throw failing("setsockopt(SO_NOSIGPIPE)", errno)
         }
         // macOS defaults AF_UNIX stream buffers to 8 KiB, forcing 20-250+ write() syscalls per video frame.
-        var bufSize: Int32 = 512 * 1024
+        // 1 MiB holds full 200 Mb/s 4:4:4 10-bit keyframes in a single write() without EAGAIN/poll churn.
+        var bufSize: Int32 = 1024 * 1024
         _ = setsockopt(descriptor, SOL_SOCKET, SO_SNDBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size))
         _ = setsockopt(descriptor, SOL_SOCKET, SO_RCVBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size))
         let connected = withUnsafePointer(to: &address) { pointer in

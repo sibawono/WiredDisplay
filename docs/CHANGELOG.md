@@ -4063,3 +4063,43 @@ The jump (warp 0.64) also came before the icon had collapsed (0.78), so the inwa
   - It names 0.5.13.
   - Step A1 says SignRelay.app is in the DMG's Extras folder (P1-222).
 - The release carries P1-175 to P1-241.
+
+## CHANGE ID: P1-242 — ProMotion 120 Hz performance audit & pipelined encode/decode optimization
+
+**Request (owner):** "audit dan optimasi peforma, dari reddit yang menggunakan ipad pro mengatakan kalau promotion tidak menghasilkan 120hz, mentok di 90+hz".
+
+**Root Causes Found:**
+1. **Per-frame synchronous `VTCompressionSessionCompleteFrames` (`macOSHost/Host/VideoEncoder.swift`):** calling `VTCompressionSessionCompleteFrames` synchronously on every HEVC frame on serial `encodeQueue` forced VideoToolbox pipeline depth to 1. With ~9.3–10.2 ms Apple Silicon HEVC encode time per frame, throughput was mathematically capped at ~90–99 fps (~95 fps) instead of 120 fps.
+2. **Synchronous `VTDecompressionSessionDecodeFrame` (`iPadOSClient/WiredDisplayClient/Sources/MetalVideoRenderer.swift`):** decoding with `flags: []` blocked `decodeQueue` on every frame instead of pipelining hardware decompression on M-series iPad Pro.
+3. **ProMotion `CAFrameRateRange` floor at 80 Hz (`iPadOSClient/WiredDisplayClient/Sources/VideoView.swift`):** `minimum: min(80, preferred)` allowed LTPO ProMotion panels to step down to 80–90 Hz on minor frame arrival jitter.
+4. **120 Hz USB-C bitrate budget (`macOSHost/Host/HostController.swift`):** default 80 Mbit/s was halved per frame at 120 Hz compared to 60 Hz.
+
+**Change:**
+- **macOS Host (`VideoEncoder.swift`, `EncoderRateLimits.swift`):** implemented Adaptive Motion Pipelining (`shouldPipelineHEVC`, `< 25 ms` frame gap): isolated/low-FPS frames (typing, clicks, idle) still flush immediately for ~9.6 ms latency, while continuous 60/120 Hz motion runs asynchronously (`maxInFlightEncode = 3`) with an adaptive idle flush (`12 ms` at 120 Hz, `22 ms` at 60 Hz) when motion stops. Measured on Apple Silicon: iPad Pro 13" M4 4:2:0 10-bit 160 Mb/s jumped from 93.0 → 148.6 fps (+59.8%); 3180×2384 4:4:4 10-bit 200 Mb/s jumped from 69.4 → 120.2 fps (+73.2%).
+- **macOS Host (`UsbmuxCodec.swift`, `EncoderRateLimits.swift`, `HostController.swift`, `HostFleet.swift`, `StatusPanel.swift`, `main.swift`):** read true physical USB link speed from IOKit `IOUSBHostDevice` (`Device Speed`, fixing macOS `usbmuxd`'s hardcoded 480 Mbps on 10 Gbps links), scaled default USB-C bitrate safely (USB 2.0: 80/110 Mb/s; USB 3/4/Thunderbolt ≥5 Gbps: 110/160 Mb/s), added an opt-in live-switching **Pro bitrate (200 Mb/s)** toggle in Display settings (active only on USB 3 / Thunderbolt), and showed 2-line USB transport categories (`USB-C 2.0`, `USB 3.0`, `USB 3.1/3.2`, `USB 3.2`, `Thunderbolt` + speed) in Live Performance diagnostics, with unit tests in `EncoderRateLimitsTests`.
+- **Transport (`UsbmuxClient.swift`, `SendScheduler.swift`, `FramedSocket.swift`, `NWFramedConnection.swift`, `HostController.swift`):** raised `usbmuxd` socket `SO_SNDBUF`/`SO_RCVBUF` from 512 KiB to 1 MiB for 200 Mb/s keyframes, and scaled `maxVideoFrames` from 4 (≤60 Hz) to 6 (>60 Hz) to keep ~50 ms send-queue headroom at 120 Hz.
+- **Live Stats HUD & iPad Live Performance (`Messages.swift`, `HostController.swift`, `ClientSession.swift`, `ClientApp.swift`, `ClientUI.swift`):** moved the iPad Live Stats HUD from top-left (where it overlapped the macOS Apple menu / window controls) to a **draggable top-center pill** aligned with the empty middle of the macOS menu bar (double-tap to reset), streamed host telemetry (~1 Hz via `.liveStats`) to display FPS, Encode, RTT, Bitrate, and Transport both in the HUD pill and in a new 3×2 **Live Performance** card inside the iPad Controls panel.
+- **Pro Bitrate 2-Way Sync (`Messages.swift`, `HostController.swift`, `ClientSession.swift`, `ClientApp.swift`, `ClientUI.swift`):** mirrored the **Pro bitrate (200 Mb/s)** toggle into the iPad Controls panel (Display tab) with capability-negotiated 2-way sync (`.proBitrateControl`, `1 << 7`), and updated `ClientSession.setDisplaySpace` to allow wire ID `3` (`Larger`).
+- **Wide Color (`HostController.swift`, `HostFleet.swift`, `StatusPanel.swift`, `main.swift`):** added **Wide Color (Display P3)** toggle in Display settings (persisted in `UserDefaults`, recreates virtual display/capture/encoder with Display P3 primaries, matching `MetalVideoRenderer`'s dynamic Display P3 `CAMetalLayer` colorspace).
+- **Display Space (`DisplaySpace.swift`, `HostController.swift`, `ClientUI.swift`):** added **Larger** (`0.86×`, wire ID `3`, backward-compatible with `0 = Default`, `1 = More`, `2 = Most`) so iPads using iPadOS Display Zoom: More Space (`3180×2384` → `1368×1026 pt`, matching native 2×) and standard iPads alike get a comfortable larger-UI option alongside `[ Larger | Default | More | Most ]`.
+- **iPadOS Client (`MetalVideoRenderer.swift`):** enabled `[._EnableAsynchronousDecompression]` in `VTDecompressionSessionDecodeFrame` with generation-guarded `backlog.finished()` completion accounting.
+- **iPadOS Client (`VideoView.swift`):** locked `CADisplayLink.preferredFrameRateRange` minimum to `preferred` (120 Hz) while streaming > 60 Hz; invalidated on disconnect so LTPO power saving resumes normally.
+
+**Verified:** `swift build --product WiredDisplayHost`, `swift test` (all green), and iPadOS Release `xcodebuild` (unsigned). **Not yet tested on hardware:** 120 Hz ProMotion iPad Pro.
+
+## CHANGE ID: P1-243 — Dual-Speaker Acoustic Placement DSP (Both Speakers)
+
+**Request (owner):** configure acoustic placement for Both Speakers (Mac + iPad) matching physical layout (`Standard`, `Above`, `Left`, `Right`), auto-tuned per Mac hardware speaker capability.
+
+**Change:**
+- **Acoustic DSP & Hardware Speaker Profiles (`Shared/HostCore/AcousticStage.swift`, `AcousticStageTests.swift`):** added `SpeakerPlacement` (`standard`, `aboveMac`, `leftOfMac`, `rightOfMac`), 5 separated `MacSpeakerProfile` categories (auto-detected via CoreTypes `UTType` `com.apple.device-model-code` + CoreAudio `kAudioDevicePropertyTransportType`/`kAudioDevicePropertyDataSource`), RT-safe `BiquadHighPass`, `BiquadHighShelf`, C1-smooth soft-knee limiter, 10 ms clickless crossfade, and `AcousticStageDSP`:
+  - `aboveMac`: transparent, zero double-EQ shaping adapted per Mac hardware — **Mac mini** (`90 Hz` HPF, `-3.5 dB` shelf > `2.4 kHz`), **Mac Studio** (`75 Hz`, `-3.0 dB` > `2.6 kHz`), **Mac Pro** (`70 Hz`, `-3.0 dB` > `2.6 kHz`), **MacBook / iMac** (`50 Hz`, `-2.5 dB` > `3.0 kHz`), **External / DAC / Line-Out** (`30 Hz`, `-1.5 dB` > `3.5 kHz`) — while iPad plays full-center wide stereo (`0.96×` Mid, `+14%` Side, soft-limited).
+  - `leftOfMac` / `rightOfMac`: horizontal stereo stage split with natural crossfeed so Left/Right audio follows physical device placement.
+  - `standard`: bit-exact pass-through (zero copy).
+- **Host Audio & UI (`HostAudioBridge.swift`, `HostController.swift`, `HostFleet.swift`, `StatusPanel.swift`, `main.swift`):** live-switching placement DSP in `makeMirrorSource` and speaker send path without restarting `AVAudioEngine`, persisted in `UserDefaults` (`bothSpeakersPlacement`), with an interactive **Mini Desk Map** (auto-detected native Mac SF Symbol & `ipad.landscape`), native bordered **Test** (L·C·R chime) & **Standard** buttons, and **USB 45 ms / Wi-Fi 65 ms** Sync delay quick presets.
+
+**Verified:** `swift test` (all green, including 6 `AcousticStageTests`), `build-host-app.sh`.
+
+## CHANGE ID: P1-244 — WiredDisplay 0.5.14 (build 25): version bump, guide
+
+**Change:** bumped `CFBundleShortVersionString`/`MARKETING_VERSION` to `0.5.14` and `CFBundleVersion`/`CURRENT_PROJECT_VERSION` to `25`, and updated `docs/share/PANDUAN-INSTALASI.txt` for release `v0.5.14` (bundling P1-242 and P1-243).

@@ -325,9 +325,16 @@ final class StatusMenu: NSObject {
         s.iPadBatteryLevel = status.iPadBatteryLevel
         s.iPadBatteryCharging = status.iPadBatteryCharging
         switch status.activeTransport {
-        case .usb: s.transportLabel = "USB-C"
-        case .wifi: s.transportLabel = (status.wifiDirect == true) ? "Direct Wi-Fi" : "Wi-Fi"
-        case nil: s.transportLabel = nil
+        case .usb:
+            let display = EncoderRateLimits.usbTransportDisplay(bps: status.usbLinkSpeedBps)
+            s.transportLabel = display.title
+            s.transportDetail = display.detail
+        case .wifi:
+            s.transportLabel = (status.wifiDirect == true) ? "Direct Wi-Fi" : "Wi-Fi"
+            s.transportDetail = nil
+        case nil:
+            s.transportLabel = nil
+            s.transportDetail = nil
         }
         s.liveFPS = status.liveFPS
         s.liveEncodeP50Ms = status.liveEncodeP50Ms
@@ -366,10 +373,14 @@ final class StatusMenu: NSObject {
         s.autoSwitchAudio = controller.audioRouter.isEnabled
         s.matchRefresh = controller.refreshFollowsIPad
         s.localCursor = controller.localCursor
+        s.proBitrate = controller.proBitrate
+        s.usbSuperSpeed = status.activeTransport == .usb && EncoderRateLimits.isUSBSuperSpeed(bps: status.usbLinkSpeedBps)
+        s.displayP3 = controller.displayP3
         s.autoSwitchMicrophone = controller.audioRouter.usesHeadsetMicrophone
         s.bothSpeakers = HostController.bothSpeakers
         s.bothSpeakersDelayMs = HostController.bothSpeakersDelayMs
         s.bothSpeakersBalance = HostController.bothSpeakersBalance
+        s.bothSpeakersPlacement = HostController.bothSpeakersPlacement
         s.paired = controller.trust.peers.map { .init(name: $0.name, model: $0.model, key: String($0.fingerprint.prefix(8))) }
         if status.iPadName != nil { s.connectionCode = controller.connectionCode.withLock { $0 } }
         let bioKey = controller.biometricPublicKey
@@ -440,7 +451,7 @@ final class StatusMenu: NSObject {
             let lines = [
                 "WiredDisplay \(snap.version)",
                 "State: \(snap.stateText)",
-                "Transport: \(snap.transportLabel ?? "n/a")",
+                "Transport: \(snap.transportLabel ?? "n/a")\(snap.transportDetail.map { " (\($0))" } ?? "")",
                 "Display: \(snap.looksLike ?? "n/a") (\(snap.pixels ?? "n/a"))",
                 "Encoding: \(snap.encoding ?? "n/a")",
                 String(format: "Performance: %.1f fps · encode p50 %.1f ms · RTT %@ · drops %d",
@@ -480,6 +491,8 @@ final class StatusMenu: NSObject {
         }
         a.setAutoSwitchAudio = { fleet.audioRouter.isEnabled = $0 }
         a.setMatchRefresh = { fleet.setRefreshFollowsIPad($0) }
+        a.setProBitrate = { fleet.setProBitrate($0) }
+        a.setDisplayP3 = { fleet.setDisplayP3($0) }
         a.setKeepDisplayAwake = { fleet.setKeepAwake(display: $0) }
         a.setKeepMacAwake = { fleet.setKeepAwake(mac: $0) }
         a.setTransportMode = { [weak self] mode in
@@ -499,6 +512,8 @@ final class StatusMenu: NSObject {
         a.setBothSpeakers = { fleet.setBothSpeakers($0) }
         a.setBothSpeakersDelayMs = { fleet.setBothSpeakersDelayMs($0) }
         a.setBothSpeakersBalance = { fleet.setBothSpeakersBalance($0) }
+        a.setBothSpeakersPlacement = { fleet.setBothSpeakersPlacement($0) }
+        a.playStereoTest = { fleet.playStereoTest() }
         a.setCamera = { [weak self] enabled, centerStage in
             fleet.setCamera(enabled: enabled, centerStage: centerStage)
             self?.refresh()

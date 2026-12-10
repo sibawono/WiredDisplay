@@ -492,7 +492,6 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
         guard let admitted else { return }
         decodeQueue.async { [self] in
             decode(sample, enqueued: enqueued, generation: admitted.generation, token: admitted.token)
-            lock.withLock { backlog.finished() }
         }
     }
 
@@ -512,9 +511,20 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
     // MARK: decode (decodeQueue)
 
     private func decode(_ sample: CMSampleBuffer, enqueued: CFTimeInterval, generation: Int, token: Int) {
+        let finishBacklog: @Sendable () -> Void = { [weak self] in
+            self?.lock.withLock {
+                if self?.generation == generation { self?.backlog.finished() }
+            }
+        }
         // Flushed meanwhile, or overtaken by a keyframe while behind.
-        guard lock.withLock({ self.generation == generation && token >= skipBelow }) else { return }
-        guard let format = CMSampleBufferGetFormatDescription(sample) else { return }
+        guard lock.withLock({ self.generation == generation && token >= skipBelow }) else {
+            finishBacklog()
+            return
+        }
+        guard let format = CMSampleBufferGetFormatDescription(sample) else {
+            finishBacklog()
+            return
+        }
         if session == nil || sessionFormat.map({ !CMFormatDescriptionEqual($0, otherFormatDescription: format) }) ?? true {
             // Balanced switches 4:2:0 <-> 4:4:4 lanes: keep the previous
             // decoder ready instead of rebuilding it every switch (D-042).
@@ -529,12 +539,19 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
             sessionFormat = format
             while spare.count > 1 { VTDecompressionSessionInvalidate(spare.removeFirst().session) }
         }
-        guard let session else { return }
+        guard let session else {
+            finishBacklog()
+            return
+        }
         let sampleID = CMTimeConvertScale(sample.presentationTimeStamp, timescale: 1_000_000_000, method: .default).value
         let transitMS = (CMGetAttachment(sample, key: "WiredDisplayTransitMS" as CFString, attachmentModeOut: nil) as? NSNumber)?.doubleValue
         var flags = VTDecodeInfoFlags()
-        let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [],
+        // Asynchronous hardware decompression lets iPad Pro M-series decoders pipeline
+        // consecutive 120 Hz frames instead of stalling decodeQueue per frame.
+        let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample,
+                                                       flags: [._EnableAsynchronousDecompression],
                                                        infoFlagsOut: &flags) { [weak self] status, _, image, _, _ in
+            defer { finishBacklog() }
             guard let self else { return }
             guard status == noErr, let image else {
                 self.lock.withLock {
@@ -554,6 +571,7 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
             if needsDraw { self.presentQueue.async { self.drawPending() } }
         }
         if status != noErr {
+            finishBacklog()
             lock.withLock {
                 if self.generation == generation { failed = "decode submit \(status)" }
             }

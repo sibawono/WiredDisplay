@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import os
+import WDHostCore
 import WDMacAudio
 import WDSession
 
@@ -58,8 +59,11 @@ final class HostAudioBridge: @unchecked Sendable {
     private var speakerIdleStopWork: DispatchWorkItem?
     private static let speakerIdleGrace: TimeInterval = 3.0
 
+    private let localMirrorPlacement = OSAllocatedUnfairLock<SpeakerPlacement>(initialState: .standard)
+
     init(macSpeaker: @escaping @Sendable () -> AudioDeviceID? = { nil },
          localMirrorEnabled: Bool = false, localMirrorDelayMs: Double = 45, localMirrorGain: Float = 1.0,
+         localMirrorPlacement: SpeakerPlacement = .standard,
          workQueue: DispatchQueue? = nil,
          send: @escaping @Sendable (AudioPacket) -> Void) {
         self.workQueue = workQueue
@@ -67,11 +71,26 @@ final class HostAudioBridge: @unchecked Sendable {
         self.localMirrorEnabled = localMirrorEnabled
         self.localMirrorDelayMs = localMirrorDelayMs
         self.localMirrorGain = min(max(localMirrorGain, 0), 1.5)
+        self.localMirrorPlacement.withLock { $0 = localMirrorPlacement }
         let counters = counters
         let mirrorBuffer = localMirrorBuffer
+        let placementLock = self.localMirrorPlacement
         self.send = { packet in
-            send(packet)
-            if let mirror = mirrorBuffer.withLock({ $0 }) { mirror.push(packet) }
+            if let mirror = mirrorBuffer.withLock({ $0 }) {
+                mirror.push(packet)
+                let placement = placementLock.withLock { $0 }
+                if placement != .standard {
+                    let shaped = AudioPacket(
+                        channels: packet.channels,
+                        samples: AcousticStageDSP.processIPadSamples(packet.samples, channels: Int(packet.channels), placement: placement)
+                    )
+                    send(shaped)
+                } else {
+                    send(packet)
+                }
+            } else {
+                send(packet)
+            }
             let sent = counters.withLock { $0.sent += 1; return $0.sent }
             if sent == 1 || sent % 5000 == 0 { Log.info("audio: speaker packets sent to iPad: \(sent)") }
         }
@@ -353,13 +372,40 @@ final class HostAudioBridge: @unchecked Sendable {
     }
 
     /// Updates "Both Speakers" settings (called on `audioQueue`).
-    func setLocalMirror(enabled: Bool, delayMs: Double, gain: Float) {
+    func setLocalMirror(enabled: Bool, delayMs: Double, gain: Float, placement: SpeakerPlacement = .standard) {
         mirrorLock.lock()
         localMirrorEnabled = enabled
         localMirrorDelayMs = min(max(delayMs, 0), 120)
         localMirrorGain = min(max(gain, 0), 1.5)
         mirrorLock.unlock()
+        localMirrorPlacement.withLock { $0 = placement }
         reconcileLocalMirror()
+    }
+
+    private let stereoTestQueue = DispatchQueue(label: "wireddisplay.host.audio.stereotest", qos: .userInteractive)
+    private let stereoTestGeneration = OSAllocatedUnfairLock(initialState: UInt64(0))
+
+    /// Plays a gentle 1.5 s Left -> Center -> Right stereo chime through the active
+    /// speaker pipeline (both iPad + Mac mirror, shaped by current Acoustic placement & Sync delay).
+    func playStereoTest() {
+        let gen = stereoTestGeneration.withLock { g -> UInt64 in g &+= 1; return g }
+        // Ensure the local Mac mirror is awake if Both Speakers is enabled even when no Mac app is playing.
+        if localMirrorEnabled && !isSpeakerRunning && speakerWanted {
+            try? startSpeaker()
+        }
+        let chunks = AcousticStageDSP.generateStereoTestChunks(sampleRate: Int(SessionConstants.audioSampleRate), chunkFrames: 480)
+        let sendPacket = self.send
+        let genLock = self.stereoTestGeneration
+        stereoTestQueue.async {
+            for (index, samples) in chunks.enumerated() {
+                if genLock.withLock({ $0 != gen }) { return }
+                let packet = AudioPacket(channels: SessionConstants.speakerChannels, samples: samples)
+                sendPacket(packet)
+                if index < chunks.count - 1 {
+                    Thread.sleep(forTimeInterval: 0.010)
+                }
+            }
+        }
     }
 
     /// Keeps the Mac speaker mirror running iff enabled, speaker is active, and
@@ -395,7 +441,12 @@ final class HostAudioBridge: @unchecked Sendable {
             let engine = AVAudioEngine()
             try AudioDevices.bind(engine.outputNode, to: device)
             AudioDevices.setBufferFrameSize(device, frames: Self.ioBufferFrames)
-            let source = Self.makeMirrorSource(bufferLock: localMirrorBuffer)
+            let speakerProfile = Self.detectSpeakerProfile(for: device)
+            let source = Self.makeMirrorSource(
+                bufferLock: localMirrorBuffer,
+                placementLock: localMirrorPlacement,
+                speakerProfile: speakerProfile
+            )
             engine.attach(source)
             engine.connect(source, to: engine.mainMixerNode,
                            format: AVAudioFormat(standardFormatWithSampleRate: SessionConstants.audioSampleRate, channels: 2))
@@ -411,7 +462,7 @@ final class HostAudioBridge: @unchecked Sendable {
                     self?.reconcileLocalMirror()
                 }
             }
-            Log.info("audio: Mac speaker mirror started on device \(device) (sync delay \(Int(localMirrorDelayMs.rounded())) ms, level \(Int((localMirrorGain * 100).rounded()))%)")
+            Log.info("audio: Mac speaker mirror started on device \(device) (profile \(speakerProfile.rawValue), sync delay \(Int(localMirrorDelayMs.rounded())) ms, level \(Int((localMirrorGain * 100).rounded()))%)")
         } catch {
             localMirrorBuffer.withLock { $0 = nil }
             Log.warn("audio: Mac speaker mirror could not start: \(error)")
@@ -572,16 +623,58 @@ final class HostAudioBridge: @unchecked Sendable {
         }
     }
 
-    /// Render block for the local Mac speaker mirror; reads the current buffer
-    /// so sync delay adjustments apply live without restarting the engine.
-    private nonisolated static func makeMirrorSource(bufferLock: OSAllocatedUnfairLock<AudioJitterBuffer?>) -> AVAudioSourceNode {
+    /// Auto-detects whether the active Mac mirror output is a tiny compact built-in driver
+    /// (Mac mini / Mac Studio / Mac Pro), a multi-speaker MacBook/iMac array, or external speakers.
+    private static func detectSpeakerProfile(for device: AudioDeviceID) -> MacSpeakerProfile {
+        var transport: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        var transportAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let hasTransport = AudioObjectGetPropertyData(device, &transportAddr, 0, nil, &size, &transport) == noErr
+        var isBuiltInSpeaker = hasTransport && transport == kAudioDeviceTransportTypeBuiltIn
+
+        if isBuiltInSpeaker {
+            // 3.5 mm headphone / line-out jack shares built-in transport but uses data source 'hdpn'.
+            var dataSource: UInt32 = 0
+            var dsSize = UInt32(MemoryLayout<UInt32>.size)
+            var dsAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyDataSource,
+                mScope: kAudioDevicePropertyScopeOutput,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            if AudioObjectGetPropertyData(device, &dsAddr, 0, nil, &dsSize, &dataSource) == noErr {
+                let headphoneFourCC: UInt32 = 0x6864706E // 'hdpn'
+                if dataSource == headphoneFourCC {
+                    isBuiltInSpeaker = false
+                }
+            }
+        }
+        return MacSpeakerProfile.classify(
+            modelIdentifier: MacSpeakerProfile.currentMacModelIdentifier(),
+            isBuiltInSpeaker: isBuiltInSpeaker
+        )
+    }
+
+    /// Render block for the local Mac speaker mirror; reads the current buffer and acoustic
+    /// placement live without restarting the engine (RT-safe: zero heap allocations).
+    private nonisolated static func makeMirrorSource(
+        bufferLock: OSAllocatedUnfairLock<AudioJitterBuffer?>,
+        placementLock: OSAllocatedUnfairLock<SpeakerPlacement>,
+        speakerProfile: MacSpeakerProfile
+    ) -> AVAudioSourceNode {
         let format = AVAudioFormat(standardFormatWithSampleRate: SessionConstants.audioSampleRate, channels: 2)!
+        var dsp = AcousticStageDSP(speakerProfile: speakerProfile)
         return AVAudioSourceNode(format: format) { _, _, frameCount, bufferList -> OSStatus in
             let list = UnsafeMutableAudioBufferListPointer(bufferList)
             let first = list.count > 0 ? list[0].mData?.assumingMemoryBound(to: Float.self) : nil
             let second = list.count > 1 ? list[1].mData?.assumingMemoryBound(to: Float.self) : nil
             if let buffer = bufferLock.withLock({ $0 }) {
                 buffer.pull(first, second, frames: Int(frameCount))
+                let placement = placementLock.withLock { $0 }
+                dsp.processMacMirror(left: first, right: second, frames: Int(frameCount), placement: placement)
             } else {
                 let count = Int(frameCount)
                 first?.update(repeating: 0, count: count)

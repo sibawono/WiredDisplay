@@ -121,6 +121,8 @@ public struct UsbmuxDevice: Equatable, Sendable {
     /// Negotiated USB link speed in bit/s, when usbmuxd reports it.
     public var connectionSpeed: Int?
     public var productID: Int?
+    /// USB bus location ID reported by usbmuxd (matches IOKit `IOUSBHostDevice` `locationID`).
+    public var locationID: Int? = nil
 
     /// Parses a `ListDevices` reply. Entries that are malformed are skipped
     /// rather than trusted; a reply without a DeviceList is an error.
@@ -142,7 +144,8 @@ public struct UsbmuxDevice: Equatable, Sendable {
             }
             return UsbmuxDevice(deviceID: deviceID, serialNumber: serial, connectionType: type,
                                 connectionSpeed: properties["ConnectionSpeed"] as? Int,
-                                productID: properties["ProductID"] as? Int)
+                                productID: properties["ProductID"] as? Int,
+                                locationID: properties["LocationID"] as? Int)
         }
     }
 

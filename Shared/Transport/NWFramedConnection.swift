@@ -98,6 +98,10 @@ public final class NWFramedConnection: FramedTransport, @unchecked Sendable {
     public var congestionDroppedVideoFrames: Int { lock.withLock { scheduler.stats.videoCongestionDropped } }
     public var queuedVideoFrames: Int { lock.withLock { scheduler.queuedVideoFrames } }
 
+    public func setMaxVideoFrames(_ count: Int) {
+        lock.withLock { scheduler.setMaxVideoFrames(count) }
+    }
+
     public func start() {
         let timer = DispatchSource.makeTimerSource(queue: ioQueue)
         timer.schedule(deadline: .now() + TransportConstants.wifiDialTimeout)
