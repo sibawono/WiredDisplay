@@ -1,0 +1,25 @@
+name: Feature Request
+description: Suggest an improvement or new capability for WiredDisplay
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What workflow or setup are you trying to improve?
+      placeholder: "e.g. When using a headless Mac mini while traveling..."
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: How would you like WiredDisplay to behave?
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Hardware / Setup Context (optional)
+      placeholder: "Mac model, iPad model, accessories (Magic Keyboard, Apple Pencil, etc.)"

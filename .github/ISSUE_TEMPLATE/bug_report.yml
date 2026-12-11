@@ -1,0 +1,63 @@
+name: Bug Report
+description: Report a crash, connection issue, audio glitch, or display problem
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please fill in the environment details below so we can reproduce it quickly.
+  - type: input
+    id: version
+    attributes:
+      label: WiredDisplay Version
+      placeholder: "e.g. 0.5.16 (build 27)"
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: Mac Model & macOS Version
+      placeholder: "e.g. Mac mini M4 (headless), macOS 26.2"
+    validations:
+      required: true
+  - type: input
+    id: ipad
+    attributes:
+      label: iPad Model & iPadOS Version
+      placeholder: "e.g. iPad Air 13\" (M2), iPadOS 18.4, Display Zoom: More Space"
+    validations:
+      required: true
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Connection Mode
+      options:
+        - USB-C (Wired)
+        - Auto (USB-C / Wi-Fi)
+        - Encrypted Local Wi-Fi
+    validations:
+      required: true
+  - type: dropdown
+    id: quality
+    attributes:
+      label: Quality Preset & Display Space
+      options:
+        - Balanced (4:2:0)
+        - Pro (4:2:0 10-bit)
+        - Ultra (4:4:4 10-bit)
+        - High Color (4:4:4 8-bit)
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and the steps to reproduce it.
+      placeholder: "1. Connect iPad over USB-C\n2. Switch Display Space to Larger\n3. ..."
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs (optional)
+      description: Paste relevant lines from `~/Library/Logs/WiredDisplayHost.log` (host) or the iPad client log. Please remove any personal names/hostnames if needed.
+      render: text

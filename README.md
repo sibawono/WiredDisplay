@@ -16,6 +16,7 @@
 <p align="center">
   <a href="https://github.com/sibawono/WiredDisplay/releases/latest"><img src="https://img.shields.io/github/v/release/sibawono/WiredDisplay?label=Release&color=007AFF" alt="Latest release"></a>
   <a href="https://github.com/sibawono/WiredDisplay/releases"><img src="https://img.shields.io/github/downloads/sibawono/WiredDisplay/total?label=Downloads&color=34C759" alt="Total downloads"></a>
+  <a href="https://github.com/sibawono/WiredDisplay/actions/workflows/tests.yml"><img src="https://github.com/sibawono/WiredDisplay/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14+">
   <img src="https://img.shields.io/badge/iPadOS-17%2B-black?logo=apple" alt="iPadOS 17+">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/sibawono/WiredDisplay?color=gray" alt="GPL-3.0 License"></a>
@@ -28,24 +29,27 @@
   &nbsp;·&nbsp;
   <a href="docs/share/PANDUAN-INSTALASI.txt">Panduan Instalasi (ID)</a>
   &nbsp;·&nbsp;
-  <a href="#how-it-works">Architecture</a>
+  <a href="SECURITY.md">Security</a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/sibawono/WiredDisplay/discussions">Discussions</a>
 </p>
 
 ---
 
 WiredDisplay is a native Swift/Metal macOS menu-bar host plus an iPadOS client. The Mac creates a real virtual display, streams it over USB‑C (`usbmuxd`) by default — or encrypted local Wi‑Fi for paired iPads — and takes touch, Apple Pencil, keyboard, trackpad, audio, and biometric approvals back from the iPad.
 
-## Why WiredDisplay vs. Sidecar?
+## How WiredDisplay Compares
 
-| Capability | WiredDisplay | Apple Sidecar |
-|---|---|---|
-| **Headless Mac mini / Lock Screen** | Yes — works as the Mac's only display | Requires an existing display & unlocked session |
-| **Different Apple IDs** (e.g. work Mac + personal iPad) | Yes — own Ed25519/X25519 6-digit pairing | No — requires the same Apple ID |
-| **Color & Text Clarity** | HEVC **4:4:4 10-bit**, Display P3, 1:1 native Retina | 4:2:0 compressed |
-| **Refresh Rate** | Up to **120 Hz ProMotion** | 60 Hz |
-| **2-Way Audio & Both Speakers** | iPad speaker, iPad mic, or Mac + iPad synced | No |
-| **iPad Touch ID / Face ID for Mac** | Unlock Mac, `sudo`, admin dialogs, & `ssh-agent` | No |
-| **Hardware Dongle Required** | None (USB‑C cable or local Wi‑Fi) | None |
+| Capability | WiredDisplay | Apple Sidecar | Luna Display | Duet Display |
+|---|---|---|---|---|
+| **Price & License** | **Free, Open Source (GPL-3.0)** | Free (built-in) | \$80–\$129 hardware dongle | Subscription |
+| **Headless Mac mini / Lock Screen** | **Yes** (only display) | No | Yes | Limited |
+| **Different Apple IDs** | **Yes** (6-digit pairing) | No (same Apple ID) | Yes | Yes |
+| **Color & Text Clarity** | **HEVC 4:4:4 10-bit**, Display P3, 1:1 Retina | 4:2:0 compressed | High quality | Compressed |
+| **Refresh Rate** | Up to **120 Hz ProMotion** | 60 Hz | 60 Hz | Up to 60–120 Hz (Pro) |
+| **2-Way Audio & Both Speakers** | **Yes** (Mac + iPad synced) | No | No | Output only |
+| **iPad Touch ID / Face ID for Mac** | **Yes** (Lock Screen, `sudo`, SSH) | No | No | No |
+| **Hardware Dongle Needed** | **None** (USB‑C or local Wi‑Fi) | None | Required | None |
 
 ## Screenshots
 
