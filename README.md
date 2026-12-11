@@ -36,6 +36,10 @@
 
 ---
 
+<p align="center">
+  <img src="docs/images/demo.webp" width="760" alt="WiredDisplay live connect and disconnect demo on iPad">
+</p>
+
 WiredDisplay is a native Swift/Metal macOS menu-bar host plus an iPadOS client. The Mac creates a real virtual display, streams it over USB‑C (`usbmuxd`) by default — or encrypted local Wi‑Fi for paired iPads — and takes touch, Apple Pencil, keyboard, trackpad, audio, and biometric approvals back from the iPad.
 
 ## How WiredDisplay Compares
@@ -368,7 +372,3 @@ This is a personal project, tested on one Mac mini with an iPad Air 13″ (M2).
 Design notes are in [docs/DECISIONS.md](docs/DECISIONS.md), and the history of
 changes is in [docs/CHANGELOG.md](docs/CHANGELOG.md). Raw hardware test logs
 are kept out of this repository.
-
----
-
-🤖 Built with [Claude Code](https://claude.com/claude-code)
