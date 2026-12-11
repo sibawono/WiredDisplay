@@ -224,6 +224,14 @@ screen is the Mac display.
 
 ## Install
 
+### Install via Homebrew (Mac host + SignRelay)
+
+```bash
+brew install --cask --no-quarantine sibawono/tap/wireddisplay
+```
+
+Then install `WiredDisplay-<version>.ipa` from [Releases](https://github.com/sibawono/WiredDisplay/releases/latest) onto your iPad using the bundled **SignRelay.app** (installed in `/Applications`), AltStore, or SideStore.
+
 ### Download from GitHub Releases (easiest, includes SignRelay)
 
 Download the latest release assets from [Releases](https://github.com/sibawono/WiredDisplay/releases):
