@@ -94,28 +94,28 @@ screen is the Mac display.
   - the optional extras: the audio driver, Touch ID / Face ID, and OBS for
     the iPad camera.
 
-  Each extra can be skipped and installed later from the menu bar panel.
-  Reopen the assistant from General › **Setup Assistant…**.
+  Each extra can be skipped and installed later from **Settings…**.
+  Reopen the assistant anytime from the **Settings** toolbar (**Setup Assistant**) or **Settings › General**.
 - **USB‑C first, Wi‑Fi if you choose it.** The default is **USB‑C**: video,
   audio and input travel through `usbmuxd` over the cable, and the app does
-  not switch to Wi‑Fi. Choose **Auto** or **Wi‑Fi** in the General tab to use
-  encrypted local Wi‑Fi. A new iPad must pair over the cable once first.
+  not switch to Wi‑Fi. Switch between **USB‑C**, **Auto**, and **Wi‑Fi** directly
+  in the menu bar popover (or **Settings › General**) to use encrypted local
+  Wi‑Fi. A new iPad must pair over the cable once first.
 - **A real display.** A virtual display at the iPad's native resolution with
-  HiDPI "looks like" sizes: **Larger**, **Default**, **More Space** and
-  **Most Space**, chosen from the menu bar panel or Settings window and
-  remembered for each iPad. `More`/`Most` render at the full HiDPI framebuffer
-  and downscale on the GPU with an area filter; `Larger` encodes and scans out
-  1:1 native pixels with zero double scaling. Supports **Display P3** wide
-  color and works as the main display of a headless Mac.
+  HiDPI "looks like" sizes: **Larger**, **Default**, **More** and **Most**,
+  chosen from the menu bar popover or **Settings › Display** and remembered for
+  each iPad. `More`/`Most` render at the full HiDPI framebuffer and downscale on
+  the GPU with an area filter; `Larger` encodes and scans out 1:1 native pixels
+  with zero double scaling. Supports **Display P3** wide color and works as the
+  main display of a headless Mac.
 - **Picture quality presets.** HEVC with low-latency and full-detail lanes:
-  - **Balanced**
+  - **Balanced:** low-latency 4:2:0
   - **Pro:** 4:2:0, 10-bit
-  - **Ultra:** 4:4:4, 10-bit
-  - **High Color:** 4:4:4, 8-bit
+  - **Ultra:** 4:4:4, 10-bit (razor-sharp text and chroma)
 
-  You can switch presets live from the menu bar. If an iPad can't decode a
-  format, or can't decode it fast enough, the Mac steps down for that iPad
-  automatically.
+  You can switch presets live from the menu bar popover or **Settings › Display**.
+  If an iPad can't decode a format, or can't decode it fast enough, the Mac
+  steps down for that iPad automatically.
 - **Follows the Mac's sleep and lock.**
   - Display sleep keeps the session: the iPad goes black and the picture
     comes back when the displays wake.
@@ -128,9 +128,10 @@ screen is the Mac display.
     connected.
 - **Audio both ways.** Mac sound plays on the iPad speakers, and the iPad
   microphone can be used on the Mac. Both are optional and use an included
-  audio driver, which the Audio tab installs, updates and removes, and whose
-  status it shows. When the driver is installed or updated, the audio
-  reconnects by itself. If it stays silent, the app restarts itself once.
+  audio driver, managed from **Settings › Audio** with a 3-step **Quick Audio
+  Setup** checklist (driver install/update with automatic quarantine removal,
+  Microphone permission check, and 1-click **Switch to iPad Speaker**). When
+  the driver is installed or updated, audio reconnects automatically.
   **Both Speakers** plays on the Mac and the iPad together, in sync.
 - **iPad camera as a Mac webcam.** The front camera, with Center Stage where
   the iPad supports it, appears in video-call apps as **OBS Virtual Camera**.
@@ -183,9 +184,10 @@ screen is the Mac display.
   USB-C earphones connect, sound and the microphone move to them. When they
   disconnect, everything goes back to the iPad. An "output only" option
   keeps the iPad microphone, so AirPods keep full sound quality.
-- **Real iPad brightness.** The Mac's brightness keys and a slider in the menu
-  bar panel set the iPad's actual backlight instead of dimming the picture.
-  This works with Apple keyboards and third-party keyboards.
+- **Real iPad brightness.** The Mac's brightness keys and the slider in the menu
+  bar popover (or **Settings › Display**) set the iPad's actual backlight
+  instead of dimming the picture. This works with Apple keyboards and
+  third-party keyboards.
 - **Menu bar popover & native Settings window.**
   - Quick Liquid Glass **menu bar popover** for everyday controls: Display Space (`Larger`, `Default`, `More`, `Most`), Quality preset (`Balanced`, `Pro`, `Ultra`), iPad brightness, Input, Audio, Camera, and Connection mode (`USB‑C`, `Auto`, `Wi‑Fi`).
   - Dedicated **Settings…** window (`NavigationSplitView` with searchable sidebar and Back/Forward navigation) covering **Overview**, **General**, **Display**, **Audio** (with 3-step Quick Audio Setup), **Input**, **Camera**, **Biometrics & Security**, and **Files**.
@@ -224,13 +226,13 @@ Then install `WiredDisplay-<version>.ipa` from [Releases](https://github.com/sib
 ### Download from GitHub Releases (easiest, includes SignRelay)
 
 Download the latest release assets from [Releases](https://github.com/sibawono/WiredDisplay/releases):
-- **`WiredDisplay-<version>.dmg`**: contains `WiredDisplayHost.app` (Mac host) and **`SignRelay.app`** (bundled iPad sideloader). The app carries the optional audio driver and Touch ID / Face ID modules, and installs them from its menu bar panel.
+- **`WiredDisplay-<version>.dmg`**: contains `WiredDisplayHost.app` (Mac host) and **`SignRelay.app`** (bundled iPad sideloader). The app carries the optional audio driver and Touch ID / Face ID modules, and installs them from **Settings…**.
 - **`WiredDisplay-<version>.ipa`**: the iPad app.
 
 #### 1. Install on Mac
 1. Open `WiredDisplay-<version>.dmg` and drag **`WiredDisplayHost.app`** and **`SignRelay.app`** into `/Applications`.
 2. Open **`WiredDisplayHost.app`** from Applications (if macOS blocks it on first launch because it is ad-hoc signed, right-click → **Open** or allow it in **System Settings › Privacy & Security**). It runs in the menu bar.
-3. The **Setup Assistant** opens on first launch. In it, choose the connection (USB‑C is recommended) and allow the permissions. It can also install the optional audio driver and Touch ID / Face ID, and help with OBS for the camera. Skipped items stay in the menu bar panel: **Audio › Install Audio Driver**, and **Touch ID & Security › Install Touch ID**.
+3. The **Setup Assistant** opens on first launch. In it, choose the connection (USB‑C is recommended) and allow the permissions. It can also install the optional audio driver and Touch ID / Face ID, and help with OBS for the camera. Skipped items stay in **Settings…**: **Settings › Audio** (**Install Audio Driver**) and **Settings › Biometrics & Security** (**Install Touch ID**).
 
 #### 2. Install on iPad using the bundled SignRelay.app
 
@@ -244,7 +246,10 @@ Download the latest release assets from [Releases](https://github.com/sibawono/W
 4. On the iPad, trust your developer certificate in **Settings › General › VPN & Device Management**, and enable **Developer Mode** in **Settings › Privacy & Security › Developer Mode** (requires one iPad restart).
 5. **7-day renewal (free Apple ID):** apps signed with a free Apple ID expire after 7 days. Re-open **SignRelay** and re-install / refresh the IPA before 7 days pass (your app settings and pairing data stay intact).
 
-*Alternatives:* you can also sideload `WiredDisplay-<version>.ipa` with [AltStore](https://altstore.io) or SideStore if you prefer automatic background renewal.
+*Alternatives:* you can also sideload `WiredDisplay-<version>.ipa` with [AltStore](https://altstore.io) or SideStore if you prefer automatic background renewal, or add the repository source directly in SideStore/AltStore:
+```text
+https://raw.githubusercontent.com/sibawono/WiredDisplay/source/source.json
+```
 
 [docs/share/PANDUAN-INSTALASI.txt](docs/share/PANDUAN-INSTALASI.txt) is the full step-by-step guide in Indonesian.
 
@@ -292,20 +297,19 @@ the keychain and uses the first iPad connected over USB. Set `TEAM_ID`,
 3. Connect the iPad and open the WiredDisplay app on it.
 4. Check that the 6-digit code is the same on both screens, then accept it on
    both.
-5. Optional: in the menu bar panel, Input tab, turn on **Allow Input from
-   iPad**.
-6. Optional: choose a **Quality** preset.
+5. Optional: in the menu bar popover, turn on **Touch, Pencil & Keyboard** (or configure shortcuts in **Settings › Input**).
+6. Optional: choose a **Display Space** (`Larger`, `Default`, `More`, `Most`) and **Quality** preset (`Balanced`, `Pro`, `Ultra`).
 
-Audio and Touch ID / Face ID install from the menu bar panel. Each button opens
+Audio and Touch ID / Face ID install from **Settings…**. Each button opens
 Terminal and asks for your admin password once.
 
-- **Audio:** Audio tab, **Install Audio Driver**. The tab shows whether the
-  driver is installed, needs an update, or is not active yet. Then pick
-  **iPad Speaker** or **iPad Microphone** in Sound settings.
+- **Audio:** **Settings › Audio › Install Audio Driver** (follows the 3-step
+  Quick Audio Setup checklist, automatically strips quarantine, and lets you
+  switch output to **iPad Speaker** in one click).
 - **Touch ID / Face ID:** first tap **Controls › More › Enroll** on the
-  connected iPad, then **Install Touch ID** in the Touch ID & Security tab.
+  connected iPad, then **Settings › Biometrics & Security › Install Touch ID**.
 
-Each tab also has **Uninstall**, which removes its part and, for Touch ID,
+Each section also has **Uninstall**, which removes its part and, for Touch ID,
 restores the macOS rules. Uninstall both before you delete the app.
 
 ## How it works
@@ -321,7 +325,7 @@ OBS Virtual Camera ◄── iPad camera (H.264) ──────────�
 
 | Path | What's there |
 |---|---|
-| `macOSHost/Host` | Menu-bar app: display, capture, encoder, input injection, audio bridge |
+| `macOSHost/Host` | Menu-bar popover, native Settings window, display, capture, encoder, input injection, audio bridge, Touch ID / SSH-agent bridge, clipboard & file sync |
 | `macOSHost/Display/CVirtualDisplay` | Objective-C shim for the private `CGVirtualDisplay` API. It is resolved at runtime and fails closed. |
 | `iPadOSClient/WiredDisplayClient` | iPad app (SwiftUI and UIKit) |
 | `Shared/` | Swift packages for the protocol, session crypto, usbmux, transport, video, geometry and audio |
@@ -343,8 +347,8 @@ OBS Virtual Camera ◄── iPad camera (H.264) ──────────�
   SignRelay app (or AltStore / SideStore for automatic renewal).
 - **Older iPads** may not decode 4:4:4 or 10-bit video, or not fast enough.
   If an iPad keeps failing or falling behind, the Mac drops to 4:2:0 and
-  then to 8-bit for that iPad automatically, and shows the limit in the menu
-  bar panel. Only an iPad Air 13″ (M2) has been tested.
+  then to 8-bit for that iPad automatically, and shows the limit in
+  **Settings › Display**. Only an iPad Air 13″ (M2) has been tested.
 - **The iPad cannot wake a sleeping Mac.** During system sleep the Mac app
   and the USB connection are frozen, so wake it with its own keyboard or
   mouse. Turn on **Keep the Mac awake** to keep it from sleeping on its own
