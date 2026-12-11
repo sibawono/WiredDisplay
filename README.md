@@ -53,29 +53,24 @@ WiredDisplay is a native Swift/Metal macOS menu-bar host plus an iPadOS client. 
 
 ## Screenshots
 
-**Mac:** five of the menu bar panel's six tabs (Display, Input, Audio, Camera and
-General).
+**Mac — Menu Bar Popover & Full Native Settings Window** (automatically adapts to Light and Dark Mode):
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/host-display-dark.png">
-    <img src="docs/images/host-display.png" width="200" alt="Menu bar panel, Display tab: display size, encoding, iPad brightness and quality preset">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/host-popover-dark.png">
+    <img src="docs/images/host-popover.png" width="230" alt="Menu bar popover: Display Space (Larger, Default, More, Most), Quality preset, brightness, input, audio, camera, connection mode, and Settings">
   </picture>
+  &nbsp;&nbsp;
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/host-input-dark.png">
-    <img src="docs/images/host-input.png" width="200" alt="Menu bar panel, Input tab: allow input from the iPad and keyboard shortcuts">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-display-dark.png">
+    <img src="docs/images/settings-display.png" width="540" alt="WiredDisplay Settings window (Display): visual Display Space picker, Picture Quality & Color presets, searchable sidebar">
   </picture>
+</p>
+
+<p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/host-audio-dark.png">
-    <img src="docs/images/host-audio.png" width="200" alt="Menu bar panel, Audio tab: Mac sound on the iPad, the iPad microphone, automatic headphone switching">
-  </picture>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/host-camera-dark.png">
-    <img src="docs/images/host-camera.png" width="200" alt="Menu bar panel, Camera tab: OBS Virtual Camera setup and how to use the iPad camera in video calls">
-  </picture>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/host-general-dark.png">
-    <img src="docs/images/host-general.png" width="200" alt="Menu bar panel, General tab: USB-C, Auto or Wi-Fi connection, permissions, keep the display on, keep the Mac awake, open at login">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-overview-dark.png">
+    <img src="docs/images/settings-overview.png" width="680" alt="WiredDisplay Settings window (Overview): live session status, telemetry, and quick controls">
   </picture>
 </p>
 
@@ -191,15 +186,9 @@ screen is the Mac display.
 - **Real iPad brightness.** The Mac's brightness keys and a slider in the menu
   bar panel set the iPad's actual backlight instead of dimming the picture.
   This works with Apple keyboards and third-party keyboards.
-- **Menu bar panel.** A Liquid Glass panel with the following tabs:
-  - Display: resolution, display size, brightness and quality.
-  - Input
-  - Audio
-  - Camera: the iPad webcam and Center Stage
-  - Touch ID & Security: Touch ID / Face ID install and status, connection
-    code, and the paired iPads with their names and models.
-  - General: USB‑C, Auto or Wi‑Fi, permissions, the Setup Assistant,
-    staying awake while connected, and login.
+- **Menu bar popover & native Settings window.**
+  - Quick Liquid Glass **menu bar popover** for everyday controls: Display Space (`Larger`, `Default`, `More`, `Most`), Quality preset (`Balanced`, `Pro`, `Ultra`), iPad brightness, Input, Audio, Camera, and Connection mode (`USB‑C`, `Auto`, `Wi‑Fi`).
+  - Dedicated **Settings…** window (`NavigationSplitView` with searchable sidebar and Back/Forward navigation) covering **Overview**, **General**, **Display**, **Audio** (with 3-step Quick Audio Setup), **Input**, **Camera**, **Biometrics & Security**, and **Files**.
 - **Local cursor.** The pointer is drawn on the iPad from a separate position
   stream, about 1 ms behind the Mac, instead of travelling inside the video.
 - **Metal renderer.** The iPad decodes and shows each frame the moment it is

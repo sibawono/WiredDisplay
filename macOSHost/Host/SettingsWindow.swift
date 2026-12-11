@@ -168,7 +168,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 }
 
 @MainActor
-private final class SettingsWindowState: ObservableObject {
+final class SettingsWindowState: ObservableObject {
     @Published var selection: SettingsSection = .overview
     @Published var searchText: String = ""
     @Published private(set) var backStack: [SettingsSection] = []
@@ -290,7 +290,7 @@ private struct SettingsDivider: View {
 
 // MARK: - Main Settings Window View
 
-private struct SettingsWindowView: View {
+struct SettingsWindowView: View {
     @ObservedObject var model: PanelModel
     @ObservedObject var state: SettingsWindowState
     @Environment(\.colorScheme) private var colorScheme

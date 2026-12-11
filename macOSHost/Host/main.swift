@@ -1059,6 +1059,55 @@ func renderPanelLive(to directory: String) async {
             try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?
                 .write(to: URL(fileURLWithPath: name))
         }
+
+        // Also capture the full native macOS Settings window (Overview & Display) in Light & Dark.
+        for section in [SettingsSection.overview, SettingsSection.display] {
+            let model = PanelModel()
+            var rich = sample
+            rich.iPadBatteryLevel = 84
+            rich.displaySpace = .larger
+            rich.quality = .ultra
+            rich.encoding = "HEVC · 4:4:4 · 10-bit"
+            rich.looksLike = "1366 × 1024"
+            rich.pixels = "2732 × 2048 px · 60 Hz"
+            rich.liveFPS = 60.0
+            rich.liveRTTMs = 2.1
+            rich.liveBitrateMbps = 120
+            model.snapshot = rich
+            let state = SettingsWindowState()
+            state.selection = section
+            let hosting = NSHostingController(rootView: SettingsWindowView(model: model, state: state))
+            let win = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 880, height: 640),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                backing: .buffered, defer: false
+            )
+            win.title = "WiredDisplay Settings"
+            win.toolbarStyle = .unified
+            win.appearance = NSAppearance(named: appearance)
+            win.contentViewController = hosting
+            if let frame = screen?.visibleFrame {
+                win.setFrameOrigin(NSPoint(x: frame.midX - win.frame.width / 2, y: frame.midY - win.frame.height / 2))
+            }
+            win.orderFrontRegardless()
+            try? await Task.sleep(for: .milliseconds(350))
+            defer { win.orderOut(nil) }
+            guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+                  let target = content.windows.first(where: { $0.windowID == CGWindowID(win.windowNumber) }) else {
+                Log.warn("render-panel-live: settings window not shareable")
+                continue
+            }
+            let configuration = SCStreamConfiguration()
+            let scale = win.backingScaleFactor
+            configuration.width = Int(win.frame.width * scale)
+            configuration.height = Int(win.frame.height * scale)
+            configuration.showsCursor = false
+            guard let image = try? await SCScreenshotManager.captureImage(
+                contentFilter: SCContentFilter(desktopIndependentWindow: target), configuration: configuration) else { continue }
+            let name = "\(directory)/settings-\(section.rawValue)-\(appearance == .aqua ? "light" : "dark").png"
+            try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?
+                .write(to: URL(fileURLWithPath: name))
+        }
     }
 }
 
