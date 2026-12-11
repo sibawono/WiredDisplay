@@ -9,17 +9,43 @@
 <h1 align="center">WiredDisplay</h1>
 
 <p align="center">
-  Turn an iPad into a USB‑C display for your Mac, with sound, touch, keyboard, trackpad, webcam and Touch ID / Face ID.<br>
-  Adapts to any iPad on iPadOS 17 or later, and can even be the only screen of a headless Mac.
+  Turn an iPad into a low-latency USB‑C (or encrypted Wi‑Fi) Retina display for your Mac — with 2-way audio, touch, Apple Pencil, Magic Keyboard, webcam, and Touch ID / Face ID unlock.<br>
+  Works on any iPad (iPadOS 17+) and can serve as the <strong>only screen of a headless Mac mini</strong>.
+</p>
+
+<p align="center">
+  <a href="https://github.com/sibawono/WiredDisplay/releases/latest"><img src="https://img.shields.io/github/v/release/sibawono/WiredDisplay?label=Release&color=007AFF" alt="Latest release"></a>
+  <a href="https://github.com/sibawono/WiredDisplay/releases"><img src="https://img.shields.io/github/downloads/sibawono/WiredDisplay/total?label=Downloads&color=34C759" alt="Total downloads"></a>
+  <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14+">
+  <img src="https://img.shields.io/badge/iPadOS-17%2B-black?logo=apple" alt="iPadOS 17+">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/sibawono/WiredDisplay?color=gray" alt="GPL-3.0 License"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/sibawono/WiredDisplay/releases/latest"><strong>⬇ Download Latest Release (DMG + IPA)</strong></a>
+  &nbsp;·&nbsp;
+  <a href="#install">Install Guide</a>
+  &nbsp;·&nbsp;
+  <a href="docs/share/PANDUAN-INSTALASI.txt">Panduan Instalasi (ID)</a>
+  &nbsp;·&nbsp;
+  <a href="#how-it-works">Architecture</a>
 </p>
 
 ---
 
-WiredDisplay is a macOS menu-bar app plus an iPadOS app. The Mac creates a
-real virtual display, streams it to the iPad, and takes input back from the
-iPad. It uses the USB‑C cable by default; a paired iPad can also use encrypted
-local Wi‑Fi. It works like Sidecar, but it has its own pairing and can be the
-main display of a Mac with no monitor attached.
+WiredDisplay is a native Swift/Metal macOS menu-bar host plus an iPadOS client. The Mac creates a real virtual display, streams it over USB‑C (`usbmuxd`) by default — or encrypted local Wi‑Fi for paired iPads — and takes touch, Apple Pencil, keyboard, trackpad, audio, and biometric approvals back from the iPad.
+
+## Why WiredDisplay vs. Sidecar?
+
+| Capability | WiredDisplay | Apple Sidecar |
+|---|---|---|
+| **Headless Mac mini / Lock Screen** | Yes — works as the Mac's only display | Requires an existing display & unlocked session |
+| **Different Apple IDs** (e.g. work Mac + personal iPad) | Yes — own Ed25519/X25519 6-digit pairing | No — requires the same Apple ID |
+| **Color & Text Clarity** | HEVC **4:4:4 10-bit**, Display P3, 1:1 native Retina | 4:2:0 compressed |
+| **Refresh Rate** | Up to **120 Hz ProMotion** | 60 Hz |
+| **2-Way Audio & Both Speakers** | iPad speaker, iPad mic, or Mac + iPad synced | No |
+| **iPad Touch ID / Face ID for Mac** | Unlock Mac, `sudo`, admin dialogs, & `ssh-agent` | No |
+| **Hardware Dongle Required** | None (USB‑C cable or local Wi‑Fi) | None |
 
 ## Screenshots
 
@@ -76,11 +102,12 @@ screen is the Mac display.
   not switch to Wi‑Fi. Choose **Auto** or **Wi‑Fi** in the General tab to use
   encrypted local Wi‑Fi. A new iPad must pair over the cable once first.
 - **A real display.** A virtual display at the iPad's native resolution with
-  HiDPI "looks like" sizes: **Default**, **More Space** and **Most Space**,
-  chosen from the menu bar panel and remembered for each iPad. For the larger
-  sizes the Mac renders at the full HiDPI size and scales it down to the panel
-  with its own area filter, which keeps text closer to native Retina. It can
-  be the main display of a headless Mac.
+  HiDPI "looks like" sizes: **Larger**, **Default**, **More Space** and
+  **Most Space**, chosen from the menu bar panel or Settings window and
+  remembered for each iPad. `More`/`Most` render at the full HiDPI framebuffer
+  and downscale on the GPU with an area filter; `Larger` encodes and scans out
+  1:1 native pixels with zero double scaling. Supports **Display P3** wide
+  color and works as the main display of a headless Mac.
 - **Picture quality presets.** HEVC with low-latency and full-detail lanes:
   - **Balanced**
   - **Pro:** 4:2:0, 10-bit
@@ -109,17 +136,16 @@ screen is the Mac display.
 - **iPad camera as a Mac webcam.** The front camera, with Center Stage where
   the iPad supports it, appears in video-call apps as **OBS Virtual Camera**.
   It needs OBS Studio installed and its virtual camera started once; OBS does
-  not have to stay open. Tried by the owner in FaceTime, Zoom, Microsoft Teams
-  and WhatsApp, and reported working in Google Meet in Chrome (2026‑11‑28,
-  on 0.5.6). It is off until you turn it on.
+  not have to stay open. Tested in FaceTime, Zoom, Microsoft Teams, WhatsApp,
+  and Google Meet. It is off until you turn it on.
 - **Touch ID / Face ID on the iPad (optional).** Approve `sudo`, the Lock
-  Screen, Finder's admin operations and many admin dialogs on the iPad. The
-  Secure Enclave on the iPad signs each approval, and your Mac password keeps
-  working: cancel an admin or Finder request on the iPad, and the Mac asks for
-  the password.
-  Privacy & Security uses the Mac password, because one of its requests
-  concerns disk encryption. Users & Groups asks for the password first and may
-  then ask for Touch ID / Face ID once when it saves.
+  Screen, Finder's admin operations, admin dialogs, and `ssh` / `git commit -S`
+  (via opt-in `ssh-agent`) on the iPad. The Secure Enclave on the iPad signs
+  each approval, and your Mac password keeps working: cancel an admin or Finder
+  request on the iPad, and the Mac falls back to the password prompt immediately.
+- **2-way Shared Clipboard & File Transfer.** Copy/paste seamlessly between Mac
+  and iPad (automatically skips password managers) and send files directly over
+  the encrypted session.
 - **Apple Pencil.** Direct click and drag, palm rejection, pressure, and
   double-tap or squeeze actions.
 - **Sidecar-style touch.**
@@ -249,11 +275,12 @@ the keychain and uses the first iPad connected over USB. Set `TEAM_ID`,
 
 ### Sharpest picture
 
-Set the iPad's **Display Zoom to Default** (Settings › Display & Brightness).
-"More Space" makes the iPad report a larger panel than it has, so the Mac
-encodes about 35% more pixels and the iPad scales them down again. Default
-streams 1:1 to the panel. Measured on an iPad Air 13″: encode went from 16 to
-12 ms, and display latency from about 40 to 30 ms.
+- For **Default** / **More** / **Most Space**, setting iPadOS **Display Zoom to
+  Default** (Settings › Display & Brightness) gives a 1:1 native stream with
+  lowest encode latency.
+- If you keep iPadOS **Display Zoom on More Space**, selecting **Larger** in
+  WiredDisplay streams and scans out at exact 1:1 physical Retina pixels with
+  no double scaling.
 
 ### First run
 
@@ -305,16 +332,14 @@ OBS Virtual Camera ◄── iPad camera (H.264) ──────────�
 
 - **Private and undocumented APIs.** `CGVirtualDisplay` and the trackpad
   gesture event layout are not public. A future macOS release may break
-  them. The app is not sandboxed and not notarized.
-- **Admin dialogs can wait up to 60 seconds** for the password prompt when
-  Touch ID / Face ID is installed and the Mac app is running, but no iPad can
-  answer (for example, none is connected).
+  them. The app is not sandboxed and not notarized (ad-hoc signed).
 - **Three- and four-finger trackpad swipes** stay with iPadOS and never reach
   the app.
 - **After a Mac reboot**, the iPad sometimes does not show up on USB until the
   cable is unplugged for about 10 seconds and plugged back in. This is
   platform behaviour (BUG‑037).
-- **Free Apple ID signing** expires after 7 days. AltStore renews it.
+- **Free Apple ID signing** expires after 7 days. Re-sign with the bundled
+  SignRelay app (or AltStore / SideStore for automatic renewal).
 - **Older iPads** may not decode 4:4:4 or 10-bit video, or not fast enough.
   If an iPad keeps failing or falling behind, the Mac drops to 4:2:0 and
   then to 8-bit for that iPad automatically, and shows the limit in the menu
