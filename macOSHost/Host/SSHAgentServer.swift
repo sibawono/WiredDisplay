@@ -27,8 +27,12 @@ final class SSHAgentServer: @unchecked Sendable {
         enabled: UserDefaults.standard.bool(forKey: SSHAgentServer.enabledKey),
         started: false,
         listenFD: Int32(-1),
+        boundDev: dev_t(0),
+        boundIno: ino_t(0),
+        hasBoundStat: false,
         publicKeyRaw: Data?.none
     ))
+    private let socketLifecycleLock = NSLock()
 
     var onRequestBiometricAuth: (@Sendable (PamBridgeServer.Request) -> (PamBridgeServer.Response, [UInt8]?))?
     var onCanAnswerBiometric: (@Sendable () -> Bool)?
@@ -162,9 +166,61 @@ final class SSHAgentServer: @unchecked Sendable {
 
     // MARK: - Unix Domain Socket Server
 
+    private static func matchesBoundSocket(path: String, dev: dev_t, ino: ino_t) -> Bool {
+        var st = stat()
+        guard lstat(path, &st) == 0 else { return false }
+        return (st.st_mode & S_IFMT) == S_IFSOCK && st.st_dev == dev && st.st_ino == ino
+    }
+
+    func ensureSocketAlive() {
+        let snapshot = stateLock.withLock {
+            ($0.started, $0.enabled, $0.listenFD, $0.boundDev, $0.boundIno, $0.hasBoundStat)
+        }
+        guard snapshot.0, snapshot.1 else { return }
+        if snapshot.2 >= 0, snapshot.5,
+           Self.matchesBoundSocket(path: Self.socketPath, dev: snapshot.3, ino: snapshot.4) {
+            return
+        }
+
+        socketLifecycleLock.lock()
+        defer { socketLifecycleLock.unlock() }
+        let current = stateLock.withLock {
+            ($0.started, $0.enabled, $0.listenFD, $0.boundDev, $0.boundIno, $0.hasBoundStat)
+        }
+        guard current.0, current.1 else { return }
+        if current.2 >= 0, current.5,
+           Self.matchesBoundSocket(path: Self.socketPath, dev: current.3, ino: current.4) {
+            return
+        }
+        startSocketLocked(rebindReason: "socket missing or replaced at \(Self.socketPath); re-binding")
+    }
+
     private func startSocketIfNeeded() {
-        let alreadyRunning = stateLock.withLock { $0.listenFD >= 0 }
+        socketLifecycleLock.lock()
+        defer { socketLifecycleLock.unlock() }
+        let alreadyRunning = stateLock.withLock { st in
+            st.listenFD >= 0 && st.hasBoundStat &&
+                Self.matchesBoundSocket(path: Self.socketPath, dev: st.boundDev, ino: st.boundIno)
+        }
         guard !alreadyRunning else { return }
+        startSocketLocked(rebindReason: nil)
+    }
+
+    private func startSocketLocked(rebindReason: String?) {
+        let oldFD = stateLock.withLock { st -> Int32 in
+            let prev = st.listenFD
+            st.listenFD = -1
+            st.hasBoundStat = false
+            return prev
+        }
+        if oldFD >= 0 {
+            shutdown(oldFD, SHUT_RDWR)
+            Darwin.close(oldFD)
+        }
+
+        if let rebindReason {
+            Log.warn("ssh-agent: \(rebindReason)")
+        }
 
         do {
             try FileManager.default.createDirectory(at: PamBridgeServer.cacheDirectory, withIntermediateDirectories: true)
@@ -210,24 +266,40 @@ final class SSHAgentServer: @unchecked Sendable {
         chmod(path, 0o600)
         guard Darwin.listen(fd, 8) == 0 else {
             Darwin.close(fd)
+            unlink(path)
             Log.warn("ssh-agent: listen() failed: errno \(errno)")
             return
         }
 
-        stateLock.withLock { $0.listenFD = fd }
+        var st = stat()
+        let hasStat = (lstat(path, &st) == 0)
+        let boundDev: dev_t = hasStat ? st.st_dev : 0
+        let boundIno: ino_t = hasStat ? st.st_ino : 0
+        stateLock.withLock { state in
+            state.listenFD = fd
+            state.boundDev = boundDev
+            state.boundIno = boundIno
+            state.hasBoundStat = hasStat
+        }
         Log.info("ssh-agent: listening at \(path)")
         Thread.detachNewThread { [weak self] in self?.acceptLoop(fd: fd) }
     }
 
     private func stopSocket() {
-        let fd: Int32 = stateLock.withLock { st in
-            defer { st.listenFD = -1 }
-            return st.listenFD
+        socketLifecycleLock.lock()
+        defer { socketLifecycleLock.unlock() }
+        let prev = stateLock.withLock { st -> (fd: Int32, dev: dev_t, ino: ino_t, hasStat: Bool) in
+            let out = (st.listenFD, st.boundDev, st.boundIno, st.hasBoundStat)
+            st.listenFD = -1
+            st.hasBoundStat = false
+            return out
         }
-        if fd >= 0 {
-            shutdown(fd, SHUT_RDWR)
-            Darwin.close(fd)
-            unlink(Self.socketPath)
+        if prev.fd >= 0 {
+            shutdown(prev.fd, SHUT_RDWR)
+            Darwin.close(prev.fd)
+            if prev.hasStat && Self.matchesBoundSocket(path: Self.socketPath, dev: prev.dev, ino: prev.ino) {
+                unlink(Self.socketPath)
+            }
         }
     }
 
@@ -243,6 +315,7 @@ final class SSHAgentServer: @unchecked Sendable {
             if clientFD < 0 {
                 if errno == EINTR { continue }
                 if stateLock.withLock({ $0.listenFD != fd }) { break }
+                if errno == EBADF || errno == EINVAL { break }
                 Thread.sleep(forTimeInterval: 0.1)
                 continue
             }

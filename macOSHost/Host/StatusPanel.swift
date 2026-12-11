@@ -70,6 +70,8 @@ struct PanelSnapshot {
     var speaker = false
     var microphone = false
     var audioDriver = AudioDriverSetup(installed: false, loaded: false, matchesBundled: nil)
+    var microphonePermission = true
+    var macOutputIsIPad = false
     var cameraEnabled = false
     var cameraCenterStage = true
     var cameraAvailability: CameraBridge.Availability = .obsNotInstalled
@@ -143,6 +145,8 @@ struct PanelActions {
     var setBothSpeakersBalance: (Double) -> Void = { _ in }
     var setBothSpeakersPlacement: (SpeakerPlacement) -> Void = { _ in }
     var playStereoTest: () -> Void = {}
+    var allowMicrophone: () -> Void = {}
+    var switchOutputToIPad: () -> Void = {}
     var setCamera: (Bool, Bool) -> Void = { _, _ in }
     var openOBS: () -> Void = {}
     var getOBS: () -> Void = {}
@@ -170,6 +174,8 @@ struct PanelActions {
     var openUpdate: () -> Void = {}
     var skipUpdate: () -> Void = {}
     var showLog: () -> Void = {}
+    var openSettings: () -> Void = {}
+    var openSettingsSection: (SettingsSection) -> Void = { _ in }
     var quit: () -> Void = {}
 }
 
@@ -204,11 +210,20 @@ final class PanelModel: ObservableObject {
 
     @Published var snapshot = PanelSnapshot()
     @Published var tab: Tab = .display
+    /// Clamps popover height to the active screen's visible frame so `ViewThatFits` switches
+    /// to a scrollable region instead of clipping in `Larger` display space or small screens.
+    @Published var maxPopoverHeight: CGFloat?
     var actions = PanelActions()
 }
 
 struct StatusPanelView: View {
+    enum LayoutMode {
+        case popover
+        case window
+    }
+
     @ObservedObject var model: PanelModel
+    var layout: LayoutMode = .popover
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoveredTab: PanelModel.Tab?
@@ -221,30 +236,273 @@ struct StatusPanelView: View {
     private var s: PanelSnapshot { model.snapshot }
 
     var body: some View {
-        panel
+        quickPopover
     }
 
-    private var panel: some View {
+    /// Compact Control-Center-style menu bar panel: only the essential daily controls.
+    /// Full configuration lives in the native macOS Settings window (`SettingsWindow.swift`).
+    private var quickPopover: some View {
         VStack(spacing: 8) {
             header
-            tabBar
-            VStack(alignment: .leading, spacing: 6) {
-                Text(model.tab.title) // bold 15 pt counts as large text (3:1) on the glass
-                    .font(.system(size: 15, weight: .bold))
-                    .padding(.leading, 4)
-                ViewThatFits(in: .vertical) {
-                    content
-                    ScrollView {
-                        content
+
+            if s.looksLike != nil || s.quality != nil || s.brightness != nil {
+                Card {
+                    if let looksLike = s.looksLike {
+                        InfoLine(symbol: "rectangle.on.rectangle", title: "Looks like \(looksLike)", detail: s.pixels)
+                        NativeSegmented(
+                            segments: VirtualDisplayController.Space.allCases.map { .title($0.title) },
+                            selection: Binding(
+                                get: { s.displaySpace.flatMap { VirtualDisplayController.Space.allCases.firstIndex(of: $0) } ?? -1 },
+                                set: { index in
+                                    let spaces = VirtualDisplayController.Space.allCases
+                                    guard spaces.indices.contains(index) else { return }
+                                    model.actions.setDisplaySpace(spaces[index])
+                                }),
+                            controlSize: .regular, fontSize: 11, isEnabled: s.canChangeDisplaySpace
+                        )
+                        .frame(maxWidth: .infinity)
                     }
-                    .scrollIndicators(.automatic)
+                    if let quality = s.quality {
+                        if s.looksLike != nil { CardDivider() }
+                        HStack {
+                            Text("Quality").font(.system(size: 11, weight: .semibold))
+                            Spacer()
+                            if let enc = s.encoding {
+                                Text(enc).font(.system(size: 10.5)).foregroundStyle(Color.caption)
+                            }
+                        }
+                        NativeSegmented(
+                            segments: QualityPreset.allCases.map { .title($0.shortTitle) },
+                            selection: Binding(
+                                get: { QualityPreset.allCases.firstIndex(of: quality) ?? 0 },
+                                set: { index in
+                                    guard QualityPreset.allCases.indices.contains(index) else { return }
+                                    model.actions.setQuality(QualityPreset.allCases[index])
+                                }),
+                            controlSize: .regular, fontSize: 11, isEnabled: true
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+                    if let brightness = s.brightness {
+                        if s.looksLike != nil || s.quality != nil { CardDivider() }
+                        HStack(spacing: 8) {
+                            Image(systemName: "sun.max.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Color.caption)
+                            NativeSlider(
+                                value: Binding(
+                                    get: { Double(brightness) },
+                                    set: { model.snapshot.brightness = Float($0); model.actions.setBrightness(Float($0)) })
+                            )
+                            .accessibilityLabel("iPad brightness")
+                            Text("\(Int((brightness * 100).rounded()))%")
+                                .font(.system(size: 11)).foregroundStyle(Color.caption).monospacedDigit()
+                                .frame(width: 32, alignment: .trailing)
+                        }
+                    }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Card {
+                ToggleLine(
+                    title: "Touch, Pencil & Keyboard",
+                    detail: s.accessibility ? "Control Mac from the iPad screen" : "Needs Accessibility in Settings",
+                    isOn: Binding(get: { s.inputEnabled },
+                                  set: { model.snapshot.inputEnabled = $0; model.actions.setInput($0) })
+                )
+                CardDivider()
+                if audioNeedsSetup {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Audio needs setup")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text("3 quick steps in Audio Settings")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(Color.caption)
+                        }
+                        Spacer()
+                        Button("Fix…") { model.actions.openSettingsSection(.audio) }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                    }
+                } else {
+                    ToggleLine(
+                        title: "Play on Mac speakers too",
+                        detail: s.speaker ? "Both Mac & iPad speakers together" : "Turn on Mac Sound on iPad first",
+                        isOn: Binding(get: { s.bothSpeakers },
+                                      set: { model.snapshot.bothSpeakers = $0; model.actions.setBothSpeakers($0) })
+                    )
+                }
+                CardDivider()
+                ToggleLine(
+                    title: "Use iPad as Mac Camera",
+                    detail: !s.cameraConnected
+                        ? "Connect an iPad to use webcam"
+                        : (s.cameraEnabled && s.cameraFPS > 0
+                            ? "Streaming at \(s.cameraFPS) fps"
+                            : "Use iPad webcam in Zoom, Meet, or FaceTime"),
+                    isOn: Binding(get: { s.cameraEnabled },
+                                  set: { model.snapshot.cameraEnabled = $0; model.actions.setCamera($0, s.cameraCenterStage) })
+                )
+                .disabled(!s.cameraConnected)
+                .opacity(s.cameraConnected ? 1 : 0.55)
+                CardDivider()
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Connection").font(.system(size: 11, weight: .semibold))
+                    NativeSegmented(
+                        segments: TransportMode.allCases.map { mode in
+                            switch mode {
+                            case .usbOnly: return .title("USB-C")
+                            case .automatic: return .title("Auto")
+                            case .wifiOnly: return .title("Wi-Fi")
+                            }
+                        },
+                        selection: Binding(
+                            get: { TransportMode.allCases.firstIndex(of: s.transportMode) ?? 0 },
+                            set: { index in
+                                guard TransportMode.allCases.indices.contains(index) else { return }
+                                let next = TransportMode.allCases[index]
+                                model.snapshot.transportMode = next
+                                model.actions.setTransportMode(next)
+                            }),
+                        controlSize: .regular, fontSize: 11, isEnabled: true
+                    )
+                    .frame(maxWidth: .infinity)
+                }
+            }
+
             footer
         }
         .padding(10)
         .frame(width: 320)
+        .frame(maxHeight: model.maxPopoverHeight)
+    }
+
+    // MARK: Full Settings Window (native macOS NavigationSplitView + Liquid Glass sidebar)
+
+    private var settingsWindowBody: some View {
+        NavigationSplitView {
+            List(selection: Binding<PanelModel.Tab?>(
+                get: { model.tab },
+                set: { if let next = $0 { model.tab = next } }
+            )) {
+                Section {
+                    HStack(spacing: 10) {
+                        Image(nsImage: headerAppIcon(for: s.connectionVisual))
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 32, height: 32)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("WiredDisplay")
+                                .font(.system(size: 13, weight: .semibold))
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(s.stateColor)
+                                    .frame(width: 6.5, height: 6.5)
+                                Text(s.stateText)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .listRowSeparator(.hidden)
+                }
+
+                Section("Settings") {
+                    ForEach(PanelModel.Tab.allCases, id: \.self) { tab in
+                        HStack(spacing: 8) {
+                            Label(tab.title, systemImage: tab.symbol)
+                            Spacer()
+                            if let badgeColor = sidebarBadgeColor(for: tab) {
+                                Circle()
+                                    .fill(badgeColor)
+                                    .frame(width: 7, height: 7)
+                            }
+                        }
+                        .tag(tab)
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(min: 200, ideal: 224, max: 260)
+        } detail: {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(Self.windowSubtitle(for: model.tab))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+
+                    content
+                }
+                .frame(maxWidth: 560, alignment: .leading)
+                .padding(.horizontal, 28)
+                .padding(.vertical, 20)
+                .frame(maxWidth: .infinity, alignment: .top)
+            }
+            .navigationTitle(model.tab.title)
+            .toolbar {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if let battery = s.iPadBatteryLevel {
+                        HStack(spacing: 4) {
+                            Image(systemName: Self.batterySymbol(level: battery, charging: s.iPadBatteryCharging))
+                                .foregroundStyle(Self.batteryColor(level: battery, charging: s.iPadBatteryCharging))
+                            Text("\(battery)%")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .monospacedDigit()
+                            if s.liveFPS > 0 {
+                                Text("· \(Int(s.liveFPS.rounded())) fps")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                        }
+                        .padding(.horizontal, 6)
+                    }
+                    Button(action: model.actions.openSetupAssistant) {
+                        Label("Setup Assistant", systemImage: "wand.and.stars")
+                    }
+                    .help("Open Setup Assistant")
+                    Button(action: model.actions.showLog) {
+                        Label("Show Log", systemImage: "doc.text.magnifyingglass")
+                    }
+                    .help("Open Host Log")
+                }
+            }
+        }
+        .frame(minWidth: 720, minHeight: 500)
+    }
+
+    private func sidebarBadgeColor(for tab: PanelModel.Tab) -> Color? {
+        switch tab {
+        case .audio: return audioNeedsSetup ? .orange : (s.speaker ? .green : nil)
+        case .display: return s.connectionVisual == .connected ? .green : nil
+        case .input: return s.inputEnabled ? .green : nil
+        case .camera: return s.cameraEnabled ? .green : nil
+        case .security:
+            switch s.touchID.status {
+            case .installed: return .green
+            case .partial, .keyChanged: return .orange
+            case .notInstalled: return nil
+            }
+        default: return nil
+        }
+    }
+
+    private static func windowSubtitle(for tab: PanelModel.Tab) -> String {
+        switch tab {
+        case .display: return "Resolution, quality preset, Pro bitrate, Display P3, and brightness."
+        case .input: return "Touch, Apple Pencil, keyboard, local cursor, and shared clipboard."
+        case .audio: return "Mac sound on iPad, Dual-Speaker acoustic stage, and audio driver."
+        case .camera: return "Use your iPad camera as a macOS virtual webcam."
+        case .files: return "Send files quickly between your Mac and iPad."
+        case .security: return "Approve sudo, Lock Screen, admin dialogs, and SSH with iPad Touch ID / Face ID."
+        case .general: return "Connection mode, paired devices, startup, sleep prevention, and updates."
+        }
     }
 
     // MARK: header and tabs
@@ -413,7 +671,7 @@ struct StatusPanelView: View {
 
     private var footer: some View {
         HStack(spacing: 8) {
-            FooterButton(title: "Show Log", symbol: "doc.text.magnifyingglass", action: model.actions.showLog)
+            FooterButton(title: "Settings…", symbol: "gearshape", action: model.actions.openSettings)
             FooterButton(title: "Quit", symbol: "power", action: model.actions.quit)
         }
     }
@@ -696,15 +954,87 @@ struct StatusPanelView: View {
         }
     }
 
+    private var audioNeedsSetup: Bool {
+        s.audioDriver.status != .installed || !s.microphonePermission || (s.speaker && !s.macOutputIsIPad)
+    }
+
+    private func audioStepRow(step: Int, done: Bool, title: String, detail: String,
+                              button: String? = nil, action: (() -> Void)? = nil) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: done ? "checkmark.circle.fill" : "\(step).circle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(done ? Color.green : Color.orange)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(done ? .secondary : .primary)
+                if !done {
+                    Text(detail)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Color.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let button, let action {
+                        Button(button, action: action)
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                            .padding(.top, 3)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
     private var audioTab: some View {
         VStack(spacing: 8) {
+            if audioNeedsSetup {
+                Card {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Quick Audio Setup (3 steps)")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        audioStepRow(
+                            step: 1,
+                            done: s.audioDriver.status == .installed,
+                            title: s.audioDriver.status == .installed ? "Audio driver installed" : "Install the Audio Driver",
+                            detail: s.audioDriver.status == .notLoaded
+                                ? "Driver isn’t active yet. Click Repair to clear macOS quarantine and reload Core Audio."
+                                : "Adds “iPad Speaker” and “iPad Microphone” to macOS.",
+                            button: s.audioDriver.status == .notLoaded ? "Repair Driver…" : "Install Driver…",
+                            action: model.actions.installAudioDriver
+                        )
+                        CardDivider()
+                        audioStepRow(
+                            step: 2,
+                            done: s.microphonePermission,
+                            title: s.microphonePermission ? "Microphone permission allowed" : "Allow Microphone Access",
+                            detail: "Required by macOS so Mac audio doesn’t arrive as silence (re-enable after app updates).",
+                            button: "Allow Microphone…",
+                            action: model.actions.allowMicrophone
+                        )
+                        CardDivider()
+                        audioStepRow(
+                            step: 3,
+                            done: s.speaker && s.macOutputIsIPad,
+                            title: (s.speaker && s.macOutputIsIPad)
+                                ? "Playing Mac sound on iPad"
+                                : (s.speaker ? "Switch Mac output to “iPad Speaker”" : "Turn on “Mac Sound on iPad” on your iPad"),
+                            detail: s.speaker
+                                ? "One click routes all Mac sound straight to your iPad."
+                                : "On your iPad, tap Controls › Audio › turn on Mac Sound on iPad.",
+                            button: s.speaker ? "Switch to iPad Speaker" : nil,
+                            action: s.speaker ? model.actions.switchOutputToIPad : nil
+                        )
+                    }
+                }
+            }
             Card {
                 StatusLine(symbol: s.speaker ? "speaker.wave.2.fill" : "speaker.slash", title: "Mac sound on iPad",
                            detail: "Output device “iPad Speaker”", on: s.speaker)
                 CardDivider()
                 StatusLine(symbol: s.microphone ? "mic.fill" : "mic.slash", title: "iPad microphone",
                            detail: "Input device “iPad Microphone”", on: s.microphone)
-                Text("Turn these on or off in the WiredDisplay app on the iPad.")
+                Text("Turn these on or off in the WiredDisplay app on the iPad (Controls › Audio).")
                     .font(.system(size: 11)).foregroundStyle(Color.caption)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -1819,21 +2149,30 @@ final class FileTransferNotifier: NSObject, UNUserNotificationCenterDelegate {
 
 /// Mini interactive desk map for Dual-Speaker Acoustic Placement (Tab Audio).
 /// Users can click any magnetic slot or drag the iPad tile to Above, Left, or Right of the Mac.
-private struct AcousticPlacementMap: View {
+struct AcousticPlacementMap: View {
     @Binding var placement: SpeakerPlacement
     var canTest: Bool
     var onPlayTest: () -> Void
+    var compact: Bool = true
     @State private var dragPoint: CGPoint?
 
     private static let spatialSlots: [SpeakerPlacement] = [.aboveMac, .leftOfMac, .rightOfMac]
 
+    private var tileW: CGFloat { compact ? 68 : 104 }
+    private var tileH: CGFloat { compact ? 34 : 44 }
+    private var mapH: CGFloat { compact ? 108 : 136 }
+    private var spreadX: CGFloat { compact ? 86 : 132 }
+    private var topY: CGFloat { compact ? 27 : 34 }
+    private var bottomY: CGFloat { compact ? 75 : 96 }
+
     private func slotCenter(_ slot: SpeakerPlacement, width: CGFloat) -> CGPoint {
         let midX = width / 2
+        let padX = tileW / 2 + 12
         switch slot {
-        case .aboveMac: return CGPoint(x: midX, y: 27)
-        case .leftOfMac: return CGPoint(x: max(46, midX - 86), y: 74)
-        case .rightOfMac: return CGPoint(x: min(width - 46, midX + 86), y: 74)
-        case .standard: return CGPoint(x: midX, y: 27)
+        case .aboveMac: return CGPoint(x: midX, y: topY)
+        case .leftOfMac: return CGPoint(x: max(padX, midX - spreadX), y: bottomY)
+        case .rightOfMac: return CGPoint(x: min(width - padX, midX + spreadX), y: bottomY)
+        case .standard: return CGPoint(x: midX, y: topY)
         }
     }
 
@@ -1871,7 +2210,7 @@ private struct AcousticPlacementMap: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text("Acoustic placement")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: compact ? 11 : 13, weight: compact ? .semibold : .medium))
                 Spacer()
                 Button {
                     onPlayTest()
@@ -1879,7 +2218,7 @@ private struct AcousticPlacementMap: View {
                     Label("Test", systemImage: "speaker.wave.2")
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.mini)
+                .controlSize(compact ? .mini : .regular)
                 .disabled(!canTest)
                 .help("Play a brief Left · Center · Right test chime on Mac + iPad")
 
@@ -1891,14 +2230,14 @@ private struct AcousticPlacementMap: View {
                     Label("Standard", systemImage: placement == .standard ? "checkmark" : "arrow.counterclockwise")
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.mini)
+                .controlSize(compact ? .mini : .regular)
                 .disabled(placement == .standard)
                 .help("Reset to identical stereo on both speakers")
             }
 
             GeometryReader { geo in
                 let width = geo.size.width
-                let macPos = CGPoint(x: width / 2, y: 76)
+                let macPos = CGPoint(x: width / 2, y: bottomY)
                 let hoveredSlot = dragPoint.map { nearestSlot(to: $0, width: width) }
 
                 ZStack {
@@ -1920,16 +2259,16 @@ private struct AcousticPlacementMap: View {
                         } label: {
                             VStack(spacing: 1) {
                                 Text(slot.title)
-                                    .font(.system(size: 9.5, weight: .medium))
+                                    .font(.system(size: compact ? 9.5 : 11, weight: .medium))
                                     .foregroundStyle(isHighlighted ? Color.accentColor : Color.secondary.opacity(0.75))
                             }
-                            .frame(width: 68, height: 34)
+                            .frame(width: tileW, height: tileH)
                             .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .fill(isHighlighted ? Color.accentColor.opacity(0.12) : Color.clear)
                             )
                             .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .strokeBorder(
                                         isHighlighted ? Color.accentColor : Color.primary.opacity(0.16),
                                         style: StrokeStyle(lineWidth: 1, dash: [3, 3])
@@ -1941,24 +2280,24 @@ private struct AcousticPlacementMap: View {
                     }
 
                     // Fixed Mac anchor in the middle-bottom
-                    VStack(spacing: 1.5) {
-                        HStack(spacing: 3) {
+                    VStack(spacing: 2) {
+                        HStack(spacing: 4) {
                             Image(systemName: Self.macDeviceIcon)
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.system(size: compact ? 10 : 11.5, weight: .semibold))
                             Text("Mac")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.system(size: compact ? 10 : 11.5, weight: .semibold))
                         }
                         .foregroundStyle(.primary)
                         Text(macRoleBadge.text)
-                            .font(.system(size: 8.5, weight: .semibold))
+                            .font(.system(size: compact ? 8.5 : 10, weight: .semibold))
                             .foregroundStyle(macRoleBadge.tint)
                     }
-                    .frame(width: 68, height: 34)
+                    .frame(width: tileW, height: tileH)
                     .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(Color.primary.opacity(0.08))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .strokeBorder(Color.primary.opacity(0.16), lineWidth: 1)
                             )
                     )
@@ -1967,31 +2306,31 @@ private struct AcousticPlacementMap: View {
                     // Draggable iPad tile when a spatial placement is active
                     if placement != .standard {
                         let activeCenter = dragPoint ?? slotCenter(placement, width: width)
-                        VStack(spacing: 1.5) {
-                            HStack(spacing: 3) {
+                        VStack(spacing: 2) {
+                            HStack(spacing: 4) {
                                 Image(systemName: "ipad.landscape")
-                                    .font(.system(size: 10, weight: .semibold))
+                                    .font(.system(size: compact ? 10 : 11.5, weight: .semibold))
                                 Text("iPad")
-                                    .font(.system(size: 10, weight: .semibold))
+                                    .font(.system(size: compact ? 10 : 11.5, weight: .semibold))
                             }
                             Text(iPadRoleBadge)
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .opacity(0.9)
+                                .font(.system(size: compact ? 8.5 : 10, weight: .semibold))
+                                .opacity(0.92)
                         }
                         .foregroundStyle(.white)
-                        .frame(width: 68, height: 34)
+                        .frame(width: tileW, height: tileH)
                         .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .fill(Color.accentColor)
-                                .shadow(color: Color.accentColor.opacity(0.32), radius: 4, y: 1)
+                                .shadow(color: Color.accentColor.opacity(0.28), radius: 4, y: 1)
                         )
-                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .gesture(
                             DragGesture(minimumDistance: 2, coordinateSpace: .named("deskMap"))
                                 .onChanged { value in
                                     dragPoint = CGPoint(
-                                        x: min(max(value.location.x, 36), width - 36),
-                                        y: min(max(value.location.y, 19), 89)
+                                        x: min(max(value.location.x, tileW / 2 + 4), width - tileW / 2 - 4),
+                                        y: min(max(value.location.y, tileH / 2 + 4), mapH - tileH / 2 - 4)
                                     )
                                 }
                                 .onEnded { value in
@@ -2007,12 +2346,12 @@ private struct AcousticPlacementMap: View {
                 }
             }
             .coordinateSpace(name: "deskMap")
-            .frame(height: 108)
+            .frame(height: mapH)
 
             Text(placement == .standard
                  ? "Tap Above, Left, or Right to place your iPad around the Mac (or drag it anytime)."
                  : placement.detail)
-                .font(.system(size: 10.5))
+                .font(.system(size: compact ? 10.5 : 11.5))
                 .foregroundStyle(Color.caption)
                 .fixedSize(horizontal: false, vertical: true)
         }

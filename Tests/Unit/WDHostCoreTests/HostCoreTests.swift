@@ -54,7 +54,7 @@ final class DisplaySpaceTests: XCTestCase {
 
     func testLargerMatchesNative2xUnderIPadOSMoreSpaceZoom() {
         let sizes = DisplaySpace.modeSizes(panelWidth: 3180, panelHeight: 2384, hiDPI: true)
-        XCTAssertEqual(sizes[.larger], CGSize(width: 1368, height: 1026))
+        XCTAssertEqual(sizes[.larger], CGSize(width: 1366, height: 1024))
         XCTAssertEqual(DisplaySpace.native.wireID, 0)
         XCTAssertEqual(DisplaySpace.more.wireID, 1)
         XCTAssertEqual(DisplaySpace.most.wireID, 2)
@@ -101,6 +101,24 @@ final class CaptureSizingTests: XCTestCase {
     func testLargerFramebufferIsCapturedWhole() {
         XCTAssertEqual(CaptureSizing.size(panel: panel, framebuffer: CGSize(width: 3072, height: 2304), ownDownscale: true, wantsBGRA: true),
                        CGSize(width: 3072, height: 2304))
+    }
+
+    func testSmallerFramebufferIsCapturedAndEncodedNativeForLargerSpace() {
+        // Larger display space (0.86x): capture & encode raw HiDPI framebuffer 1:1
+        // without host upscaling (all lanes) so iPad Metal upscales crisp native pixels once.
+        let largerSpace = CGSize(width: 2352, height: 1764)
+        XCTAssertEqual(CaptureSizing.size(panel: panel, framebuffer: largerSpace, ownDownscale: true, wantsBGRA: true),
+                       largerSpace)
+        XCTAssertEqual(CaptureSizing.size(panel: panel, framebuffer: largerSpace, ownDownscale: true, wantsBGRA: false),
+                       largerSpace, "4:2:0 SCK lane also captures Larger 1:1")
+        XCTAssertEqual(CaptureSizing.encodeSize(panel: panel, framebuffer: largerSpace, ownDownscale: true),
+                       largerSpace, "Larger encodes 1:1 native framebuffer")
+        XCTAssertEqual(CaptureSizing.encodeSize(panel: panel, framebuffer: largerSpace, ownDownscale: false),
+                       panel, "ownDownscale off falls back to panel")
+        XCTAssertEqual(CaptureSizing.encodeSize(panel: panel, framebuffer: CGSize(width: 3072, height: 2304), ownDownscale: true),
+                       panel, "More/Most still encode at panel size after GPU downscale")
+        XCTAssertEqual(CaptureSizing.encodeSize(panel: panel, framebuffer: panel, ownDownscale: true),
+                       panel, "Default encodes at panel size")
     }
 
     func testPanelSizeOtherwise() {

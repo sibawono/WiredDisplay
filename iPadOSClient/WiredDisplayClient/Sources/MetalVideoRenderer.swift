@@ -218,9 +218,70 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
             o.uv = uvs[id];
             return o;
         }
+        static inline float4 keysCubicWeights(float t, float a) {
+            float t2 = t * t;
+            float t3 = t2 * t;
+            return float4(
+                a * t3 - 2.0f * a * t2 + a * t,
+                (a + 2.0f) * t3 - (a + 3.0f) * t2 + 1.0f,
+                -(a + 2.0f) * t3 + (2.0f * a + 3.0f) * t2 - a * t,
+                -a * t3 + a * t2
+            );
+        }
+        // High-acutance 4x4 Keys cubic (a = -0.75) luma upscaler with contrast-adaptive soft anti-ringing.
+        // Restores native Retina edge crispness on 1:1 Larger-mode streams without ringing halos or flat-area noise.
+        static inline half sharpUpscaleLuma(texture2d<half> luma, float2 uv) {
+            int w = int(luma.get_width()), h = int(luma.get_height());
+            float2 p = uv * float2(float(w), float(h)) - 0.5f;
+            int ix = int(floor(p.x)), iy = int(floor(p.y));
+            float4 wx = keysCubicWeights(p.x - float(ix), -0.75f);
+            float4 wy = keysCubicWeights(p.y - float(iy), -0.75f);
+            float acc = 0.0f;
+            float lo = 1.0f, hi = 0.0f;
+            for (int dy = -1; dy <= 2; dy++) {
+                int sy = clamp(iy + dy, 0, h - 1);
+                float yw = wy[dy + 1];
+                for (int dx = -1; dx <= 2; dx++) {
+                    int sx = clamp(ix + dx, 0, w - 1);
+                    float v = float(luma.read(uint2(sx, sy)).r);
+                    if (dx >= 0 && dx <= 1 && dy >= 0 && dy <= 1) {
+                        lo = min(lo, v);
+                        hi = max(hi, v);
+                    }
+                    acc += v * (wx[dx + 1] * yw);
+                }
+            }
+            float spread = hi - lo;
+            float margin = 0.05f * spread * smoothstep(0.03f, 0.16f, spread);
+            return half(clamp(acc, max(lo - margin, 16.0f / 255.0f), min(hi + margin, 235.0f / 255.0f)));
+        }
+        // Anti-ringing 4x4 Catmull-Rom (a = -0.5) chroma upscaler for 4:4:4 streams: keeps colored text crisp without fringes.
+        static inline half2 sharpUpscaleChroma(texture2d<half> chroma, float2 uv) {
+            int w = int(chroma.get_width()), h = int(chroma.get_height());
+            float2 p = uv * float2(float(w), float(h)) - 0.5f;
+            int ix = int(floor(p.x)), iy = int(floor(p.y));
+            float4 wx = keysCubicWeights(p.x - float(ix), -0.5f);
+            float4 wy = keysCubicWeights(p.y - float(iy), -0.5f);
+            float2 acc = float2(0.0f);
+            float2 lo = float2(1.0f), hi = float2(0.0f);
+            for (int dy = -1; dy <= 2; dy++) {
+                int sy = clamp(iy + dy, 0, h - 1);
+                float yw = wy[dy + 1];
+                for (int dx = -1; dx <= 2; dx++) {
+                    int sx = clamp(ix + dx, 0, w - 1);
+                    float2 v = float2(chroma.read(uint2(sx, sy)).rg);
+                    if (dx >= 0 && dx <= 1 && dy >= 0 && dy <= 1) {
+                        lo = min(lo, v);
+                        hi = max(hi, v);
+                    }
+                    acc += v * (wx[dx + 1] * yw);
+                }
+            }
+            return half2(clamp(acc, lo, hi));
+        }
         fragment half4 fmain(Out in [[stage_in]], texture2d<half> luma [[texture(0)]],
                               texture2d<half> chroma [[texture(1)]],
-                              constant float2 &siting [[buffer(0)]], constant uint &pixelMatched [[buffer(1)]],
+                              constant float2 &siting [[buffer(0)]], constant uint &sampleMode [[buffer(1)]],
                               constant float &scaledTextStrength [[buffer(2)]],
                               constant Lens &lens [[buffer(3)]]) {
             constexpr sampler s(filter::linear, address::clamp_to_edge);
@@ -311,8 +372,10 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
                     quietBend = shift / lens.quadPixels * (1.0f - exp(-e * e));
                 }
             }
-            bool direct = pixelMatched && !bent && !domed;
-            half lumaCode = direct ? luma.read(pixel).r : luma.sample(s, uv).r;
+            bool direct = (sampleMode == 1u) && !bent && !domed;
+            bool sharpUpscale = (sampleMode == 2u) && !bent && !domed;
+            half lumaCode = direct ? luma.read(pixel).r
+                          : (sharpUpscale ? sharpUpscaleLuma(luma, uv) : luma.sample(s, uv).r);
             if (direct && scaledTextStrength > 0.0f) {
                 uint2 last = uint2(luma.get_width() - 1, luma.get_height() - 1);
                 uint2 left = uint2(max(pixel.x, 1u) - 1u, pixel.y);
@@ -329,7 +392,8 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
             }
             bool fullChroma = luma.get_width() == chroma.get_width() && luma.get_height() == chroma.get_height();
             // 4:2:0 still needs chroma reconstruction at the signalled sample position.
-            half2 chromaCode = direct && fullChroma ? chroma.read(pixel).rg : chroma.sample(s, uv + siting).rg;
+            half2 chromaCode = direct && fullChroma ? chroma.read(pixel).rg
+                             : (sharpUpscale && fullChroma ? sharpUpscaleChroma(chroma, uv) : chroma.sample(s, uv + siting).rg);
             // BT.709 video range (MSB-aligned 10-bit reads the same as 8-bit).
             half y = (lumaCode - half(16.0 / 255.0)) * half(255.0 / 219.0);
             half2 c = (chromaCode - half(128.0 / 255.0)) * half(255.0 / 224.0);
@@ -394,22 +458,52 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
         layer.backgroundColor = CGColor(red: 0, green: 0, blue: 0, alpha: 1)
     }
 
+    /// Native view drawable size (`bounds * nativeScale`) and the currently applied `layer.drawableSize`.
+    /// When streaming a 1:1 `Larger` framebuffer smaller than `nativeDrawableSize` (e.g. `2732x2048` on
+    /// an iPad with Display Zoom: More Space reporting `3180x2384`), matching `layer.drawableSize` to
+    /// the video size eliminates double fractional resampling (Metal upscale + iPadOS Display Zoom downscale),
+    /// giving true 1:1 physical pixel scanout.
+    private var nativeDrawableSize: CGSize = .zero
+    private var appliedDrawableSize: CGSize = .zero
+    private var lastVideoSize: CGSize = .zero
+
+    private static func desiredDrawableSize(video: CGSize, native: CGSize) -> CGSize {
+        guard video.width > 0, video.height > 0, native.width > 0, native.height > 0,
+              video.width < native.width, video.height < native.height,
+              abs(video.width / video.height - native.width / native.height) < 0.005 else {
+            return native
+        }
+        return video
+    }
+
     /// Main thread: match the layer to the view.
     func layout(bounds: CGRect, scale: CGFloat) {
         layer.frame = bounds
         layer.contentsScale = scale
-        layer.drawableSize = CGSize(width: (bounds.width * scale).rounded(),
-                                    height: (bounds.height * scale).rounded())
+        let native = CGSize(width: (bounds.width * scale).rounded(),
+                            height: (bounds.height * scale).rounded())
+        let desired = lock.withLock { () -> CGSize in
+            nativeDrawableSize = native
+            let target = Self.desiredDrawableSize(video: lastVideoSize, native: native)
+            appliedDrawableSize = target
+            return target
+        }
+        layer.drawableSize = desired
     }
 
-    /// The host scales its oversized HiDPI raster down to the panel before encoding.
+    /// The host scales non-native HiDPI rasters (More/Most downscale or Larger upscale) to the panel.
     func setStreamGeometry(_ config: StreamConfig?) {
         var strength: Float = 0
         if scaledTextEnabled, let config, config.pixelWidth > 0, config.pixelHeight > 0 {
             let horizontal = 2 * Float(config.pointWidth) / Float(config.pixelWidth)
             let vertical = 2 * Float(config.pointHeight) / Float(config.pixelHeight)
             let overscale = min(horizontal, vertical) - 1
-            if overscale > 0.02 { strength = min(2.8 * overscale, 0.65) }
+            let underscale = 1 - max(horizontal, vertical)
+            if overscale > 0.02 {
+                strength = min(2.8 * overscale, 0.65)
+            } else if underscale > 0.02 {
+                strength = min(2.2 * underscale, 0.40)
+            }
         }
         lock.withLock { scaledTextStrength = strength }
     }
@@ -698,8 +792,21 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
               let chroma = texture(buffer, plane: 1, format: tenBit ? .rg16Unorm : .rg8Unorm, cache: cache),
               let commands = queue.makeCommandBuffer() else { return }
         // Aspect fit, like videoGravity .resizeAspect.
-        let target = CGSize(width: drawable.texture.width, height: drawable.texture.height)
         let video = CGSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
+        let newDrawableSize = lock.withLock { () -> CGSize? in
+            lastVideoSize = video
+            let desired = Self.desiredDrawableSize(video: video, native: nativeDrawableSize)
+            guard desired.width > 0, desired.height > 0, desired != appliedDrawableSize else { return nil }
+            appliedDrawableSize = desired
+            return desired
+        }
+        if let newDrawableSize {
+            DispatchQueue.main.async { [weak self] in
+                self?.layer.drawableSize = newDrawableSize
+            }
+            ClientLog.write("metal: matched drawableSize to \(Int(newDrawableSize.width))x\(Int(newDrawableSize.height)) (1:1 scanout)")
+        }
+        let target = CGSize(width: drawable.texture.width, height: drawable.texture.height)
         var rect = SIMD4<Float>(-1, -1, 2, 2)
         if target.width > 0, target.height > 0, video.width > 0, video.height > 0 {
             let scale = min(target.width / video.width, target.height / video.height)
@@ -716,8 +823,15 @@ final class MetalVideoRenderer: VideoSink, @unchecked Sendable {
         guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBytes(&rect, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
-        var pixelMatched: UInt32 = target == video ? 1 : 0
-        encoder.setFragmentBytes(&pixelMatched, length: MemoryLayout<UInt32>.size, index: 1)
+        // 1 = 1:1 pixel-matched; 2 = upscaling crisp 1:1 Larger framebuffer on GPU; 0 = general linear.
+        var sampleMode: UInt32 = if target == video {
+            1
+        } else if video.width > 0, video.height > 0, video.width < target.width, video.height < target.height {
+            2
+        } else {
+            0
+        }
+        encoder.setFragmentBytes(&sampleMode, length: MemoryLayout<UInt32>.size, index: 1)
         var textStrength = lock.withLock { scaledTextStrength }
         encoder.setFragmentBytes(&textStrength, length: MemoryLayout<Float>.size, index: 2)
         var siting = Self.chromaSiting(buffer)

@@ -15,9 +15,13 @@ final class GlassPopover {
     private var panel: KeyPanel?
     private var monitors: [Any] = []
     private var sizeObservation: NSKeyValueObservation?
+    private var lastClosedAt: TimeInterval = 0
     static let cornerRadius: CGFloat = 18
 
     var isShown: Bool { panel?.isVisible == true }
+    /// True right after the global click-outside monitor closed the popover (prevents clicking
+    /// the status bar button from closing on mouseDown and immediately re-opening on mouseUp).
+    var wasJustClosed: Bool { ProcessInfo.processInfo.systemUptime - lastClosedAt < 0.25 }
     var window: NSWindow? { panel }
 
     private final class KeyPanel: NSPanel {
@@ -112,11 +116,22 @@ final class GlassPopover {
         if let monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
             MainActor.assumeIsolated { self?.performClose() }
         }) { monitors.append(monitor) }
+        // A click in another window of this app (such as the Settings window) also closes it.
+        if let localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, let panel = self.panel else { return }
+                if event.window !== panel {
+                    self.performClose()
+                }
+            }
+            return event
+        }) { monitors.append(localMonitor) }
         onShow?()
     }
 
     func performClose() {
         guard let panel else { return }
+        lastClosedAt = ProcessInfo.processInfo.systemUptime
         self.panel = nil
         sizeObservation = nil
         monitors.forEach(NSEvent.removeMonitor)

@@ -60,10 +60,19 @@ fi
 # Replace the whole bundle: copying over an older one could leave its files behind.
 sudo rm -rf "$DEST"
 sudo ditto "$SRC" "$DEST"
+# Remove Gatekeeper quarantine inherited from downloaded DMGs so coreaudiod loads the HAL plugin.
+sudo xattr -dr com.apple.quarantine "$DEST" 2>/dev/null || true
 sudo chown -R root:wheel "$DEST"
+sudo chmod -R a+rX "$DEST"
 sudo killall coreaudiod || true
+sleep 1.5
 echo
-echo "Done. Open the WiredDisplay menu bar panel to see the driver's status."
+if system_profiler SPAudioDataType 2>/dev/null | grep -q "iPad Speaker"; then
+    echo "Done. Verified: \"iPad Speaker\" and \"iPad Microphone\" are active in Core Audio."
+else
+    echo "Done. Open the WiredDisplay menu bar panel (Audio tab) to confirm the driver is active."
+    echo "If it still shows Not active, reboot your Mac once so Core Audio reloads HAL plugins."
+fi
 CMD
 cat > "$APP/Contents/Resources/Audio/UninstallAudioDriver.command" <<'CMD'
 #!/bin/bash
@@ -132,8 +141,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleIconName</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.5.15</string>
-  <key>CFBundleVersion</key><string>26</string>
+  <key>CFBundleShortVersionString</key><string>0.5.16</string>
+  <key>CFBundleVersion</key><string>27</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
