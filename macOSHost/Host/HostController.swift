@@ -1102,7 +1102,9 @@ final class HostController: @unchecked Sendable {
             return
         }
         Log.warn("capture stopped (\(reason)); keeping the session and recovering the capture")
-        pipeline.encoder?.encodeBlackFrame(width: Int(pipeline.config.pixelWidth), height: Int(pipeline.config.pixelHeight))
+        let blackW = pipeline.encodeSize.width > 0 ? Int(pipeline.encodeSize.width) : Int(pipeline.config.pixelWidth)
+        let blackH = pipeline.encodeSize.height > 0 ? Int(pipeline.encodeSize.height) : Int(pipeline.config.pixelHeight)
+        pipeline.encoder?.encodeBlackFrame(width: blackW, height: blackH)
         if streak == 0 {
             recoverCapture(attempt: 0, socket: socket)
         } else {
@@ -2116,9 +2118,11 @@ final class HostController: @unchecked Sendable {
                 proBitrate: proBitrate)
             : options.bitrateMbps
         let initialBitrate = queue.sync { self.abrController?.currentMbps } ?? defaultBitrate
+        let encodeSize = Self.encodeSize(for: pipeline)
+        let encodeW = Int(encodeSize.width), encodeH = Int(encodeSize.height)
         let encoder: VideoEncoder
         do {
-            encoder = try VideoEncoder(codec: codec, width: Int(config.pixelWidth), height: Int(config.pixelHeight),
+            encoder = try VideoEncoder(codec: codec, width: encodeW, height: encodeH,
                                        fps: fps, bitrateMbps: initialBitrate,
                                        displayP3: displayP3, chroma: current.chroma,
                                        tenBit: current.tenBit, cursorInVideo: !localCursor,
@@ -2126,13 +2130,14 @@ final class HostController: @unchecked Sendable {
         } catch where codec == .hevc {
             Log.warn("HEVC encoder unavailable (\(error)); falling back to H.264")
             codec = .h264
-            encoder = try VideoEncoder(codec: codec, width: Int(config.pixelWidth), height: Int(config.pixelHeight),
+            encoder = try VideoEncoder(codec: codec, width: encodeW, height: encodeH,
                                        fps: fps, bitrateMbps: initialBitrate,
                                        displayP3: displayP3, chroma: current.chroma,
                                        tenBit: current.tenBit, cursorInVideo: !localCursor,
                                        wifi: socket.transportKind == .wifi, onUnit: onUnit)
         }
         pipeline.config.codec = codec
+        pipeline.encodeSize = encodeSize
         if socket.transportKind == .wifi {
             encoder.sendBacklog = { [weak socket] in socket?.queuedVideoFrames ?? 0 }
         }
@@ -2143,12 +2148,15 @@ final class HostController: @unchecked Sendable {
         }
         // Config before the first frame can be captured (D-042): the iPad
         // needs it to place the video, and frames must not overtake it.
-        send(.streamConfig(pipeline.config), on: socket)
+        send(.streamConfig(pipeline.streamedConfig), on: socket)
         let captureSize = Self.captureSize(for: pipeline, wantsBGRA: encoder.wantsBGRA)
         pipeline.captureSize = captureSize
-        if Int(captureSize.width) != Int(config.pixelWidth) {
+        if Int(captureSize.width) != encodeW || Int(captureSize.height) != encodeH {
             Log.info("capture \(Int(captureSize.width))x\(Int(captureSize.height)) (HiDPI framebuffer) -> " +
-                     "encode \(config.pixelWidth)x\(config.pixelHeight) with the area-filter downscale")
+                     "encode \(encodeW)x\(encodeH) with the area-filter downscale")
+        } else if encodeW != Int(config.pixelWidth) || encodeH != Int(config.pixelHeight) {
+            Log.info("capture \(encodeW)x\(encodeH) (native Larger framebuffer) -> " +
+                     "encode 1:1 (no host upscale; panel \(config.pixelWidth)x\(config.pixelHeight))")
         }
         try pipeline.capture.start(displayID: pipeline.captureID, pixelWidth: Int(captureSize.width),
                                    pixelHeight: Int(captureSize.height), fps: fps, displayP3: displayP3,
@@ -2203,15 +2211,20 @@ final class HostController: @unchecked Sendable {
             $0.displaySpaceError = false
         }
         Log.info("display mode changed: now looks like \(width)x\(height) pt; telling the iPad")
-        send(.streamConfig(pipeline.config), on: socket)
+        let needsRestart = pipeline.encoder.map { encoder in
+            Self.captureSize(for: pipeline, wantsBGRA: encoder.wantsBGRA) != pipeline.captureSize ||
+            Self.encodeSize(for: pipeline) != pipeline.encodeSize
+        } ?? false
+        if !needsRestart {
+            send(.streamConfig(pipeline.streamedConfig), on: socket)
+        }
         if let space,
            space.wireID <= 2 || peerCapabilitiesLock.withLock({ $0.contains(.displaySpaceLarger) }) {
             send(.displaySpace(space.wireID), on: socket)
         }
-        // A new "looks like" mode has a new framebuffer size: capture it at
-        // its own size again (own downscale).
-        if let encoder = pipeline.encoder,
-           Self.captureSize(for: pipeline, wantsBGRA: encoder.wantsBGRA) != pipeline.captureSize {
+        // A new "looks like" mode has a new framebuffer size: recapture/re-encode
+        // at its new size (own downscale for More/Most, or 1:1 native for Larger).
+        if needsRestart {
             do { try restartEncoding() } catch {
                 Log.warn("capture resize after the mode change failed: \(error)")
                 queue.async { socket.close("capture resize failed: \(error)") }
@@ -2219,16 +2232,22 @@ final class HostController: @unchecked Sendable {
         }
     }
 
-    /// What to capture: the display's full HiDPI framebuffer when it is
-    /// larger than the panel ("more/most space"), so the downscale to the
-    /// panel happens in the encoder's area filter (ChromaConverter, or
-    /// VideoToolbox's averaging downsampler on 4:4:4 lanes) instead of
-    /// ScreenCaptureKit's scaler. Otherwise, or when the aspect differs
-    /// (mirroring another display), or `--own-downscale off`, the panel size.
+    /// What to capture: the display's full HiDPI framebuffer when it differs from
+    /// the panel (More/Most downscale in ChromaConverter, or Larger 1:1 native
+    /// encode). Otherwise, or when the aspect differs (mirroring another display),
+    /// or `--own-downscale off`, the panel size.
     private static func captureSize(for pipeline: VideoPipeline, wantsBGRA: Bool) -> CGSize {
         let panel = CGSize(width: Int(pipeline.config.pixelWidth), height: Int(pipeline.config.pixelHeight))
         let framebuffer = CGDisplayCopyDisplayMode(pipeline.captureID).map { CGSize(width: $0.pixelWidth, height: $0.pixelHeight) }
         return CaptureSizing.size(panel: panel, framebuffer: framebuffer, ownDownscale: VideoEncoder.ownDownscale, wantsBGRA: wantsBGRA)
+    }
+
+    /// What to encode: native HiDPI framebuffer 1:1 for `Larger` (framebuffer < panel)
+    /// so macOS text is never pre-blurred before HEVC; panel size otherwise.
+    private static func encodeSize(for pipeline: VideoPipeline) -> CGSize {
+        let panel = CGSize(width: Int(pipeline.config.pixelWidth), height: Int(pipeline.config.pixelHeight))
+        let framebuffer = CGDisplayCopyDisplayMode(pipeline.captureID).map { CGSize(width: $0.pixelWidth, height: $0.pixelHeight) }
+        return CaptureSizing.encodeSize(panel: panel, framebuffer: framebuffer, ownDownscale: VideoEncoder.ownDownscale)
     }
 
     /// The "looks like" space the user last chose for each iPad (System
@@ -2525,6 +2544,18 @@ final class HostController: @unchecked Sendable {
         var captureID: CGDirectDisplayID = 0
         /// Pixels ScreenCaptureKit delivers (panel size, or the framebuffer).
         var captureSize = CGSize.zero
+        /// Pixels VideoEncoder encodes (panel size, or native `Larger` framebuffer).
+        var encodeSize = CGSize.zero
+        /// `StreamConfig` sent to the iPad: carries the actual encoded pixel dimensions
+        /// while `config` preserves the panel's native pixel dimensions for `DisplaySpace`.
+        var streamedConfig: StreamConfig {
+            var c = config
+            if encodeSize.width > 0, encodeSize.height > 0 {
+                c.pixelWidth = UInt32(encodeSize.width)
+                c.pixelHeight = UInt32(encodeSize.height)
+            }
+            return c
+        }
         var fps = 60
         var hello: Hello?
         weak var socket: (any FramedTransport)?

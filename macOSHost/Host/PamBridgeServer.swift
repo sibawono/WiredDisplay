@@ -46,6 +46,7 @@ final class PamBridgeServer: @unchecked Sendable {
         guard key.count == BiometricAuthMessage.p256PublicKeyLength else { return }
         do {
             try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+            chmod(cacheDirectory.path, 0o700)
             let b64 = Data(key).base64EncodedString() + "\n"
             try b64.write(to: lastPublicKeyFile, atomically: true, encoding: .utf8)
             chmod(lastPublicKeyFile.path, 0o600)
@@ -100,12 +101,21 @@ final class PamBridgeServer: @unchecked Sendable {
         }
     }
 
+    private struct SocketState {
+        var listenFD: Int32 = -1
+        var boundDev: dev_t = 0
+        var boundIno: ino_t = 0
+        var hasBoundStat = false
+        var started = false
+        var stopping = false
+    }
+
     private let handler: @Sendable (Request) -> Response
     private let onLockscreenStart: (@Sendable (LockscreenSession) -> Void)?
     private let onLockscreenEnd: (@Sendable (UInt32) -> Void)?
     private let nextLockscreenID = OSAllocatedUnfairLock<UInt32>(initialState: 0x8000_0001)
-    private let listenFD = OSAllocatedUnfairLock<Int32>(initialState: -1)
-    private let stopping = OSAllocatedUnfairLock(initialState: false)
+    private let socketState = OSAllocatedUnfairLock(initialState: SocketState())
+    private let socketLifecycleLock = NSLock()
 
     init(
         handler: @escaping @Sendable (Request) -> Response,
@@ -119,7 +129,63 @@ final class PamBridgeServer: @unchecked Sendable {
 
     deinit { stop() }
 
+    private static func matchesBoundSocket(path: String, dev: dev_t, ino: ino_t) -> Bool {
+        var st = stat()
+        guard lstat(path, &st) == 0 else { return false }
+        return (st.st_mode & S_IFMT) == S_IFSOCK && st.st_dev == dev && st.st_ino == ino
+    }
+
     func start() {
+        socketLifecycleLock.lock()
+        defer { socketLifecycleLock.unlock() }
+        let alreadyListening = socketState.withLock { st -> Bool in
+            st.started = true
+            st.stopping = false
+            return st.listenFD >= 0 && st.hasBoundStat &&
+                Self.matchesBoundSocket(path: Self.socketPath, dev: st.boundDev, ino: st.boundIno)
+        }
+        guard !alreadyListening else { return }
+        bindSocketLocked(rebindReason: nil)
+    }
+
+    /// Verifies that `pam.sock` still exists on disk with the inode we bound.
+    /// If `~/Library/Caches/dev.wireddisplay.host` was cleared while the host was running,
+    /// re-binds cleanly so `WiredDisplayAuth.bundle` and `pam_wireddisplay.so` can reach the host again.
+    func ensureSocketAlive() {
+        let snapshot = socketState.withLock { $0 }
+        guard snapshot.started, !snapshot.stopping else { return }
+        if snapshot.listenFD >= 0, snapshot.hasBoundStat,
+           Self.matchesBoundSocket(path: Self.socketPath, dev: snapshot.boundDev, ino: snapshot.boundIno) {
+            return
+        }
+
+        socketLifecycleLock.lock()
+        defer { socketLifecycleLock.unlock() }
+        let current = socketState.withLock { $0 }
+        guard current.started, !current.stopping else { return }
+        if current.listenFD >= 0, current.hasBoundStat,
+           Self.matchesBoundSocket(path: Self.socketPath, dev: current.boundDev, ino: current.boundIno) {
+            return
+        }
+        bindSocketLocked(rebindReason: "socket missing or replaced at \(Self.socketPath); re-binding")
+    }
+
+    private func bindSocketLocked(rebindReason: String?) {
+        let oldFD = socketState.withLock { st -> Int32 in
+            let prev = st.listenFD
+            st.listenFD = -1
+            st.hasBoundStat = false
+            return prev
+        }
+        if oldFD >= 0 {
+            shutdown(oldFD, SHUT_RDWR)
+            Darwin.close(oldFD)
+        }
+
+        if let rebindReason {
+            Log.warn("pam: \(rebindReason)")
+        }
+
         do {
             try FileManager.default.createDirectory(at: Self.cacheDirectory, withIntermediateDirectories: true)
             chmod(Self.cacheDirectory.path, 0o700)
@@ -164,28 +230,46 @@ final class PamBridgeServer: @unchecked Sendable {
         guard Darwin.listen(fd, 8) == 0 else {
             Log.warn("pam: listen() failed: errno \(errno)")
             Darwin.close(fd)
+            unlink(path)
             return
         }
-        listenFD.withLock { $0 = fd }
+
+        var st = stat()
+        let hasStat = (lstat(path, &st) == 0)
+        let boundDev: dev_t = hasStat ? st.st_dev : 0
+        let boundIno: ino_t = hasStat ? st.st_ino : 0
+        socketState.withLock { state in
+            state.listenFD = fd
+            state.boundDev = boundDev
+            state.boundIno = boundIno
+            state.hasBoundStat = hasStat
+        }
         Log.info("pam: bridge listening at \(path)")
         Thread.detachNewThread { [weak self] in self?.acceptLoop(fd: fd) }
     }
 
     func stop() {
-        stopping.withLock { $0 = true }
-        let fd = listenFD.withLock { current -> Int32 in
-            defer { current = -1 }
-            return current
+        socketLifecycleLock.lock()
+        defer { socketLifecycleLock.unlock() }
+        let prev = socketState.withLock { st -> (fd: Int32, dev: dev_t, ino: ino_t, hasStat: Bool) in
+            let out = (st.listenFD, st.boundDev, st.boundIno, st.hasBoundStat)
+            st.stopping = true
+            st.started = false
+            st.listenFD = -1
+            st.hasBoundStat = false
+            return out
         }
-        if fd >= 0 {
-            shutdown(fd, SHUT_RDWR)
-            Darwin.close(fd)
-            unlink(Self.socketPath)
+        if prev.fd >= 0 {
+            shutdown(prev.fd, SHUT_RDWR)
+            Darwin.close(prev.fd)
+            if prev.hasStat && Self.matchesBoundSocket(path: Self.socketPath, dev: prev.dev, ino: prev.ino) {
+                unlink(Self.socketPath)
+            }
         }
     }
 
     private func acceptLoop(fd: Int32) {
-        while !stopping.withLock({ $0 }) {
+        while socketState.withLock({ !$0.stopping && $0.listenFD == fd }) {
             var clientAddr = sockaddr_un()
             var addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
             let clientFD = withUnsafeMutablePointer(to: &clientAddr) { ptr in
@@ -195,7 +279,8 @@ final class PamBridgeServer: @unchecked Sendable {
             }
             if clientFD < 0 {
                 if errno == EINTR { continue }
-                if stopping.withLock({ $0 }) { break }
+                if socketState.withLock({ $0.stopping || $0.listenFD != fd }) { break }
+                if errno == EBADF || errno == EINVAL { break }
                 Thread.sleep(forTimeInterval: 0.1)
                 continue
             }
@@ -247,9 +332,18 @@ final class PamBridgeServer: @unchecked Sendable {
         let timeout: TimeInterval = service == "screensaver" ? 10 : 15
         let response = handler(Request(service: service, username: username, reason: effectiveReason,
                                        nonce: nonce, timeoutSeconds: timeout))
-        let outcome = response.status == 0 ? "approved" : (response.status == 1 ? "cancelled" : "unavailable")
+        let outcome = Self.auditOutcome(for: response.status)
         Log.info("AUDIT auth: service=\(service) user=\(username) caller=\(caller.auditLabel) result=\(outcome)")
         writeResponse(fd, response)
+    }
+
+    private static func auditOutcome(for status: UInt8) -> String {
+        switch status {
+        case 0: return "approved"
+        case 1: return "cancelled"
+        case 3: return "notEnrolled"
+        default: return "unavailable"
+        }
     }
 
     private func handleLockscreenClient(_ fd: Int32, service: String, username: String, reason: String, nonce: [UInt8]) {
@@ -268,12 +362,14 @@ final class PamBridgeServer: @unchecked Sendable {
         }
         let session = LockscreenSession(requestID: reqID, service: service, username: username, reason: reason,
                                         nonce: nonce, wakeWriteFD: wakeWriteFD)
+        var auditResult = "host-stopped"
         Log.info("pam: \(service) session #\(reqID) started for \(username)")
         onLockscreenStart?(session)
         defer {
             session.closeWakeWriteFD()
             Darwin.close(wakeReadFD)
             onLockscreenEnd?(reqID)
+            Log.info("AUDIT auth: service=\(service) user=\(username) result=\(auditResult)")
             Log.info("pam: \(service) session #\(reqID) ended")
         }
 
@@ -281,12 +377,14 @@ final class PamBridgeServer: @unchecked Sendable {
         // can never leak or stall indefinitely.
         let deadline = ProcessInfo.processInfo.systemUptime + (service == "admin" ? 65.0 : 25.0)
 
-        while !stopping.withLock({ $0 }) {
+        while !socketState.withLock({ $0.stopping }) {
             if let response = session.currentResponse() {
+                auditResult = Self.auditOutcome(for: response.status)
                 writeResponse(fd, response)
                 return
             }
             if ProcessInfo.processInfo.systemUptime >= deadline {
+                auditResult = "timeout"
                 Log.info("pam: \(service) session #\(reqID) timed out on host")
                 writeResponse(fd, Response(status: 2, signature: []))
                 return
@@ -298,9 +396,11 @@ final class PamBridgeServer: @unchecked Sendable {
             let r = poll(&pfds, 2, 1000)
             if r < 0 {
                 if errno == EINTR { continue }
+                auditResult = "poll-error"
                 return
             }
             if let response = session.currentResponse() {
+                auditResult = Self.auditOutcome(for: response.status)
                 writeResponse(fd, response)
                 return
             }
@@ -309,6 +409,7 @@ final class PamBridgeServer: @unchecked Sendable {
                 let n = recv(fd, &peek, 1, MSG_PEEK | MSG_DONTWAIT)
                 if n <= 0 || (pfds[0].revents & Int16(POLLHUP | POLLERR)) != 0 {
                     // Peer (WiredDisplayAuth) deactivated/closed because Mac unlocked another way.
+                    auditResult = "peer-closed"
                     return
                 }
             }

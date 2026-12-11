@@ -4115,3 +4115,71 @@ The jump (warp 0.64) also came before the icon had collapsed (0.78), so the inwa
 - **Version bump:** `0.5.15 (build 26)` in `scripts/build-host-app.sh`, `project.pbxproj`, and `docs/share/PANDUAN-INSTALASI.txt`.
 
 **Verified:** full `swift test` (all green, including 11/11 `DecodeBacklogTests`), verified live on iPad (`metal on glass: 60.0 fps`, `0` stalls).
+
+## CHANGE ID: P1-246 — Self-healing PAM & SSH-Agent Unix sockets when `~/Library/Caches` is cleared
+
+**Root Cause:** `PamBridgeServer` (`pam.sock`) and `SSHAgentServer` (`ssh-agent.sock`) live in `~/Library/Caches/dev.wireddisplay.host/`. When macOS cache eviction or a cache cleaner removed that directory while `WiredDisplayHost` stayed running, the host kept listening on the unlinked socket FD indefinitely. Subsequent Lock Screen Touch ID unlock attempts (including after Mac sleep/wake) failed immediately in `WiredDisplayAuth.bundle` with `lockscreen: declined (WiredDisplay host not reachable)`.
+
+**Change:**
+- **`macOSHost/Host/PamBridgeServer.swift`:** tracked bound socket `(st_dev, st_ino)` via `lstat(path)` right after `bind()`; added `ensureSocketAlive()` to detect missing/replaced `pam.sock` and cleanly close + re-bind without disrupting active client sessions or leaking `acceptLoop` threads (`acceptLoop` now exits cleanly on `fd != listenFD` or `EBADF`/`EINVAL`); guarded `stop()` to `unlink()` only when the on-disk socket still matches this instance's `(st_dev, st_ino)`; preserved `0700` mode on `cacheDirectory` in `recordBiometricPublicKey()`; added `AUDIT auth: service=lockscreen|admin user=... result=...` outcome logging (`approved`/`cancelled`/`notEnrolled`/`unavailable`/`timeout`/`peer-closed`) in `handleLockscreenClient()`.
+- **`macOSHost/Host/SSHAgentServer.swift`:** applied the same `(st_dev, st_ino)` tracking, `ensureSocketAlive()`, safe `acceptLoop` exit, and inode-checked `unlink()` in `stopSocket()`.
+- **`macOSHost/Host/HostFleet.swift`, `macOSHost/Host/main.swift`:** exposed `ensureAuthSocketsAlive()` and called it on the 2 s device watcher tick, on biometric key receipt, right before posting Return in `handleRemoteUnlock()`, and off the main thread when `PowerMonitor` observes wake/lock transitions.
+- **Login safety:** `WiredDisplayAuth.bundle`, `pam_wireddisplay.so`, and `authorizationdb` were not modified; macOS password fallback (`use-login-window-ui`) and deadlock protections remain untouched.
+
+**Verified:** `swift build --product WiredDisplayHost` (0 errors, 0 warnings), `swift test` (all green).
+
+## CHANGE ID: P1-247 — Sharp Catmull-Rom GPU upscale & text clarity for Display Space: Larger
+
+**Feedback (iPad Pro 120 Hz user):** ProMotion 120 Hz now consistently exceeds 100 fps (up to ~110 fps), but the new `Larger` (`0.86×`) display space looked foggy even in Pro and Ultra.
+
+**Root Cause:** `CaptureSizing.size` only bypassed ScreenCaptureKit's scaler when `framebuffer > panel` (`More`/`Most`), leaving `Larger` (`framebuffer < panel`) to ScreenCaptureKit's blurry bilinear upscaler before encoding; additionally, `MetalVideoRenderer.setStreamGeometry` disabled `scaledTextStrength` for `Larger` (`overscale < 0`).
+
+**Change:**
+- **`Shared/HostCore/DisplaySpace.swift` (`CaptureSizing`):** capture the raw un-blurred HiDPI framebuffer whenever `source != panel` (same aspect, `640...8192`).
+- **`macOSHost/Host/ChromaConverter.swift`:** added an anti-ringing 4×4 Catmull-Rom bicubic upscaler in the Metal compute shader when `scale < 1.0` (`Larger`), while preserving the area filter for `More`/`Most` and direct `read` for `Default` 1:1.
+- **`iPadOSClient/WiredDisplayClient/Sources/MetalVideoRenderer.swift`:** enabled gentle `scaledTextStrength` (`min(2.2 * underscale, 0.40)`) for `Larger` so text edges stay crisp.
+- **`Tests/Unit/WDHostCoreTests/HostCoreTests.swift`:** added `testSmallerFramebufferIsCapturedWholeForSharpUpscale`.
+
+**Verified:** full `swift test` (all green), live Mac + iPad verified (`60.0 fps`, `convert p50 1.46 ms`, `0` stalls).
+
+## CHANGE ID: P1-248 — Strip DMG quarantine on Audio Driver install & guided Audio tab diagnostics
+
+**Feedback (public DMG user):** audio did not work at all after installing from the GitHub DMG.
+
+**Root Cause:**
+1. `InstallAudioDriver.command` copied `WiredDisplayAudio.driver` with `sudo ditto` without removing `com.apple.quarantine` inherited from browser-downloaded DMGs, causing `coreaudiod` to refuse loading the HAL plugin.
+2. The Audio tab gave no warning when macOS Microphone TCC permission was missing or reset after an ad-hoc-signed app upgrade (causing Core Audio to deliver silent zeroes from `iPad Speaker Tap`), nor when macOS Sound output was not yet routed to `iPad Speaker`.
+
+**Change:**
+- **`scripts/build-host-app.sh` (`InstallAudioDriver.command`):** added `sudo xattr -dr com.apple.quarantine "$DEST"`, `sudo chmod -R a+rX "$DEST"`, and post-restart Core Audio verification printing whether `"iPad Speaker"` loaded.
+- **`macOSHost/Host/StatusPanel.swift`, `macOSHost/Host/SetupAssistant.swift`, `macOSHost/Host/SettingsWindow.swift`, `macOSHost/Host/main.swift`:**
+  - Added a baby-proof **Quick Audio Setup (3 steps)** checklist at the top of the Audio tab (Driver install/repair → Microphone permission → iPad toggle & 1-click `Switch to iPad Speaker`) plus matching guidance in Setup Assistant.
+  - Added a native macOS **Full Settings Window** (`SettingsWindowController`, `NavigationSplitView` + Liquid Glass `.sidebar` + toolbar + scrollable detail pane, Dock/Cmd+Tab active while open and menu-bar-only when closed), opened via the popover's **Settings…** button.
+  - Fixed menu-bar popover clipping in `Larger` display space by passing `maxPopoverHeight` (`visibleFrame.height - 24`) so `ViewThatFits` cleanly activates `ScrollView` while keeping header and footer pinned.
+
+
+## CHANGE ID: P1-249 — Native 1:1 Larger-mode streaming & crisp iPad Metal cubic upscaler
+
+**Feedback:** `Larger` (`0.86×`) display space still looked noticeably softer than `Default`, especially on 13" iPads using iPadOS Display Zoom: More Space (`3180 × 2384` reported backing resolution).
+
+**Root Cause:**
+1. The host captured `Larger`'s native HiDPI framebuffer (`2736 × 2052`) and upscaled it `1.162×` to `3180 × 2384` in `ChromaConverter` *before* HEVC encoding — wasting ~35% more encoder pixels on interpolated/softened edges (and pushing encode p50 to ~64 ms), followed by a second fractional downscale by iPadOS Display Zoom.
+2. `ChromaConverter.bicubicUpscale` hard-clamped Catmull-Rom strictly to the `2×2` min/max, removing edge acutance on thin font stems.
+3. On the iPad, `MetalVideoRenderer` fell back to plain bilinear `filter::linear` with `scaledTextStrength` disabled whenever `video != target`.
+
+**Change:**
+- **`Shared/HostCore/DisplaySpace.swift` (`DisplaySpace`, `CaptureSizing`):** refined `DisplaySpace.larger.factor` from `0.86` to `0.8591` so `3180 × 2384` (iPad 13" Display Zoom: More Space) lands on exact `1366 × 1024` pt (`2732 × 2048` px, 1:1 with the physical LCD panel); added `CaptureSizing.encodeSize(panel:framebuffer:ownDownscale:)` returning the raw even-rounded HiDPI framebuffer 1:1 when `framebuffer < panel` (`Larger`), and updated `size(...)` to capture `Larger` 1:1 across all lanes (including 4:2:0 SCK).
+- **`macOSHost/Host/HostController.swift`:** tracked `VideoPipeline.encodeSize` and `streamedConfig` separately from the panel `config` (preserving `DisplaySpace` mode lookup), encoded & streamed `Larger` 1:1 without host upscaling, and updated `followDisplayMode()` and `encodeBlackFrame` accordingly.
+- **`macOSHost/Host/ChromaConverter.swift`:** upgraded `bicubicUpscale` fallback with contrast-adaptive soft anti-ringing (`0.04 * spread`).
+- **`iPadOSClient/WiredDisplayClient/Sources/MetalVideoRenderer.swift`:** matched `CAMetalLayer.drawableSize` directly to the decoded `Larger` framebuffer size when `video < nativeDrawableSize` (same aspect) so iPadOS Display Zoom performs 1:1 physical pixel scanout with zero double resampling; also added `sampleMode == 2` 4×4 Keys Cubic (`a = -0.75`) luma + 4×4 Catmull-Rom chroma upscaling for any mismatched target sizes.
+- **`Tests/Unit/WDHostCoreTests/HostCoreTests.swift`:** expanded `CaptureSizingTests` to cover `encodeSize` and 4:2:0 `Larger` 1:1 capture.
+
+**Verified:** `swift test` (all green), rebuilt & installed macOS host and iPad client.
+
+
+## CHANGE ID: P1-250 — Make Settings sidebar sections non-collapsible
+
+**Feedback:** Sidebar section headers (`Essentials`, `Display & Audio`, `Input & Camera`, `Security & Files`) in the Settings window were accidentally collapsed on misclicks.
+
+**Change:**
+- **`macOSHost/Host/SettingsWindow.swift`:** removed `Section(isExpanded:)` bindings and applied `.collapsible(false)` to all sidebar groups so every section stays permanently expanded.

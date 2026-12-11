@@ -6,6 +6,7 @@ import ScreenCaptureKit
 import ServiceManagement
 import SwiftUI
 import WDHostCore
+import WDMacAudio
 import WDSession
 import WDTransport
 
@@ -29,6 +30,7 @@ final class StatusMenu: NSObject {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = GlassPopover()
     private let model = PanelModel()
+    private lazy var settingsWindow = SettingsWindowController(model: model)
     private var fleet: HostFleet?
     /// The iPad the panel shows (several iPads, D-041).
     private var controller: HostController? { fleet?.focus }
@@ -87,9 +89,34 @@ final class StatusMenu: NSObject {
     private func fleetChanged() {
         let streaming = fleet?.controllers.contains { $0.status.iPadName != nil } ?? false
         item.button?.image = MenuBarGlyph.image(streaming: streaming)
-        if popover.isShown {
+        if popover.isShown || settingsWindow.isVisible {
             refresh()
         }
+    }
+
+    private func ensureRefreshTicker() {
+        guard ticker == nil else { return }
+        ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+    }
+
+    private func stopTickerIfIdle() {
+        guard !popover.isShown, !settingsWindow.isVisible else { return }
+        ticker?.invalidate()
+        ticker = nil
+    }
+
+    func openSettingsWindow(section: SettingsSection? = nil) {
+        popover.performClose()
+        refresh()
+        settingsWindow.onOpen = { [weak self] in
+            self?.popover.performClose()
+            self?.ensureRefreshTicker()
+        }
+        settingsWindow.onFocus = { [weak self] in self?.popover.performClose() }
+        settingsWindow.onClose = { [weak self] in self?.stopTickerIfIdle() }
+        settingsWindow.show(section: section)
     }
 
     @objc private func togglePanel() {
@@ -97,7 +124,13 @@ final class StatusMenu: NSObject {
             popover.performClose()
             return
         }
+        if popover.wasJustClosed {
+            return
+        }
         guard let button = item.button else { return }
+        if let visible = (button.window?.screen ?? NSScreen.main)?.visibleFrame {
+            model.maxPopoverHeight = max(visible.height - 24, 360)
+        }
         refresh()
         NSApp.activate(ignoringOtherApps: true)
         // Size the popover to its content BEFORE showing it: it was placed for
@@ -107,10 +140,7 @@ final class StatusMenu: NSObject {
             popover.contentSize = view.fittingSize
         }
         popover.show(below: button)
-        ticker?.invalidate()
-        ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
-        }
+        ensureRefreshTicker()
     }
 
     // MARK: self-check (`--self-check-panel <dir>`)
@@ -204,8 +234,7 @@ final class StatusMenu: NSObject {
     }
 
     private func panelClosed() {
-        ticker?.invalidate()
-        ticker = nil
+        stopTickerIfIdle()
     }
 
     private func refresh() {
@@ -363,6 +392,8 @@ final class StatusMenu: NSObject {
         s.speaker = status.speaker
         s.microphone = status.microphone
         s.audioDriver = AudioDriverProbe.current()
+        s.microphonePermission = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        s.macOutputIsIPad = (try? AudioDevices.find(.speaker)).map { AudioDevices.defaultDevice(input: false) == $0 } ?? false
         let camStatus = controller.cameraBridge.status
         s.cameraEnabled = status.camera
         s.cameraCenterStage = status.cameraCenterStage
@@ -514,6 +545,23 @@ final class StatusMenu: NSObject {
         a.setBothSpeakersBalance = { fleet.setBothSpeakersBalance($0) }
         a.setBothSpeakersPlacement = { fleet.setBothSpeakersPlacement($0) }
         a.playStereoTest = { fleet.playStereoTest() }
+        a.allowMicrophone = { [weak self] in
+            if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+                AVCaptureDevice.requestAccess(for: .audio) { granted in
+                    Log.info("Microphone permission (Audio tab): \(granted ? "granted" : "denied")")
+                    DispatchQueue.main.async { self?.refresh() }
+                }
+            } else {
+                Self.open("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+            }
+        }
+        a.switchOutputToIPad = { [weak self] in
+            if let speakerID = try? AudioDevices.find(.speaker) {
+                _ = AudioDevices.setDefaultDevice(speakerID, input: false)
+                Log.info("audio: user switched default output to iPad Speaker from Audio tab")
+            }
+            self?.refresh()
+        }
         a.setCamera = { [weak self] enabled, centerStage in
             fleet.setCamera(enabled: enabled, centerStage: centerStage)
             self?.refresh()
@@ -592,6 +640,12 @@ final class StatusMenu: NSObject {
         a.openSetupAssistant = { [weak self] in
             self?.popover.performClose()
             self?.showSetupAssistant()
+        }
+        a.openSettings = { [weak self] in
+            self?.openSettingsWindow()
+        }
+        a.openSettingsSection = { [weak self] section in
+            self?.openSettingsWindow(section: section)
         }
         a.showLog = {
             let log = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/WiredDisplayHost.log")
@@ -1213,6 +1267,9 @@ MainActor.assumeIsolated {
     if setupAssistantWillShow { menu.showSetupAssistantIfNeeded() }
     // Sleep, wake, lock, screensaver, user switching (docs/POWER_LOCK_WAKE.md).
     PowerMonitor.shared.onChange.append { old, new in
+        if (old.displaysAsleep && !new.displaysAsleep) || (old.systemAsleep && !new.systemAsleep) || (!old.locked && new.locked) {
+            DispatchQueue.global(qos: .utility).async { fleet.ensureAuthSocketsAlive() }
+        }
         for controller in fleet.controllers { controller.powerChanged(from: old, to: new) }
     }
     PowerMonitor.shared.start()

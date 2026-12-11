@@ -497,11 +497,23 @@ private struct SetupSplitPage: View {
                     ActionRow(button: audioButton, enabled: true, action: model.actions.installAudioDriver,
                               note: "Opens Terminal and asks for your Mac password once. Mac sound pauses briefly while Core Audio restarts.")
                 }
+                if !r.microphone {
+                    GroupDivider()
+                    PermissionRow(symbol: "mic.slash.fill", name: "Microphone", tag: "Required for audio",
+                                  purpose: "macOS needs Microphone access to read “iPad Speaker”. Without it, Mac audio arrives as silence.",
+                                  granted: false, action: model.actions.allowMicrophone)
+                }
             }
-            if !r.audioDriverReady {
-                Text("Optional. You can install or uninstall the driver anytime in WiredDisplay › Audio.")
+            if r.audioDriverReady && r.microphone {
+                Text("Step 3: On your iPad, tap Controls › Audio › turn on “Mac Sound on iPad”, then pick “iPad Speaker” in Sound settings (or click Switch to iPad Speaker in the Audio tab).")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Optional. Follow the 3-step checklist anytime in WiredDisplay › Audio.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

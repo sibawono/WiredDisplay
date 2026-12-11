@@ -243,6 +243,11 @@ final class HostFleet: @unchecked Sendable {
         }
     }
 
+    func ensureAuthSocketsAlive() {
+        pamBridge?.ensureSocketAlive()
+        sshAgent.ensureSocketAlive()
+    }
+
     func stop() {
         stopping.withLock { $0 = true }
         clipboardSync.stop()
@@ -308,6 +313,7 @@ final class HostFleet: @unchecked Sendable {
                 if let serial = controller.deviceSerial { lastSeen.removeValue(forKey: serial) }
                 remove(controller)
             }
+            ensureAuthSocketsAlive()
             Thread.sleep(forTimeInterval: 2)
         }
     }
@@ -357,6 +363,7 @@ final class HostFleet: @unchecked Sendable {
             self?.clipboardSync.applyRemote(text)
         }
         controller.onBiometricKeyChanged = { [weak self] in
+            self?.ensureAuthSocketsAlive()
             self?.changed()
         }
         controller.onRemoteUnlockRequested = { [weak self] requester in
@@ -423,7 +430,8 @@ final class HostFleet: @unchecked Sendable {
             )
             return
         }
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            self?.ensureAuthSocketsAlive()
             var assertionID: IOPMAssertionID = 0
             _ = IOPMAssertionDeclareUserActivity("WiredDisplay iPad remote unlock" as CFString,
                                                  kIOPMUserActiveLocal, &assertionID)

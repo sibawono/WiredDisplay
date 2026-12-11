@@ -17,7 +17,7 @@ public enum DisplaySpace: String, CaseIterable, Sendable {
 
     public var factor: Double {
         switch self {
-        case .larger: return 0.86
+        case .larger: return 0.8591
         case .native: return 1
         case .more: return 1.125
         case .most: return 1.25
@@ -93,15 +93,44 @@ public enum DisplaySpace: String, CaseIterable, Sendable {
     }
 }
 
-/// What ScreenCaptureKit should deliver.
+/// What ScreenCaptureKit should deliver and what VideoEncoder should encode.
 public enum CaptureSizing {
-    /// The display's full HiDPI framebuffer when it is larger than the panel with the same aspect,
-    /// so the encoder's area filter does the downscale; otherwise the panel size.
+    private static func validSameAspect(_ source: CGSize, panel: CGSize) -> Bool {
+        source.width >= 640 && source.height >= 480 &&
+        source.width <= 8192 && source.height <= 8192 &&
+        panel.width > 0 && panel.height > 0 &&
+        abs(source.width / source.height - panel.width / panel.height) < 0.005
+    }
+
+    /// What ScreenCaptureKit should deliver:
+    /// - `More`/`Most` (`framebuffer > panel`): full HiDPI framebuffer when `wantsBGRA`, so
+    ///   `ChromaConverter` downscales on the GPU with its area filter instead of SCK's scaler.
+    /// - `Larger` (`framebuffer < panel`): full HiDPI framebuffer (for all lanes), so macOS's
+    ///   native 1:1 pixels are captured and encoded directly without host-side upscaling.
+    /// - Otherwise: panel size.
     public static func size(panel: CGSize, framebuffer: CGSize?, ownDownscale: Bool, wantsBGRA: Bool) -> CGSize {
-        guard ownDownscale, wantsBGRA, let source = framebuffer,
-              source.width > panel.width, source.height > panel.height,
-              source.width <= 8192, source.height <= 8192,
-              abs(source.width / source.height - panel.width / panel.height) < 0.005 else { return panel }
+        guard ownDownscale, let source = framebuffer,
+              source.width != panel.width || source.height != panel.height,
+              validSameAspect(source, panel: panel) else { return panel }
+        if source.width < panel.width && source.height < panel.height {
+            return CGSize(width: Double(Int(source.width) & ~1), height: Double(Int(source.height) & ~1))
+        }
+        guard wantsBGRA else { return panel }
         return source
+    }
+
+    /// What VideoEncoder should encode:
+    /// - `Larger` (`framebuffer < panel`): encode the native HiDPI framebuffer 1:1 (no pre-encode
+    ///   upscale blur, +35% bits/pixel, lower latency); the iPad Metal renderer upscales directly
+    ///   to the panel in one sharp pass.
+    /// - `Default`, `More`, `Most`: encode at the panel's native pixel dimensions.
+    public static func encodeSize(panel: CGSize, framebuffer: CGSize?, ownDownscale: Bool) -> CGSize {
+        guard ownDownscale, let source = framebuffer,
+              source.width < panel.width && source.height < panel.height,
+              validSameAspect(source, panel: panel) else { return panel }
+        let w = Int(source.width) & ~1
+        let h = Int(source.height) & ~1
+        guard w >= 640, h >= 480 else { return panel }
+        return CGSize(width: Double(w), height: Double(h))
     }
 }

@@ -47,8 +47,48 @@ final class ChromaConverter: @unchecked Sendable {
             // BT.709, video range, on gamma-encoded RGB in 16-bit half precision.
             static inline half lumaOf(half3 rgb) { return dot(rgb, half3(0.2126h, 0.7152h, 0.0722h)); }
 
+            static inline float4 catmullRomWeights(float t) {
+                float t2 = t * t;
+                float t3 = t2 * t;
+                return float4(
+                    -0.5f * t3 + 1.0f * t2 - 0.5f * t,
+                     1.5f * t3 - 2.5f * t2 + 1.0f,
+                    -1.5f * t3 + 2.0f * t2 + 0.5f * t,
+                     0.5f * t3 - 0.5f * t2
+                );
+            }
+
+            // Anti-ringing 4x4 Catmull-Rom bicubic upscaler for "Larger" (source < panel):
+            // keeps text and UI edges crisp without ScreenCaptureKit's bilinear fog or bicubic halos.
+            static inline half3 bicubicUpscale(texture2d<half, access::read> src, float2 s, int ox, int oy) {
+                int w = int(src.get_width()), h = int(src.get_height());
+                float2 p = (float2(float(ox), float(oy)) + 0.5f) * s - 0.5f;
+                int ix = int(floor(p.x)), iy = int(floor(p.y));
+                float4 wx = catmullRomWeights(p.x - float(ix));
+                float4 wy = catmullRomWeights(p.y - float(iy));
+                float3 acc = float3(0.0f);
+                float3 lo = float3(1.0f), hi = float3(0.0f);
+                for (int dy = -1; dy <= 2; dy++) {
+                    int sy = clamp(iy + dy, 0, h - 1);
+                    float yw = wy[dy + 1];
+                    for (int dx = -1; dx <= 2; dx++) {
+                        int sx = clamp(ix + dx, 0, w - 1);
+                        float3 c = float3(src.read(uint2(sx, sy)).rgb);
+                        if (dx >= 0 && dx <= 1 && dy >= 0 && dy <= 1) {
+                            lo = min(lo, c);
+                            hi = max(hi, c);
+                        }
+                        acc += c * (wx[dx + 1] * yw);
+                    }
+                }
+                float3 spread = hi - lo;
+                float3 margin = 0.04f * spread * smoothstep(float3(0.03f), float3(0.16f), spread);
+                return half3(clamp(acc, max(lo - margin, float3(0.0f)), min(hi + margin, float3(1.0f))));
+            }
+
             static inline half3 area(texture2d<half, access::read> src, float2 s, int ox, int oy) {
                 if (!kScaled) return src.read(uint2(ox, oy)).rgb;
+                if (s.x < 1.0f || s.y < 1.0f) return bicubicUpscale(src, s, ox, oy);
                 int w = int(src.get_width()), h = int(src.get_height());
                 float x0 = float(ox) * s.x, x1 = x0 + s.x, y0 = float(oy) * s.y, y1 = y0 + s.y;
                 float3 acc = float3(0);
