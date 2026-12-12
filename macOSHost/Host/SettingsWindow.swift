@@ -752,6 +752,29 @@ struct SettingsWindowView: View {
                     .toggleStyle(.switch)
                 }
 
+                if s.displaySpaceError {
+                    SettingsDivider()
+                    SettingsRow(symbol: "exclamationmark.triangle.fill", tint: .orange,
+                                title: "Display Space Notice",
+                                subtitle: "macOS did not accept the requested HiDPI space on this display. Try another size.") {
+                        EmptyView()
+                    }
+                }
+                if s.qualityLimitedByWiFi {
+                    SettingsDivider()
+                    SettingsRow(symbol: "wifi.exclamationmark", tint: .orange,
+                                title: "Wi-Fi Chroma Limit",
+                                subtitle: "Ultra 4:4:4 steps down to 4:2:0 over Wi-Fi. Plug in USB-C for full 4:4:4.") {
+                        EmptyView()
+                    }
+                }
+                if let limit = s.limitNote {
+                    SettingsDivider()
+                    SettingsRow(symbol: "exclamationmark.circle", tint: .orange,
+                                title: "Active Decode Limit", subtitle: limit) {
+                        EmptyView()
+                    }
+                }
                 if s.canResetDecodeLimits {
                     SettingsDivider()
                     SettingsRow(symbol: "arrow.counterclockwise", title: "Session Decode Limits",
@@ -959,7 +982,7 @@ struct SettingsWindowView: View {
                             .buttonStyle(.bordered)
                             .controlSize(.regular)
                         Spacer()
-                        if s.audioDriver.status == .installed {
+                        if s.audioDriver.status != .notInstalled {
                             Button("Uninstall…", role: .destructive, action: model.actions.uninstallAudioDriver)
                                 .buttonStyle(.bordered)
                                 .controlSize(.regular)
@@ -1104,20 +1127,27 @@ struct SettingsWindowView: View {
 
             SettingsCard(title: "WiredDisplay Camera Extension (Native)") {
                 VStack(alignment: .leading, spacing: 10) {
+                    let needsRelaunch = !cameraIsNativeReady && s.cameraExtensionEnabledInSystem
                     SettingsRow(symbol: "camera.aperture",
                                 tint: cameraIsNativeReady ? .green : .orange,
                                 title: "WiredDisplay Camera",
                                 subtitle: cameraIsNativeReady
                                     ? "Active native macOS Camera Extension."
-                                    : (s.cameraExtensionStatus ?? "Install the built-in macOS Camera Extension so apps see “WiredDisplay Camera” natively.")) {
+                                    : (needsRelaunch
+                                        ? "Enabled in macOS. Relaunch WiredDisplayHost to reconnect to the updated camera extension."
+                                        : (s.cameraExtensionStatus ?? "Install the built-in macOS Camera Extension so apps see “WiredDisplay Camera” natively."))) {
                         statusPill(
                             on: cameraIsNativeReady,
                             onLabel: "Active",
-                            offLabel: "Not Installed"
+                            offLabel: needsRelaunch ? "Relaunch Needed" : "Not Installed"
                         )
                     }
                     HStack(spacing: 8) {
-                        if !cameraIsNativeReady {
+                        if needsRelaunch {
+                            Button("Relaunch Host", action: model.actions.relaunchHost)
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.regular)
+                        } else if !cameraIsNativeReady {
                             Button("Install Camera Extension", action: model.actions.installCameraExtension)
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.regular)
@@ -1132,7 +1162,7 @@ struct SettingsWindowView: View {
                             .buttonStyle(.bordered)
                             .controlSize(.regular)
                         Spacer()
-                        if cameraIsNativeReady {
+                        if cameraIsNativeReady || s.cameraExtensionEnabledInSystem {
                             Button("Uninstall", role: .destructive, action: model.actions.uninstallCameraExtension)
                                 .buttonStyle(.bordered)
                                 .controlSize(.regular)
@@ -1176,13 +1206,21 @@ struct SettingsWindowView: View {
                             .buttonStyle(.bordered)
                             .controlSize(.regular)
                         Spacer()
-                        if s.touchID.status == .installed {
+                        if s.touchID.status != .notInstalled {
                             Button("Uninstall…", role: .destructive, action: model.actions.uninstallTouchID)
                                 .buttonStyle(.bordered)
                                 .controlSize(.regular)
                         }
                     }
                     .padding(.leading, 40)
+                }
+                if s.adminTouchIDPaused {
+                    SettingsDivider()
+                    SettingsRow(symbol: "pause.circle.fill", tint: .orange,
+                                title: "Admin Prompts Temporarily Paused",
+                                subtitle: "Paused briefly after repeated admin requests. Use your Mac password or wait a moment.") {
+                        EmptyView()
+                    }
                 }
                 SettingsDivider()
                 SettingsRow(symbol: "wifi", title: "Allow Approvals Over Encrypted Wi-Fi",
@@ -1209,9 +1247,30 @@ struct SettingsWindowView: View {
                     .toggleStyle(.switch)
                 }
                 if s.localAuthAutofillEnabled {
+                    if s.localAuthAutofillStatus == .passwordExpired {
+                        SettingsDivider()
+                        SettingsRow(symbol: "exclamationmark.triangle.fill", tint: .orange,
+                                    title: "Autofill Paused — Mac Password Changed",
+                                    subtitle: "Your stored password no longer matches macOS. Update it to resume autofill.") {
+                            Button("Update Password…", action: model.actions.setLocalAuthPassword)
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.regular)
+                        }
+                    } else if s.localAuthAutofillStatus == .needsAccessibility {
+                        SettingsDivider()
+                        SettingsRow(symbol: "hand.raised.fill", tint: .orange,
+                                    title: "Accessibility Permission Required",
+                                    subtitle: "Grant Accessibility permission so WiredDisplay can detect Apple password sheets.") {
+                            Button("Open Accessibility…", action: model.actions.openAccessibility)
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.regular)
+                        }
+                    }
                     SettingsDivider()
                     SettingsRow(symbol: "lock", title: "Stored Mac Password",
-                                subtitle: s.localAuthHasPassword ? "Saved in Keychain (gated by live iPad Secure Enclave)." : "Not set yet.") {
+                                subtitle: s.localAuthHasPassword
+                                    ? (s.localAuthAutofillStatus == .passwordExpired ? "Outdated — update your Mac password." : "Saved in Keychain (gated by live iPad Secure Enclave).")
+                                    : "Not set yet.") {
                         HStack(spacing: 8) {
                             Button(s.localAuthHasPassword ? "Update…" : "Set Password…", action: model.actions.setLocalAuthPassword)
                                 .buttonStyle(.bordered)
@@ -1239,9 +1298,12 @@ struct SettingsWindowView: View {
                 if s.sshAgentEnabled {
                     SettingsDivider()
                     VStack(alignment: .leading, spacing: 10) {
-                        SettingsRow(symbol: "doc.on.doc", title: "SSH Credentials",
-                                    subtitle: "Copy your public key or SSH_AUTH_SOCK export command.") {
-                            EmptyView()
+                        SettingsRow(symbol: "doc.on.doc",
+                                    tint: s.sshAgentListening ? .green : .orange,
+                                    title: "SSH Credentials",
+                                    subtitle: (s.sshAgentListening ? "Agent listening" : "Agent starting…")
+                                        + (s.sshAgentFingerprint.map { " · \($0)" } ?? "")) {
+                            statusPill(on: s.sshAgentListening, onLabel: "Listening", offLabel: "Stopped")
                         }
                         HStack(spacing: 8) {
                             Button(copiedSSHKey ? "Copied Key" : "Copy Public Key") {
@@ -1310,8 +1372,12 @@ struct SettingsWindowView: View {
     private var generalPane: some View {
         VStack(alignment: .leading, spacing: 14) {
             SettingsCard(title: "Startup & Power") {
-                SettingsRow(symbol: "macwindow.on.rectangle", title: "Launch at Login",
-                            subtitle: "Opens automatically in the menu bar every time you turn on your Mac.") {
+                SettingsRow(symbol: "macwindow.on.rectangle",
+                            tint: s.loginNeedsApproval ? .orange : nil,
+                            title: "Launch at Login",
+                            subtitle: s.loginNeedsApproval
+                                ? "Needs approval in System Settings › General › Login Items & Extensions."
+                                : "Opens automatically in the menu bar every time you turn on your Mac.") {
                     Toggle("", isOn: Binding(
                         get: { s.openAtLogin },
                         set: { model.snapshot.openAtLogin = $0; model.actions.setOpenAtLogin($0) }
@@ -1355,7 +1421,7 @@ struct SettingsWindowView: View {
                 if let code = s.connectionCode {
                     SettingsDivider()
                     SettingsRow(symbol: "lock.shield", title: "Security Code (SAS)",
-                                subtitle: "Verify this code matches the iPad when pairing over Wi-Fi.") {
+                                subtitle: "Verify this code matches the iPad when pairing.") {
                         Text(code).font(.system(size: 13, weight: .semibold).monospaced())
                     }
                 }

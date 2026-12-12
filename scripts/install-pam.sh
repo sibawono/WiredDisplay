@@ -14,10 +14,12 @@ fi
 
 WITH_SCREENSAVER=1
 PREBUILT=""
+AUTO_CONFIRM=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --with-screensaver) WITH_SCREENSAVER=1 ;;
         --sudo-only) WITH_SCREENSAVER=0 ;;
+        --yes) AUTO_CONFIRM=1 ;;
         # Use pam_wireddisplay.so and WiredDisplayAuth.bundle from DIR (the app's
         # Install Touch ID button does this), so the Mac needs neither clang nor python3.
         --prebuilt) PREBUILT="${2:?--prebuilt needs a directory}"; shift ;;
@@ -84,7 +86,20 @@ fi
 mkdir -p "${KEY_DIR}" "${PAM_DIR}"
 chown root:wheel "${INSTALL_DIR}" "${KEY_DIR}" "${PAM_DIR}"
 chmod 755 "${INSTALL_DIR}" "${KEY_DIR}" "${PAM_DIR}"
-rm -f "${OLD_PAM_SO}"
+
+# Verify parent directories of PAM_SO are root-owned and not group/world-writable (T2:
+# prevents privilege escalation on Macs where Homebrew Intel left /usr/local/lib user-owned).
+for parent_dir in /usr /usr/local /usr/local/lib /usr/local/lib/pam; do
+    if [[ -e "${parent_dir}" ]]; then
+        owner_uid=$(stat -f '%u' "${parent_dir}")
+        perm_oct=$(stat -f '%Lp' "${parent_dir}")
+        if [[ "${owner_uid}" -ne 0 || $((8#${perm_oct} & 022)) -ne 0 ]]; then
+            echo "error: refusing to install PAM module because ${parent_dir} is owned by uid ${owner_uid} (mode ${perm_oct}), not root:wheel 755." >&2
+            echo "A root-owned PAM path is required to prevent local privilege escalation (note: on Intel Macs, Homebrew may own /usr/local/lib; avoid changing it if Homebrew relies on it)." >&2
+            exit 1
+        fi
+    fi
+done
 
 TMP_BUILD_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_BUILD_DIR}"' EXIT
@@ -100,10 +115,38 @@ for f in "${TMP_SO}" "${MODULES}/WiredDisplayAuth.bundle"; do
     [[ -e "${f}" ]] || { echo "error: missing ${f}" >&2; exit 1; }
 done
 
-install -o root -g wheel -m 755 "${TMP_SO}" "${PAM_SO}"
-install -o root -g wheel -m 644 "${CACHED_KEY}" "${KEY_FILE}"
+# Stage the candidate key into a root-owned 0600 file before computing its fingerprint
+# and asking for confirmation (prevents user-cache TOCTOU swapping).
+STAGED_KEY="${TMP_BUILD_DIR}/candidate_key.b64"
+install -o root -g wheel -m 600 "${CACHED_KEY}" "${STAGED_KEY}"
+KEY_RAW_LEN=$(base64 -d < "${STAGED_KEY}" 2>/dev/null | wc -c | tr -d ' ')
+if [[ "${KEY_RAW_LEN}" -ne 65 ]]; then
+    echo "error: invalid iPad biometric public key (expected 65 raw P-256 bytes, got ${KEY_RAW_LEN})" >&2
+    exit 1
+fi
+FP=$(base64 -d < "${STAGED_KEY}" | shasum -a 256 | cut -c1-16)
 
-FP=$(base64 -d < "${KEY_FILE}" | shasum -a 256 | cut -c1-8)
+if [[ -f "${KEY_FILE}" ]] && cmp -s "${STAGED_KEY}" "${KEY_FILE}"; then
+    echo "Keeping already-enrolled iPad biometric key (fingerprint: ${FP})"
+elif [[ "${AUTO_CONFIRM}" -ne 1 ]]; then
+    echo ""
+    echo "iPad biometric public key fingerprint: ${FP}"
+    echo "Verify this matches the fingerprint shown on your iPad (Controls > More > Face ID / Touch ID enrolled)."
+    if [[ -t 0 ]]; then
+        read -r -p "Install this key for sudo, Lock Screen, and admin prompts? [y/N] " REPLY
+        if [[ ! "${REPLY}" =~ ^[Yy]$ ]]; then
+            echo "Aborted: biometric key was not installed." >&2
+            exit 1
+        fi
+    else
+        echo "error: refusing to install a new biometric key without interactive confirmation (pass --yes to override)." >&2
+        exit 1
+    fi
+fi
+
+install -o root -g wheel -m 755 "${TMP_SO}" "${PAM_SO}"
+install -o root -g wheel -m 644 "${STAGED_KEY}" "${KEY_FILE}"
+
 echo "Installed ${PAM_SO}"
 echo "Enrolled biometric public key for ${TARGET_USER} (fingerprint: ${FP})"
 
@@ -178,6 +221,11 @@ if [[ -f "/etc/pam.d/screensaver" ]] && grep -Fq "pam_wireddisplay.so" "/etc/pam
     if pam_write_atomic "${CLEAN_SS}" "/etc/pam.d/screensaver"; then
         echo "Cleaned legacy WiredDisplay entry from /etc/pam.d/screensaver"
     fi
+fi
+
+# Remove the old module path containing spaces only after /etc/pam.d no longer references it.
+if [[ -e "${OLD_PAM_SO}" ]] && ! grep -Fq "${OLD_PAM_SO}" /etc/pam.d/sudo_local /etc/pam.d/screensaver 2>/dev/null; then
+    rm -f "${OLD_PAM_SO}"
 fi
 
 if [[ "${WITH_SCREENSAVER}" -eq 1 ]]; then

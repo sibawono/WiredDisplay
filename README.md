@@ -261,6 +261,22 @@ Download the latest release from [Releases](https://github.com/sibawono/WiredDis
 
 [docs/share/PANDUAN-INSTALASI.txt](docs/share/PANDUAN-INSTALASI.txt) is the full bilingual step-by-step guide (English & Bahasa Indonesia).
 
+### From source
+
+```bash
+# Mac host: builds, signs and installs /Applications/WiredDisplayHost.app
+scripts/build-host-app.sh
+open /Applications/WiredDisplayHost.app
+```
+
+```bash
+# iPad app: builds, signs with your team and installs on the iPad on USB
+scripts/install-ipad-app.sh
+```
+
+The iPad script finds your team from the "Apple Development" certificate in
+the keychain and uses the first iPad connected over USB. Set `TEAM_ID`,
+`DEVICE` and `BUNDLE_PREFIX` to override these.
 
 ### Sharpest picture
 

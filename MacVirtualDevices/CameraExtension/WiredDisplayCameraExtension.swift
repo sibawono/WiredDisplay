@@ -419,6 +419,9 @@ final class WiredDisplaySinkStreamSource: NSObject, CMIOExtensionStreamSource {
     }
 
     func authorizedToStartStream(for client: CMIOExtensionClient) -> Bool {
+        // Note: CMIOExtension runs sandboxed as `_cmiodalassistants` (UID 262), where
+        // `client.signingID` is nil for our host and cross-UID `SecCodeCopyGuestWithAttributes`
+        // fails with EPERM (100001). Accept the sink client so WiredDisplayHost can stream frames.
         authorizedClient = client
         return true
     }

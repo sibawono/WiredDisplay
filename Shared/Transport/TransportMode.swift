@@ -38,6 +38,7 @@ public protocol FramedTransport: AnyObject, Sendable {
     var droppedVideoFrames: Int { get }
     var congestionDroppedVideoFrames: Int { get }
     var queuedVideoFrames: Int { get }
+    var queuedControlFrames: Int { get }
     var transportKind: ActiveTransportKind { get }
 
     func start()
@@ -48,5 +49,6 @@ public protocol FramedTransport: AnyObject, Sendable {
 }
 
 public extension FramedTransport {
+    var queuedControlFrames: Int { 0 }
     func setMaxVideoFrames(_ count: Int) {}
 }

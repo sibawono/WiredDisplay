@@ -219,7 +219,7 @@ final class UpdateChecker: NSObject {
                 try Task.checkCancellation()
 
                 self.state = .installing(release, status: "Verifying signature & notarization…")
-                let stagedApp = try await Task.detached(priority: .userInitiated) {
+                let verified = try await Task.detached(priority: .userInitiated) {
                     try Self.extractAndVerifyDMG(
                         dmgPath: dmgPath,
                         tempRoot: tempRoot,
@@ -234,7 +234,9 @@ final class UpdateChecker: NSObject {
                 keepTempForSwap = true
                 try await Task.detached(priority: .userInitiated) {
                     try Self.swapAndRelaunch(
-                        stagedApp: stagedApp,
+                        stagedApp: verified.stagedApp,
+                        verifiedTeamID: verified.teamID,
+                        expectedBundleID: currentBundleID,
                         targetApp: currentAppURL,
                         tempRoot: tempRoot,
                         currentPID: ProcessInfo.processInfo.processIdentifier
@@ -247,6 +249,8 @@ final class UpdateChecker: NSObject {
                     NSApp.terminate(nil)
                 }
             } catch is CancellationError {
+                self.state = .available(release)
+            } catch let urlErr as URLError where urlErr.code == .cancelled {
                 self.state = .available(release)
             } catch {
                 keepTempForSwap = false
@@ -319,7 +323,7 @@ final class UpdateChecker: NSObject {
         currentAppURL: URL,
         expectedBundleID: String,
         installedVersion: String
-    ) throws -> URL {
+    ) throws -> (stagedApp: URL, teamID: String) {
         let mountDir = tempRoot.appendingPathComponent("mnt", isDirectory: true)
         let stagingDir = tempRoot.appendingPathComponent("stage", isDirectory: true)
         try FileManager.default.createDirectory(at: mountDir, withIntermediateDirectories: true)
@@ -338,7 +342,9 @@ final class UpdateChecker: NSObject {
         }
 
         let mountedApp = mountDir.appendingPathComponent("WiredDisplayHost.app", isDirectory: true)
-        guard FileManager.default.fileExists(atPath: mountedApp.path) else {
+        var mountedStat = stat()
+        guard lstat(mountedApp.path, &mountedStat) == 0,
+              (mountedStat.st_mode & S_IFMT) == S_IFDIR else {
             throw InstallError.appNotFoundInDMG
         }
 
@@ -389,11 +395,23 @@ final class UpdateChecker: NSObject {
             throw InstallError.notarizationFailed(assess.stderr.isEmpty ? assess.stdout : assess.stderr)
         }
 
-        return stagedApp
+        return (stagedApp, stagedTeam)
+    }
+
+    private nonisolated static func shellQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    private nonisolated static func appleScriptEscape(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
     }
 
     private nonisolated static func swapAndRelaunch(
         stagedApp: URL,
+        verifiedTeamID: String,
+        expectedBundleID: String,
         targetApp: URL,
         tempRoot: URL,
         currentPID: Int32
@@ -401,40 +419,52 @@ final class UpdateChecker: NSObject {
         let targetParent = targetApp.deletingLastPathComponent()
         let isWritable = FileManager.default.isWritableFile(atPath: targetParent.path)
 
-        let scriptURL = tempRoot.appendingPathComponent("apply-update.sh")
-        let script = """
-        #!/bin/sh
-        set -e
-        PID="$1"
-        STAGED="$2"
-        TARGET="$3"
-        TEMPROOT="$4"
-        BACKUP="${TARGET}.wd-old"
-
-        # Wait up to 10s for the old host process to exit cleanly
-        i=0
-        while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 100 ]; do
-            sleep 0.1
-            i=$((i + 1))
-        done
-
-        rm -rf "$BACKUP"
-        if [ -d "$TARGET" ]; then
-            mv "$TARGET" "$BACKUP"
-        fi
-        if ! mv "$STAGED" "$TARGET"; then
-            [ -d "$BACKUP" ] && mv "$BACKUP" "$TARGET"
-            exit 1
-        fi
-        rm -rf "$BACKUP"
-        /usr/bin/xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
-        /usr/bin/open -n "$TARGET"
-        rm -rf "$TEMPROOT"
-        """
-        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
-
         if isWritable {
+            let scriptURL = tempRoot.appendingPathComponent("apply-update.sh")
+            let script = """
+            #!/bin/sh
+            set -e
+            PID="$1"
+            STAGED="$2"
+            TARGET="$3"
+            TEMPROOT="$4"
+            BACKUP="${TARGET}.wd-old.$$"
+
+            # Always relaunch $TARGET on exit (even if swap fails and rolls back),
+            # so a headless Mac mini is never left without a running host.
+            cleanup_and_relaunch() {
+                rc=$?
+                if [ "$rc" -ne 0 ] && [ ! -d "$TARGET" ] && [ -d "$BACKUP" ]; then
+                    /bin/mv "$BACKUP" "$TARGET" 2>/dev/null || true
+                fi
+                if [ -d "$TARGET" ]; then
+                    /usr/bin/open -n "$TARGET" 2>/dev/null || true
+                fi
+                /bin/rm -rf "$TEMPROOT" 2>/dev/null || true
+            }
+            trap cleanup_and_relaunch EXIT
+
+            # Wait up to 10s for the old host process to exit cleanly
+            i=0
+            while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 100 ]; do
+                sleep 0.1
+                i=$((i + 1))
+            done
+
+            /bin/rm -rf "$BACKUP" 2>/dev/null || true
+            if [ -d "$TARGET" ]; then
+                /bin/mv "$TARGET" "$BACKUP"
+            fi
+            if ! /bin/mv "$STAGED" "$TARGET"; then
+                [ -d "$BACKUP" ] && /bin/mv "$BACKUP" "$TARGET"
+                exit 1
+            fi
+            /bin/rm -rf "$BACKUP" 2>/dev/null || true
+            /usr/bin/xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
+            """
+            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/bin/sh")
             proc.arguments = [scriptURL.path, "\(currentPID)", stagedApp.path, targetApp.path, tempRoot.path]
@@ -442,15 +472,61 @@ final class UpdateChecker: NSObject {
             proc.standardError = FileHandle.nullDevice
             try proc.run()
         } else {
-            // Standard (non-admin) macOS account: prompt via native macOS admin dialog
-            let escaped = [scriptURL.path, "\(currentPID)", stagedApp.path, targetApp.path, tempRoot.path]
-                .map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-                .joined(separator: " ")
-            let appleScript = "do shell script \"/bin/sh \(escaped) >/dev/null 2>&1 &\" with administrator privileges"
+            // Standard (non-admin) macOS account:
+            // Never execute a script from a user-writable directory as root, and never trust
+            // a user-writable staged bundle without copying it into a root-owned 0700 directory
+            // and re-verifying codesign + TeamID + spctl as root before replacing /Applications.
+            guard verifiedTeamID.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }),
+                  !verifiedTeamID.isEmpty,
+                  expectedBundleID.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }),
+                  !expectedBundleID.isEmpty else {
+                throw InstallError.teamIDMismatch(expected: "Developer ID", actual: verifiedTeamID)
+            }
+            let stagedQ = shellQuote(stagedApp.path)
+            let targetQ = shellQuote(targetApp.path)
+            let backupQ = shellQuote(targetApp.path + ".wd-old.\(UUID().uuidString.prefix(8))")
+            let teamQ = shellQuote("TeamIdentifier=\(verifiedTeamID)")
+            let idQ = shellQuote("Identifier=\(expectedBundleID)")
+
+            let rootCmd = """
+            set -e
+            ROOT_STAGE=$(/usr/bin/mktemp -d /var/root/.wd-update-XXXXXX)
+            trap '/bin/rm -rf "$ROOT_STAGE"' EXIT
+            /bin/chmod 700 "$ROOT_STAGE"
+            /usr/bin/ditto \(stagedQ) "$ROOT_STAGE/WiredDisplayHost.app"
+            /usr/bin/codesign --verify --deep --strict "$ROOT_STAGE/WiredDisplayHost.app"
+            /usr/bin/codesign -dvv "$ROOT_STAGE/WiredDisplayHost.app" 2>&1 | /usr/bin/grep -Fqx \(teamQ)
+            /usr/bin/codesign -dvv "$ROOT_STAGE/WiredDisplayHost.app" 2>&1 | /usr/bin/grep -Fqx \(idQ)
+            /usr/sbin/spctl --assess --type execute "$ROOT_STAGE/WiredDisplayHost.app"
+            /bin/rm -rf \(backupQ)
+            if [ -d \(targetQ) ]; then /bin/mv \(targetQ) \(backupQ); fi
+            if ! /bin/mv "$ROOT_STAGE/WiredDisplayHost.app" \(targetQ); then
+                [ -d \(backupQ) ] && /bin/mv \(backupQ) \(targetQ)
+                exit 1
+            fi
+            /bin/rm -rf \(backupQ)
+            /usr/bin/xattr -dr com.apple.quarantine \(targetQ) 2>/dev/null || true
+            """
+            let appleScript = "do shell script \"\(appleScriptEscape(rootCmd))\" with administrator privileges"
             let result = runProcess("/usr/bin/osascript", ["-e", appleScript])
             guard result.exitCode == 0 else {
                 throw InstallError.swapFailed(result.stderr.isEmpty ? "Administrator authorization was cancelled." : result.stderr)
             }
+
+            // Relaunch strictly as the logged-in user (never as root) after current process exits.
+            let relaunchProc = Process()
+            relaunchProc.executableURL = URL(fileURLWithPath: "/bin/sh")
+            relaunchProc.arguments = [
+                "-c",
+                "i=0; while kill -0 \"$1\" 2>/dev/null && [ \"$i\" -lt 100 ]; do sleep 0.1; i=$((i+1)); done; /usr/bin/open -n \"$2\"; /bin/rm -rf \"$3\"",
+                "_",
+                "\(currentPID)",
+                targetApp.path,
+                tempRoot.path
+            ]
+            relaunchProc.standardOutput = FileHandle.nullDevice
+            relaunchProc.standardError = FileHandle.nullDevice
+            try relaunchProc.run()
         }
     }
 
@@ -594,6 +670,7 @@ final class UpdateChecker: NSObject {
 
 /// Ephemeral download delegate that enforces GitHub-only HTTPS redirects and reports progress.
 private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+    private static let maxDownloadBytes: Int64 = 150 * 1024 * 1024 // 150 MB cap
     private let destination: URL
     private let repository: String
     private let onProgress: @Sendable (Double) -> Void
@@ -641,6 +718,11 @@ private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, URLS
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
+        if totalBytesWritten > Self.maxDownloadBytes || totalBytesExpectedToWrite > Self.maxDownloadBytes {
+            downloadTask.cancel()
+            finish(.failure(URLError(.dataLengthExceedsMaximum)))
+            return
+        }
         guard totalBytesExpectedToWrite > 0 else { return }
         onProgress(Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
     }

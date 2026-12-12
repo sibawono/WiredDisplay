@@ -10,9 +10,10 @@
 # The window layout is set by Finder (AppleScript), so this needs a logged-in
 # session; the first run asks once to let Terminal (or the agent) control Finder.
 #
-# Signing: ad-hoc (-) by default for public release DMGs (AGENTS.md). The DMG is
-# NOT notarized: on another Mac, Gatekeeper asks the user to approve the app
-# once (System Settings > Privacy & Security > Open Anyway).
+# Signing & notarization (D-047): signed with Developer ID Application by default
+# when present in the keychain (falling back to Apple Development or ad-hoc `-`).
+# Pass NOTARY_PROFILE=wireddisplay-notary for public release DMGs so Apple notarizes
+# and staples the DMG. Without NOTARY_PROFILE, the DMG is a local unnotarized build.
 # This script never uses sudo.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -35,11 +36,15 @@ mkdir -p "$ROOT" dist
 INSTALL_DIR="$ROOT" ./scripts/build-host-app.sh >/dev/null
 ln -s /Applications "$ROOT/Applications"
 
-GATEKEEPER_EN="Signed with Apple Developer ID and notarized."
-GATEKEEPER_ID="Sudah ditandatangani dengan Apple Developer ID dan dinotarisasi Apple."
 if [[ "$IDENTITY" == "-" ]]; then
     GATEKEEPER_EN="Not notarized: on first launch, approve it in System Settings > Privacy & Security > \"Open Anyway\"."
     GATEKEEPER_ID="Jika macOS menolak karena ad-hoc signed, klik Done lalu buka: System Settings > Privacy & Security > klik \"Open Anyway\"."
+elif [[ -n "${NOTARY_PROFILE:-}" ]]; then
+    GATEKEEPER_EN="Signed with Apple Developer ID and notarized."
+    GATEKEEPER_ID="Sudah ditandatangani dengan Apple Developer ID dan dinotarisasi Apple."
+else
+    GATEKEEPER_EN="Signed with Apple Developer ID (local build, not notarized)."
+    GATEKEEPER_ID="Ditandatangani dengan Apple Developer ID (build lokal, belum dinotarisasi)."
 fi
 
 DOCS="$ROOT/Extras"
@@ -85,16 +90,15 @@ Panduan Instalasi WiredDisplay $VERSION (Mac + iPad / Android)
    - Camera: pasang ekstensi kamera native "WiredDisplay Camera" (tanpa OBS).
    - Biometrics & Security: pasang iPad Touch ID / Face ID untuk sudo, Lock Screen, dan dialog admin.
 
-2. Instalasi di Android (WiredDisplay-$VERSION-android.apk)
-----------------------------------------------------------
-1. Kirim file WiredDisplay-$VERSION-android.apk ke tablet/HP Android (Android 8.0+).
-2. Tap file APK di File Manager. Izinkan "Install unknown apps" bila diminta.
-3. Buka WiredDisplay di Android lalu tap "Start Connecting".
+2. Instalasi di iPad (TestFlight)
+---------------------------------
+1. Pasang app TestFlight dari App Store di iPad.
+2. Buka https://testflight.apple.com/join/Jv2ZT4GU di iPad lalu ketuk Install.
 
 3. Cara Menghubungkan
 ---------------------
 A. Lewat Kabel USB-C (Plug-and-Play):
-   1. Colokkan kabel USB-C data antara Mac dan iPad/Android.
+   1. Colokkan kabel USB-C data antara Mac dan iPad.
    2. Pada koneksi pertama, cocokkan kode pairing 6 digit lalu tap Pair.
 
 B. Lewat Wi-Fi Lokal Terenkripsi (setelah pernah dipasangkan lewat USB-C):

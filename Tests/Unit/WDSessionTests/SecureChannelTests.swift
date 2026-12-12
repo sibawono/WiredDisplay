@@ -533,3 +533,62 @@ final class CursorMessageTests: XCTestCase {
         XCTAssertLessThanOrEqual(SessionConstants.maxClipboardBytes, 65_517)
     }
 }
+
+
+final class TrustStoreReadFailureTests: XCTestCase {
+    private final class FailingReadStorage: TrustStore.Storage, @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [String: Data] = [:]
+        var failReads = false
+        var writeCount = 0
+
+        func read(_ account: String) -> Data? {
+            try? readStrict(account)
+        }
+
+        func readStrict(_ account: String) throws -> Data? {
+            try lock.withLock {
+                if failReads {
+                    throw KeychainStorage.Failure(status: errSecInteractionNotAllowed)
+                }
+                return items[account]
+            }
+        }
+
+        func write(_ account: String, _ data: Data) throws {
+            lock.withLock {
+                writeCount += 1
+                items[account] = data
+            }
+        }
+
+        func delete(_ account: String) {
+            _ = lock.withLock { items.removeValue(forKey: account) }
+        }
+    }
+
+    func testReadFailureNeverOverwritesIdentityOrPeers() throws {
+        let storage = FailingReadStorage()
+        let store = TrustStore(storage: storage)
+
+        let originalID = try store.identity().rawRepresentation
+        try store.trust([1, 2, 3, 4], name: "iPad One")
+        try store.trust([5, 6, 7, 8], name: "iPad Two")
+        let writesBefore = storage.writeCount
+
+        // Simulate locked/unavailable Keychain: reads fail, writes must NOT overwrite.
+        storage.failReads = true
+        XCTAssertThrowsError(try store.identity())
+        XCTAssertThrowsError(try store.trust([9, 9, 9, 9], name: "iPad Three"))
+        store.rename([1, 2, 3, 4], to: "Renamed")
+        XCTAssertEqual(storage.writeCount, writesBefore)
+        XCTAssertFalse(store.isTrusted([1, 2, 3, 4]))
+
+        // Once Keychain unlocks again, original identity and both peers are intact.
+        storage.failReads = false
+        XCTAssertEqual(try store.identity().rawRepresentation, originalID)
+        XCTAssertEqual(store.peers.count, 2)
+        XCTAssertTrue(store.isTrusted([1, 2, 3, 4]))
+        XCTAssertTrue(store.isTrusted([5, 6, 7, 8]))
+    }
+}

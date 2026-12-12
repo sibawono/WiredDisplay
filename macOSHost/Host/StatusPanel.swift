@@ -79,6 +79,7 @@ struct PanelSnapshot {
     var cameraError: String?
     var cameraConnected = false
     var cameraExtensionBundled = false
+    var cameraExtensionEnabledInSystem = false
     var cameraExtensionStatus: String?
     var autoSwitchAudio = true
     var matchRefresh = true
@@ -183,6 +184,7 @@ struct PanelActions {
     var showLog: () -> Void = {}
     var openSettings: () -> Void = {}
     var openSettingsSection: (SettingsSection) -> Void = { _ in }
+    var relaunchHost: () -> Void = {}
     var quit: () -> Void = {}
 }
 

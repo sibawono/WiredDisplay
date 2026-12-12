@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import CoreMedia
 import CoreMediaIO
 import CoreVideo
@@ -67,14 +68,91 @@ final class CameraBridge: @unchecked Sendable {
     private var enqueuedFrames: UInt64 = 0
     private var lastError: String?
 
+    private var deviceListenerBlock: CMIOObjectPropertyListenerBlock?
+    private var discoverySession: AVCaptureDevice.DiscoverySession?
+    private var devicesObservation: NSKeyValueObservation?
+    private var avConnectObserver: NSObjectProtocol?
+    private var avDisconnectObserver: NSObjectProtocol?
+
     /// The CoreMediaIO probe runs on `queue`, never on the main thread (audit 2026-11-29 #10).
     init() {
         queue.setSpecific(key: Self.queueKey, value: ObjectIdentifier(self))
+        installHotplugListeners()
         refreshAvailability()
     }
 
     deinit {
+        removeHotplugListeners()
         stop()
+    }
+
+    /// Subscribes to CoreMediaIO & AVFoundation device-change notifications so activating,
+    /// toggling, or upgrading WiredDisplay Camera in System Settings updates availability
+    /// live without restarting WiredDisplayHost.
+    private func installHotplugListeners() {
+        var addr = CMIOObjectPropertyAddress(
+            mSelector: CMIOObjectPropertySelector(kCMIOHardwarePropertyDevices),
+            mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
+            mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain)
+        )
+        let block: CMIOObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.refreshAvailability()
+        }
+        if CMIOObjectAddPropertyListenerBlock(CMIOObjectID(kCMIOObjectSystemObject), &addr, queue, block) == noErr {
+            deviceListenerBlock = block
+        }
+        // Holding an AVCaptureDevice.DiscoverySession keeps AVFoundation/CMIODALExtensionSession
+        // subscribed to live CMIOExtension arrivals (the same mechanism FaceTime/Chrome/WhatsApp use)
+        // without requesting camera capture permission.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let session = AVCaptureDevice.DiscoverySession(
+                deviceTypes: [.external],
+                mediaType: .video,
+                position: .unspecified
+            )
+            self.discoverySession = session
+            self.devicesObservation = session.observe(\.devices, options: [.new]) { [weak self] _, _ in
+                self?.refreshAvailability()
+            }
+        }
+        avConnectObserver = NotificationCenter.default.addObserver(
+            forName: AVCaptureDevice.wasConnectedNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.refreshAvailability()
+        }
+        avDisconnectObserver = NotificationCenter.default.addObserver(
+            forName: AVCaptureDevice.wasDisconnectedNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.refreshAvailability()
+        }
+    }
+
+    private func removeHotplugListeners() {
+        devicesObservation?.invalidate()
+        devicesObservation = nil
+        discoverySession = nil
+        if let block = deviceListenerBlock {
+            var addr = CMIOObjectPropertyAddress(
+                mSelector: CMIOObjectPropertySelector(kCMIOHardwarePropertyDevices),
+                mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
+                mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain)
+            )
+            _ = CMIOObjectRemovePropertyListenerBlock(CMIOObjectID(kCMIOObjectSystemObject), &addr, queue, block)
+            deviceListenerBlock = nil
+        }
+        if let obs = avConnectObserver {
+            NotificationCenter.default.removeObserver(obs)
+            avConnectObserver = nil
+        }
+        if let obs = avDisconnectObserver {
+            NotificationCenter.default.removeObserver(obs)
+            avDisconnectObserver = nil
+        }
     }
 
     var status: Status {
@@ -96,7 +174,12 @@ final class CameraBridge: @unchecked Sendable {
                 }
                 return self.cachedStatus
             }
-            if changed { self.onStatusChange?(snapshot) }
+            if changed {
+                if avail == .notInstalled {
+                    CameraExtensionManager.shared.querySystemStatus()
+                }
+                self.onStatusChange?(snapshot)
+            }
             completion?()
         }
     }

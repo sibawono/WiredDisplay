@@ -97,6 +97,7 @@ public final class NWFramedConnection: FramedTransport, @unchecked Sendable {
     public var droppedVideoFrames: Int { lock.withLock { scheduler.stats.videoDropped } }
     public var congestionDroppedVideoFrames: Int { lock.withLock { scheduler.stats.videoCongestionDropped } }
     public var queuedVideoFrames: Int { lock.withLock { scheduler.queuedVideoFrames } }
+    public var queuedControlFrames: Int { lock.withLock { scheduler.queuedControlFrames } }
 
     public func setMaxVideoFrames(_ count: Int) {
         lock.withLock { scheduler.setMaxVideoFrames(count) }

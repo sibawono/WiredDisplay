@@ -933,6 +933,8 @@ final class VideoEncoder: @unchecked Sendable {
             lastSource = nil
             waitingSubmit = nil
             heldForBacklog = nil
+        }
+        encodeHandoffLock.withLock {
             pendingEncode = nil
         }
     }

@@ -19,25 +19,47 @@ final class CameraExtensionManager: NSObject, OSSystemExtensionRequestDelegate, 
 
         var statusMessage: String? {
             switch self {
-            case .idle, .installed:
+            case .idle:
                 return nil
+            case .installed:
+                return "Extension installed. If status stays Not Installed, toggle WiredDisplay Camera off and on in System Settings › General › Login Items & Extensions › Camera Extensions."
             case .installing:
                 return "Installing WiredDisplay Camera extension…"
             case .uninstalling:
                 return "Removing WiredDisplay Camera extension…"
             case .needsApproval:
-                return "Approve WiredDisplay in System Settings → Privacy & Security → Camera Extensions."
+                return "Approve WiredDisplay in System Settings › General › Login Items & Extensions › Camera Extensions."
             case .failed(let msg):
                 return msg
             }
         }
     }
 
-    private let lock = OSAllocatedUnfairLock(initialState: State.idle)
+    private struct InternalState {
+        var state: State = .idle
+        var enabledInSystem = false
+    }
+
+    private let lock = OSAllocatedUnfairLock(initialState: InternalState())
     var onChange: (@Sendable () -> Void)?
 
     var state: State {
-        lock.withLock { $0 }
+        lock.withLock { $0.state }
+    }
+
+    /// True when macOS `sysextd` reports `app.wireddisplay.host.camera` as enabled and active,
+    /// even if this process's in-process CoreMediaIO proxy was invalidated by an off/on toggle.
+    var isEnabledInSystem: Bool {
+        lock.withLock { $0.enabledInSystem }
+    }
+
+    func querySystemStatus() {
+        let req = OSSystemExtensionRequest.propertiesRequest(
+            forExtensionWithIdentifier: Self.extensionIdentifier,
+            queue: .main
+        )
+        req.delegate = self
+        OSSystemExtensionManager.shared.submitRequest(req)
     }
 
     var isBundledInApp: Bool {
@@ -84,11 +106,21 @@ final class CameraExtensionManager: NSObject, OSSystemExtensionRequestDelegate, 
     }
 
     private func setState(_ newState: State) {
-        lock.withLock { $0 = newState }
+        lock.withLock { $0.state = newState }
         onChange?()
     }
 
     // MARK: - OSSystemExtensionRequestDelegate
+
+    func request(_ request: OSSystemExtensionRequest, foundProperties properties: [OSSystemExtensionProperties]) {
+        let enabled = properties.contains { $0.isEnabled && !$0.isUninstalling && !$0.isAwaitingUserApproval }
+        let changed = lock.withLock { st -> Bool in
+            let diff = st.enabledInSystem != enabled
+            st.enabledInSystem = enabled
+            return diff
+        }
+        if changed { onChange?() }
+    }
 
     func request(_ request: OSSystemExtensionRequest,
                  actionForReplacingExtension existing: OSSystemExtensionProperties,
@@ -109,11 +141,13 @@ final class CameraExtensionManager: NSObject, OSSystemExtensionRequestDelegate, 
         Log.info("camera-ext: finished with result \(result.rawValue)")
         switch state {
         case .uninstalling:
+            lock.withLock { $0.enabledInSystem = false }
             setState(.idle)
         default:
             setState(result == .willCompleteAfterReboot
                      ? .failed("Camera extension installed — restart your Mac to finish activation.")
                      : .installed)
+            querySystemStatus()
         }
     }
 

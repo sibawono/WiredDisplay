@@ -40,6 +40,8 @@ final class AppModel {
     private var reconnectWork: DispatchWorkItem?
     /// What the user turned on; a failed start clears `audio`'s state but not this.
     private var wantedAudio = (speaker: false, microphone: false)
+    /// Exposed for the Speaker toggle so toggling speaker while disconnected preserves mic intent.
+    var wantedMicrophone: Bool { wantedAudio.microphone }
     /// The webcam the user (or the Mac) asked for. The camera itself runs only while a Mac
     /// session is up and the app is in front (audit 2026-11-29 #3, #4).
     private var wantedCamera = false
@@ -66,6 +68,9 @@ final class AppModel {
         inBackground = false
         videoView.metalRenderer?.setBackgrounded(false)
         resumeCameraIfWanted()
+        if wantedAudio.microphone && macConnected && !audio.microphoneOn {
+            audio.apply(speaker: wantedAudio.speaker, microphone: true)
+        }
         videoView.isHidden = false
         if session == nil {
             let sink = SwitchableSink(standard: DisplayLayerSink(videoView.displayLayer.sampleBufferRenderer),
@@ -285,22 +290,28 @@ final class AppModel {
     func setAudio(speaker: Bool, microphone: Bool) {
         wantedAudio = (speaker, microphone)
         if speaker || microphone { connection.lastError = nil }
+        let effectiveMic = microphone && macConnected
         connection.speakerOn = speaker
-        connection.microphoneOn = microphone
+        connection.microphoneOn = effectiveMic
         // The route is sent from onStateChange once audio really runs (or fails).
-        audio.apply(speaker: speaker, microphone: microphone)
-        if !speaker && !microphone { session?.setAudioRoute(speaker: false, microphone: false) }
+        audio.apply(speaker: speaker, microphone: effectiveMic)
+        if !speaker && !effectiveMic {
+            session?.setAudioRoute(speaker: false, microphone: false)
+            if inBackground {
+                session?.stop(reason: "audio stopped in the background")
+            }
+        }
     }
 
     func setMicrophone(_ enabled: Bool) {
         micRequestGeneration &+= 1
         let gen = micRequestGeneration
-        guard enabled else { return setAudio(speaker: audio.speakerOn, microphone: false) }
+        guard enabled else { return setAudio(speaker: wantedAudio.speaker, microphone: false) }
         Task { @MainActor in
             let granted = await ClientAudio.requestMicrophonePermission()
             guard gen == micRequestGeneration else { return }
             if granted {
-                setAudio(speaker: audio.speakerOn, microphone: true)
+                setAudio(speaker: wantedAudio.speaker, microphone: true)
             } else {
                 connection.lastError = "Microphone permission denied (Settings › Privacy & Security › Microphone)"
                 connection.microphoneOn = false
@@ -313,10 +324,22 @@ final class AppModel {
         if connected {
             reportBattery()
             resumeCameraIfWanted()
+            if wantedAudio.microphone && !inBackground && !audio.microphoneOn {
+                audio.apply(speaker: wantedAudio.speaker, microphone: true)
+            }
         } else {
-            // Nobody receives the frames now: invalidate any pending permission prompt and stop capturing.
+            // Nobody receives camera or microphone streams now: cancel pending permission prompts
+            // and pause capture without forgetting `wantedAudio.microphone` so reconnect resumes it.
             cameraRequestGeneration &+= 1
+            micRequestGeneration &+= 1
             camera.stop()
+            if audio.microphoneOn {
+                connection.microphoneOn = false
+                audio.apply(speaker: audio.speakerOn && wantedAudio.speaker, microphone: false)
+            }
+            if inBackground && !audio.speakerOn && !audio.microphoneOn {
+                session?.stop(reason: "audio stopped in the background")
+            }
         }
     }
 
@@ -1407,7 +1430,7 @@ struct ControlsPanel: View {
                 set: { app.setScreenBrightness(Float($0)) }),
             showStatsHUD: $showStatsHUD,
             speaker: Binding(get: { connection.speakerOn },
-                             set: { app.setAudio(speaker: $0, microphone: connection.microphoneOn) }),
+                             set: { app.setAudio(speaker: $0, microphone: app.wantedMicrophone) }),
             microphone: Binding(get: { connection.microphoneOn }, set: { app.setMicrophone($0) }),
             camera: Binding(get: { connection.cameraOn }, set: { app.setCamera(enabled: $0) }),
             cameraCenterStage: Binding(get: { connection.cameraCenterStage },

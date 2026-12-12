@@ -72,7 +72,7 @@ public enum FileTransferSupport {
         var lastErrno: Int32 = EEXIST
         for name in candidates {
             let url = directory.appendingPathComponent(name, isDirectory: false)
-            let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
+            let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR)
             if fd >= 0 {
                 return (url, FileHandle(fileDescriptor: fd, closeOnDealloc: true))
             }

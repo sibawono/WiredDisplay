@@ -233,3 +233,15 @@ From `WIREDDISPLAY_V0.4.0_AUDIT.md`, checked against the code and fixed:
 **Decision (owner):** the existing tag stays as it is. The next release gets a new version and tag (for example v0.5.7 or v0.6.0), built from the commit it is tagged on.
 **Rejected:** moving `v0.5.6` to `4eb4823`, because a moved tag rewrites published history for anyone who already fetched it.
 **Rule from now on:** a release whose assets change gets a new build number and a new tag. Assets are not replaced under an existing tag.
+
+
+## D-046 — iPad client distributed via Apple TestFlight (supersedes D-044)
+**Date:** 2026-12-12 · **Status:** Accepted.
+
+The iPad client (`app.wireddisplay.client`) is now distributed directly through Apple TestFlight (`https://testflight.apple.com/join/Jv2ZT4GU`) using `scripts/upload-testflight.sh`. Unsigned IPA builds (`scripts/build-ipa.sh`), SideStore Connect workflows (`.github/workflows/sidestore.yml`, `.github/workflows/source-json.yml`), `SignRelay.app`, and sideloading guides are retired and removed from releases.
+
+
+## D-047 — Public release DMGs signed with Developer ID and notarized by Apple
+**Date:** 2026-12-12 · **Status:** Accepted.
+
+Public macOS release DMGs (`dist/WiredDisplay-<version>.dmg`) are signed with Developer ID Application and notarized + stapled via `NOTARY_PROFILE=wireddisplay-notary scripts/build-dmg.sh`, so Gatekeeper accepts `WiredDisplayHost.app` without "Open Anyway" workarounds and the native `WiredDisplay Camera` system extension activates cleanly. Personal identifiers (name, e-mail, Team ID, UDIDs, certificate hashes, hostname) remain strictly excluded from source code, scripts, and git history; only the Apple code signature and provisioning profile carry the Developer ID.

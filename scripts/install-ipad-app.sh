@@ -10,9 +10,16 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 APP="${1:-client}"
+if [ -z "${TEAM_ID:-}" ] && [ -f "docs/evidence/profiles/WiredDisplayHost.provisionprofile" ]; then
+  PROF_PLIST="$(mktemp "${TMPDIR:-/tmp}/wd-install-prof.XXXXXX.plist")"
+  if security cms -D -i "docs/evidence/profiles/WiredDisplayHost.provisionprofile" > "$PROF_PLIST" 2>/dev/null; then
+    TEAM_ID="$(/usr/libexec/PlistBuddy -c "Print :Entitlements:com.apple.developer.team-identifier" "$PROF_PLIST" 2>/dev/null || true)"
+  fi
+  rm -f "$PROF_PLIST"
+fi
 if [ -z "${TEAM_ID:-}" ]; then
   TEAM_ID="$(security find-certificate -c "Apple Development" -p 2>/dev/null \
-    | openssl x509 -noout -subject 2>/dev/null | sed -n 's/.*OU *= *\([A-Z0-9]\{10\}\).*/\1/p')"
+    | openssl x509 -noout -subject 2>/dev/null | sed -n 's/.*OU *= *\([A-Z0-9]\{10\}\).*/\1/p' | head -n 1)"
 fi
 [ -n "$TEAM_ID" ] || { echo "set TEAM_ID (no Apple Development certificate found)" >&2; exit 64; }
 if [ -z "${DEVICE:-}" ]; then
@@ -27,7 +34,7 @@ for d in json.load(sys.stdin).get("result", {}).get("devices", []):
   rm -f "$JSON"
 fi
 [ -n "$DEVICE" ] || { echo "set DEVICE=<UDID> (no iPad found on USB)" >&2; exit 64; }
-BUNDLE_PREFIX="${BUNDLE_PREFIX:-dev.wireddisplay.u$(echo "$TEAM_ID" | tr 'A-Z' 'a-z')}"
+BUNDLE_PREFIX="${BUNDLE_PREFIX:-app.wireddisplay}"
 DERIVED="${TMPDIR:-/tmp}/wd-dd-install"
 
 case "$APP" in

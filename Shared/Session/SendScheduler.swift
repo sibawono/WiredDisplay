@@ -38,6 +38,7 @@ public struct SendScheduler: Sendable {
 
     public var isEmpty: Bool { control.isEmpty && input.isEmpty && audio.isEmpty && video.isEmpty }
     public var queuedVideoFrames: Int { video.count }
+    public var queuedControlFrames: Int { control.count }
 
     /// Adjusts the video queue ceiling dynamically (e.g. 6 frames / 50 ms at 120 Hz vs 4 / 67 ms at 60 Hz).
     public mutating func setMaxVideoFrames(_ count: Int) {
@@ -149,6 +150,7 @@ public struct PendingSendScheduler: Sendable {
         control.isEmpty && pendingCursor == nil && input.isEmpty && audio.isEmpty && video.isEmpty
     }
     public var queuedVideoFrames: Int { video.count }
+    public var queuedControlFrames: Int { control.count }
 
     /// Adjusts the video queue ceiling dynamically (e.g. 6 frames / 50 ms at 120 Hz vs 4 / 67 ms at 60 Hz).
     public mutating func setMaxVideoFrames(_ count: Int) {

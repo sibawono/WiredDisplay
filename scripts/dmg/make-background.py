@@ -115,8 +115,8 @@ def draw(scale):
     d.rounded_rectangle((tx, ty - s(9), tx + tw + s(18), ty + s(9)), radius=s(9), fill=TAG_BG + (255,))
     d.text((tx + s(9), ty), label, font=tag, fill=TAG_FG + (255,), anchor="lm")
     body = font(s(12), 400)
-    d.text((tx, s(396)), "SignRelay: signs and installs the iPad app", font=body, fill=INK + (235,), anchor="lm")
-    d.text((tx, s(416)), "README and Panduan Instalasi", font=body, fill=MUTED + (255,), anchor="lm")
+    d.text((tx, s(396)), "iPad app: install from TestFlight", font=body, fill=INK + (235,), anchor="lm")
+    d.text((tx, s(416)), "README and Panduan Instalasi (EN/ID)", font=body, fill=MUTED + (255,), anchor="lm")
     return Image.alpha_composite(img, over).convert("RGB")
 
 out = sys.argv[1]

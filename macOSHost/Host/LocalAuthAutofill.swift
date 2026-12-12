@@ -360,6 +360,10 @@ final class LocalAuthAutofill: @unchecked Sendable {
             }
             for _ in 0..<15 {
                 Thread.sleep(forTimeInterval: 0.1)
+                guard !Self.isScreenLocked() else {
+                    Log.info("localauth: screen locked while waiting for password field; aborting")
+                    return
+                }
                 if case .ready(let nextPID, let window, let ui, let field, _) = detectDialog(),
                    nextPID == expectedPID {
                     injected = injectAndSubmit(password: password, field: field, window: window, ui: ui)

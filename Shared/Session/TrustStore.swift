@@ -20,6 +20,7 @@ public final class TrustStore: @unchecked Sendable {
 
     public protocol Storage: Sendable {
         func read(_ account: String) -> Data?
+        func readStrict(_ account: String) throws -> Data?
         func write(_ account: String, _ data: Data) throws
         func delete(_ account: String)
     }
@@ -36,12 +37,12 @@ public final class TrustStore: @unchecked Sendable {
         self.init(storage: KeychainStorage(service: service))
     }
 
-    /// Loads the identity, creating and saving one on first use.
+    /// Loads the identity, creating and saving one on first use (`errSecItemNotFound`).
+    /// Never overwrites an existing identity if Keychain is locked or returns a read error.
     public func identity() throws -> Curve25519.Signing.PrivateKey {
         try lock.withLock {
-            if let data = storage.read(Self.identityAccount),
-               let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: data) {
-                return key
+            if let data = try storage.readStrict(Self.identityAccount) {
+                return try Curve25519.Signing.PrivateKey(rawRepresentation: data)
             }
             let key = Curve25519.Signing.PrivateKey()
             try storage.write(Self.identityAccount, key.rawRepresentation)
@@ -50,16 +51,16 @@ public final class TrustStore: @unchecked Sendable {
     }
 
     public var peers: [TrustedPeer] {
-        lock.withLock { loadPeers() }
+        lock.withLock { (try? loadPeersStrict()) ?? [] }
     }
 
     public func isTrusted(_ identityKey: [UInt8]) -> Bool {
-        lock.withLock { loadPeers().contains { $0.identityKey == identityKey } }
+        lock.withLock { ((try? loadPeersStrict()) ?? []).contains { $0.identityKey == identityKey } }
     }
 
     public func trust(_ identityKey: [UInt8], name: String) throws {
         try lock.withLock {
-            var peers = loadPeers().filter { $0.identityKey != identityKey }
+            var peers = try loadPeersStrict().filter { $0.identityKey != identityKey }
             peers.append(TrustedPeer(identityKey: identityKey, name: name, added: Date()))
             try storage.write(Self.peersAccount, try JSONEncoder().encode(peers))
         }
@@ -68,7 +69,7 @@ public final class TrustStore: @unchecked Sendable {
     /// Updates the display name of a trusted peer (names arrive after trust).
     public func rename(_ identityKey: [UInt8], to name: String) {
         lock.withLock {
-            var peers = loadPeers()
+            guard var peers = try? loadPeersStrict() else { return }
             guard let index = peers.firstIndex(where: { $0.identityKey == identityKey }), peers[index].name != name else { return }
             peers[index].name = name
             guard let encoded = try? JSONEncoder().encode(peers) else { return }
@@ -80,7 +81,7 @@ public final class TrustStore: @unchecked Sendable {
     /// A nil `model` keeps the stored one.
     public func update(_ identityKey: [UInt8], name: String, model: String?) {
         lock.withLock {
-            var peers = loadPeers()
+            guard var peers = try? loadPeersStrict() else { return }
             guard let index = peers.firstIndex(where: { $0.identityKey == identityKey }) else { return }
             let newModel = model ?? peers[index].model
             guard peers[index].name != name || peers[index].model != newModel else { return }
@@ -95,10 +96,14 @@ public final class TrustStore: @unchecked Sendable {
         lock.withLock { storage.delete(Self.peersAccount) }
     }
 
-    private func loadPeers() -> [TrustedPeer] {
-        guard let data = storage.read(Self.peersAccount) else { return [] }
-        return (try? JSONDecoder().decode([TrustedPeer].self, from: data)) ?? []
+    private func loadPeersStrict() throws -> [TrustedPeer] {
+        guard let data = try storage.readStrict(Self.peersAccount) else { return [] }
+        return try JSONDecoder().decode([TrustedPeer].self, from: data)
     }
+}
+
+public extension TrustStore.Storage {
+    func readStrict(_ account: String) throws -> Data? { read(account) }
 }
 
 public final class MemoryStorage: TrustStore.Storage, @unchecked Sendable {
@@ -134,6 +139,12 @@ public struct KeychainStorage: TrustStore.Storage {
     }
 
     public func read(_ account: String) -> Data? {
+        try? readStrict(account)
+    }
+
+    /// Distinguishes `errSecItemNotFound` (returns `nil`) from genuine Keychain errors
+    /// (throws `Failure`), preventing transient/locked Keychain errors from overwriting secrets.
+    public func readStrict(_ account: String) throws -> Data? {
         #if os(macOS)
         var dpReq = query(account, dataProtection: true)
         dpReq[kSecReturnData as String] = true
@@ -143,19 +154,24 @@ public struct KeychainStorage: TrustStore.Storage {
         if dpStatus == errSecSuccess {
             return dpResult as? Data
         }
+        if dpStatus == errSecItemNotFound {
+            return nil
+        }
         // Only fall back to legacy login Keychain when Data Protection Keychain is unavailable
         // (unsigned/ad-hoc builds or unit tests without a provisioning profile). Never trigger
         // a blocking login Keychain ACL prompt on a Developer ID signed headless host.
         if dpStatus != errSecMissingEntitlement {
-            return nil
+            throw Failure(status: dpStatus)
         }
         #endif
         var request = query(account, dataProtection: false)
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess else { return nil }
-        return result as? Data
+        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        if status == errSecSuccess { return result as? Data }
+        if status == errSecItemNotFound { return nil }
+        throw Failure(status: status)
     }
 
     public func write(_ account: String, _ data: Data) throws {

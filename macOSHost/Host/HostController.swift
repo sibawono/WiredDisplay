@@ -436,8 +436,20 @@ final class HostController: @unchecked Sendable {
         var lastReportedPct: Int = -1
     }
     private var incomingTransfer: IncomingFileTransfer?
+    private struct OutgoingFileTransfer {
+        let transferID: UInt32
+        let sem: DispatchSemaphore
+        var ack: (accepted: Bool, message: String)?
+    }
+    private var outgoingTransfer: OutgoingFileTransfer?
     private let fileTransferQueue = DispatchQueue(label: "wireddisplay.host.filetransfer")
     private var nextTransferID: UInt32 = 1
+    /// Whether the connected iPad wants video (false while backgrounded in audio-only mode, H1).
+    private var videoWanted = true
+    /// Preserves Caps Lock state across full display rebuilds within the same session (J4).
+    private var sessionCapsLock = false
+    /// Posted on the main queue when a pending pairing peer disconnects so the modal closes immediately (K4).
+    static let abortPairingModalNotification = Notification.Name("WiredDisplayAbortPairingModal")
 
     /// The WiredDisplay screen while video runs (for brightness keys).
     private let currentDisplay = OSAllocatedUnfairLock<CGDirectDisplayID?>(initialState: nil)
@@ -1778,6 +1790,9 @@ final class HostController: @unchecked Sendable {
             self.smoothedRTTMs = nil
             self.lastSentVolume = nil
             peerHello = nil
+            videoWanted = true
+            sessionCapsLock = false
+            outgoingTransfer = nil
             verifiedPeer = nil
             trusted = false
             pendingControl = []
@@ -1813,6 +1828,11 @@ final class HostController: @unchecked Sendable {
                     try? FileManager.default.removeItem(at: existing.destination)
                     self.incomingTransfer = nil
                 }
+                if let out = self.outgoingTransfer {
+                    self.outgoingTransfer = nil
+                    out.sem.signal()
+                }
+                self.videoWanted = true
                 self.audio = nil
                 self.socket = nil
                 self.encoder = nil
@@ -1883,7 +1903,7 @@ final class HostController: @unchecked Sendable {
             // Follow display mode and sync live Mac volume/mute back to the iPad (~1-2 s).
             if !isWiFi || keepaliveTicks % 2 == 0 {
                 self.videoQueue.async { self.followDisplayMode() }
-                if self.trusted {
+                if self.trusted, self.peerHello != nil {
                     let defaultOut = AudioDevices.defaultDevice(input: false)
                     if let level = AudioDevices.outputVolume(defaultOut) {
                         let muted = AudioDevices.outputMuted(defaultOut)
@@ -1903,7 +1923,7 @@ final class HostController: @unchecked Sendable {
         keepalive.schedule(deadline: .now() + pingInterval, repeating: pingInterval)
 
         // 2. Do WE trust it? Nothing from the iPad is acted on before this.
-        try authorize(peer, over: socket.transportKind)
+        try authorize(peer, over: socket.transportKind, socket: socket)
         if socket.isClosed { throw SessionError.closedDuringSetup }
         queue.sync {
             trusted = true
@@ -1947,6 +1967,10 @@ final class HostController: @unchecked Sendable {
         let name = Self.displayName(hello: hello.deviceName, identity: identity)
         trust.update(peer.identityKey, name: name, model: identity.modelName)
         sessionIdentity.withLock { $0 = (name, identity.modelName) }
+        sessionStatus.withLock {
+            $0.iPadName = name
+            $0.iPadModel = identity.modelName
+        }
         Log.info("iPad identity: model \(identity.productType ?? "unknown") (\(identity.modelName ?? "-"))")
 
         // Idle-sleep assertions as chosen in the General tab, released when the session ends.
@@ -1957,14 +1981,20 @@ final class HostController: @unchecked Sendable {
             updateAwakeAssertions()
         }
 
-        try videoQueue.sync { try startVideo(hello: hello, socket: socket) }
+        let (wanted, latestHello) = queue.sync { (videoWanted, peerHello ?? hello) }
+        if wanted {
+            try videoQueue.sync { try startVideo(hello: latestHello, socket: socket) }
+        } else {
+            Log.info("iPad is in the background; skipping virtual display until video resumes")
+            onState(.audioOnly(latestHello.deviceName))
+        }
         ended.wait()
     }
 
     /// Pinned iPads pass. Over USB-C with no iPad paired yet, the first one is paired
     /// without asking so a headless Mac works without a screen (D-023). Over Wi-Fi,
     /// only paired iPads connect: anyone on the network could otherwise raise a pairing alert (audit SEC-01).
-    private func authorize(_ peer: SecureChannel.Peer, over transport: ActiveTransportKind) throws {
+    private func authorize(_ peer: SecureChannel.Peer, over transport: ActiveTransportKind, socket: any FramedTransport) throws {
         if trust.isTrusted(peer.identityKey) { return }
         if transport != .usb {
             Log.info("unknown iPad over \(transport.rawValue) (key \(peer.fingerprint)) refused: pair over USB-C first")
@@ -1977,7 +2007,29 @@ final class HostController: @unchecked Sendable {
         }
         Log.info("unknown iPad over \(transport.rawValue) (key \(peer.fingerprint)); asking the user to confirm code \(peer.pairingCode)")
         onState(.pairing(peer.pairingCode))
-        guard confirmPairing(peer) else {
+        // K4: abort the modal right away if the iPad disconnects while waiting for confirmation.
+        // Dispatch via CFRunLoopPerformBlock on `.modalPanel` because `confirmPairing` runs inside
+        // `DispatchQueue.main.sync`, which holds the main queue until the modal ends.
+        let watcher = DispatchSource.makeTimerSource(queue: queue)
+        watcher.schedule(deadline: .now() + 0.25, repeating: 0.25)
+        watcher.setEventHandler { [weak socket] in
+            if socket?.isClosed ?? true {
+                watcher.cancel()
+                let mainLoop = CFRunLoopGetMain()
+                CFRunLoopPerformBlock(mainLoop, RunLoop.Mode.modalPanel.rawValue as CFString) {
+                    NotificationCenter.default.post(name: HostController.abortPairingModalNotification, object: nil)
+                }
+                CFRunLoopWakeUp(mainLoop)
+            }
+        }
+        watcher.resume()
+        let accepted = confirmPairing(peer)
+        watcher.cancel()
+        if socket.isClosed {
+            Log.info("pairing aborted: iPad \(peer.fingerprint) disconnected before confirmation completed")
+            throw SessionError.closedDuringSetup
+        }
+        guard accepted else {
             Log.warn("pairing with iPad \(peer.fingerprint) rejected or timed out")
             throw SessionError.pairingRejected
         }
@@ -1988,7 +2040,9 @@ final class HostController: @unchecked Sendable {
     // MARK: video pipeline (on `videoQueue`)
 
     private func startVideo(hello: Hello, socket: any FramedTransport) throws {
-        guard video == nil, !socket.isClosed else { return }
+        let (wanted, latestHello) = queue.sync { (videoWanted, peerHello ?? hello) }
+        guard video == nil, !socket.isClosed, wanted else { return }
+        let hello = latestHello
         // Without Screen Recording the capture fails seconds after the display is made;
         // ending the session then loops every ~12 s (audit 2026-11-29 #1). Wait instead.
         guard screenRecordingGranted() else {
@@ -2046,10 +2100,13 @@ final class HostController: @unchecked Sendable {
         pipeline.socket = socket
 
         let inputEnabled = inputEnabled
-        let injector = InputInjector(displayID: captureID, queue: queue,
-                                     isEnabled: { inputEnabled.withLock { $0 } },
-                                     power: { currentPowerState.withLock { $0 } })
-        queue.sync { self.injector = injector }
+        queue.sync {
+            let prevCapsLock = self.injector?.isCapsLockOn ?? self.sessionCapsLock
+            self.injector = InputInjector(displayID: captureID, queue: queue,
+                                          isEnabled: { inputEnabled.withLock { $0 } },
+                                          power: { currentPowerState.withLock { $0 } },
+                                          initialCapsLock: prevCapsLock)
+        }
         video = pipeline
         do {
             try startEncoding(pipeline)
@@ -2101,10 +2158,39 @@ final class HostController: @unchecked Sendable {
         }
     }
 
+    /// Recomputes the effective capture display (mirror primary) before every capture
+    /// and keeps InputInjector + CursorEcho aligned when macOS mirroring changes (H2).
+    @discardableResult
+    private func refreshCaptureTarget(_ pipeline: VideoPipeline) -> Bool {
+        guard let displayID = pipeline.display.displayID else { return false }
+        let newCaptureID = CGDisplayPrimaryDisplay(displayID)
+        guard newCaptureID != 0, newCaptureID != pipeline.captureID else { return false }
+        let oldID = pipeline.captureID
+        pipeline.captureID = newCaptureID
+        let source = CGDisplayBounds(newCaptureID)
+        if source.width > 0, source.height > 0 {
+            pipeline.config.pointWidth = UInt32(source.width.rounded())
+            pipeline.config.pointHeight = UInt32(source.height.rounded())
+        }
+        Log.info("capture target changed: display \(oldID) -> \(newCaptureID) (\(source.size))")
+        let inputEnabled = self.inputEnabled
+        queue.sync {
+            let prevCapsLock = self.injector?.isCapsLockOn ?? false
+            self.injector?.releaseAll()
+            self.injector = InputInjector(displayID: newCaptureID, queue: queue,
+                                          isEnabled: { inputEnabled.withLock { $0 } },
+                                          power: { currentPowerState.withLock { $0 } },
+                                          initialCapsLock: prevCapsLock)
+        }
+        updateCursorEcho(pipeline)
+        return true
+    }
+
     /// Encoder + capture for the pipeline's display, at the current quality.
     /// On `videoQueue`. The display is left as it is.
     private func startEncoding(_ pipeline: VideoPipeline) throws {
         guard let socket = pipeline.socket, let hello = pipeline.hello else { return }
+        refreshCaptureTarget(pipeline)
         let config = pipeline.config, fps = pipeline.fps
         // Keep ~50-67 ms of send-queue headroom across both 60 Hz (4 frames) and 120 Hz (6 frames).
         socket.setMaxVideoFrames(fps > 60 ? 6 : 4)
@@ -2205,6 +2291,7 @@ final class HostController: @unchecked Sendable {
     private func followDisplayMode() {
         guard let pipeline = video, let socket = pipeline.socket, let hello = pipeline.hello,
               pipeline.captureID != 0 else { return }
+        let captureTargetChanged = refreshCaptureTarget(pipeline)
         // Keep Extended Display / Position state fresh when external monitors are plugged or rearranged.
         let extended = pipeline.captureID == pipeline.display.displayID && pipeline.display.isExtendedDisplay
         let pos = extended ? pipeline.display.currentPosition() : nil
@@ -2214,22 +2301,28 @@ final class HostController: @unchecked Sendable {
         }
         let bounds = CGDisplayBounds(pipeline.captureID)
         let width = UInt32(bounds.width.rounded()), height = UInt32(bounds.height.rounded())
-        guard width > 0, height > 0,
-              width != pipeline.config.pointWidth || height != pipeline.config.pointHeight else { return }
-        pipeline.config.pointWidth = width
-        pipeline.config.pointHeight = height
+        let sizeChanged = width > 0 && height > 0 &&
+            (width != pipeline.config.pointWidth || height != pipeline.config.pointHeight)
+        guard sizeChanged || captureTargetChanged else { return }
+        if width > 0, height > 0 {
+            pipeline.config.pointWidth = width
+            pipeline.config.pointHeight = height
+        }
         let space = Self.displaySpace(for: pipeline.config, hiDPI: hello.scale >= 2)
-        if let space { Self.rememberSpace(space, for: sessionDeviceSerial) }
+        if let space, pipeline.captureID == pipeline.display.displayID {
+            Self.rememberSpace(space, for: sessionDeviceSerial)
+        }
+        let pointW = pipeline.config.pointWidth, pointH = pipeline.config.pointHeight
         sessionStatus.withLock {
-            $0.pointSize = "\(width) × \(height)"
+            $0.pointSize = "\(pointW) × \(pointH)"
             $0.displaySpace = space
             $0.displaySpaceError = false
         }
-        Log.info("display mode changed: now looks like \(width)x\(height) pt; telling the iPad")
-        let needsRestart = pipeline.encoder.map { encoder in
+        Log.info("display mode changed: now looks like \(pointW)x\(pointH) pt (targetChanged=\(captureTargetChanged)); telling the iPad")
+        let needsRestart = captureTargetChanged || (pipeline.encoder.map { encoder in
             Self.captureSize(for: pipeline, wantsBGRA: encoder.wantsBGRA) != pipeline.captureSize ||
             Self.encodeSize(for: pipeline) != pipeline.encodeSize
-        } ?? false
+        } ?? false)
         if !needsRestart {
             send(.streamConfig(pipeline.streamedConfig), on: socket)
         }
@@ -2241,8 +2334,8 @@ final class HostController: @unchecked Sendable {
         // at its new size (own downscale for More/Most, or 1:1 native for Larger).
         if needsRestart {
             do { try restartEncoding() } catch {
-                Log.warn("capture resize after the mode change failed: \(error)")
-                queue.async { socket.close("capture resize failed: \(error)") }
+                Log.warn("capture resize after the mode change failed (\(error)); scheduling recovery")
+                recoverCapture(attempt: 0, socket: socket)
             }
         }
     }
@@ -2350,6 +2443,17 @@ final class HostController: @unchecked Sendable {
                 }
                 return
             }
+            let ackSem = DispatchSemaphore(value: 0)
+            queue.sync {
+                outgoingTransfer = OutgoingFileTransfer(transferID: transferID, sem: ackSem, ack: nil)
+            }
+            defer {
+                queue.sync {
+                    if outgoingTransfer?.transferID == transferID {
+                        outgoingTransfer = nil
+                    }
+                }
+            }
             sessionStatus.withLock {
                 $0.fileTransferStatus = "Sending \(filename)…"
                 $0.fileTransferProgress = 0
@@ -2363,13 +2467,55 @@ final class HostController: @unchecked Sendable {
                 onFileTransferEvent?("Transfer Failed", filename, nil, nil)
                 return
             }
-            // Pace gently (~12 MB/s on USB-C, ~6 MB/s on Wi-Fi) so 48 KB chunks never saturate
-            // the 512-slot control queue or starve live video/input.
+            // Pace gently (~12 MB/s on USB-C, ~6 MB/s on Wi-Fi) and bound in-flight control frames
+            // to <= 8 so slow Wi-Fi links never fill the control queue or delay pings, even on a static screen (F1b).
             let chunkDelay: TimeInterval = activeSocket.transportKind == .wifi ? 0.008 : 0.004
             var offset: UInt64 = 0
             var lastReportedPct = -1
             var failed = false
+            var rejectedMessage: String?
+            let checkRejected: () -> String? = { [self] in
+                queue.sync {
+                    guard let out = outgoingTransfer, out.transferID == transferID,
+                          let ack = out.ack, !ack.accepted else { return nil }
+                    return ack.message
+                }
+            }
             while offset < fileSize {
+                if let msg = checkRejected() {
+                    rejectedMessage = msg
+                    break
+                }
+                if activeSocket.isClosed {
+                    failed = true
+                    break
+                }
+                // F1b: cap queued control frames at 8 regardless of whether video is active.
+                var controlWaits = 0
+                while activeSocket.queuedControlFrames >= 8 && !activeSocket.isClosed && controlWaits < 1875 {
+                    if let msg = checkRejected() {
+                        rejectedMessage = msg
+                        break
+                    }
+                    Thread.sleep(forTimeInterval: 0.008)
+                    controlWaits += 1
+                }
+                if rejectedMessage != nil { break }
+                if activeSocket.isClosed || activeSocket.queuedControlFrames >= 8 {
+                    failed = true
+                    break
+                }
+                // F1: also yield briefly while live video frames are queued.
+                var videoWaits = 0
+                while activeSocket.queuedVideoFrames > 0 && !activeSocket.isClosed && videoWaits < 25 {
+                    if let msg = checkRejected() {
+                        rejectedMessage = msg
+                        break
+                    }
+                    Thread.sleep(forTimeInterval: 0.008)
+                    videoWaits += 1
+                }
+                if rejectedMessage != nil { break }
                 if activeSocket.isClosed {
                     failed = true
                     break
@@ -2399,6 +2545,14 @@ final class HostController: @unchecked Sendable {
                 }
                 Thread.sleep(forTimeInterval: chunkDelay)
             }
+            if let msg = rejectedMessage {
+                sessionStatus.withLock {
+                    $0.fileTransferStatus = "iPad rejected file: \(msg)"
+                    $0.fileTransferProgress = nil
+                }
+                onFileTransferEvent?("Transfer Failed", msg, nil, nil)
+                return
+            }
             if failed || offset != fileSize || activeSocket.isClosed {
                 if !activeSocket.isClosed {
                     _ = send(.fileEnd(transferID: transferID, cancelled: true), on: activeSocket)
@@ -2418,12 +2572,34 @@ final class HostController: @unchecked Sendable {
                 onFileTransferEvent?("Transfer Interrupted", filename, nil, nil)
                 return
             }
-            sessionStatus.withLock {
-                $0.fileTransferStatus = "Sent \(filename) to iPad"
-                $0.fileTransferProgress = nil
+            // F2: wait for receiver confirmation before claiming success.
+            _ = ackSem.wait(timeout: .now() + 10)
+            let finalAck: (accepted: Bool, message: String)? = queue.sync {
+                guard let out = outgoingTransfer, out.transferID == transferID else { return nil }
+                return out.ack
             }
-            onFileTransferEvent?("Sent to iPad", filename, nil, nil)
-            Log.info("file transfer: sent \(filename) (\(offset) bytes) to iPad")
+            if let finalAck {
+                if finalAck.accepted {
+                    sessionStatus.withLock {
+                        $0.fileTransferStatus = "Sent \(filename) to iPad"
+                        $0.fileTransferProgress = nil
+                    }
+                    onFileTransferEvent?("Sent to iPad", filename, nil, nil)
+                    Log.info("file transfer: sent \(filename) (\(offset) bytes) to iPad (confirmed)")
+                } else {
+                    sessionStatus.withLock {
+                        $0.fileTransferStatus = "iPad rejected file: \(finalAck.message)"
+                        $0.fileTransferProgress = nil
+                    }
+                    onFileTransferEvent?("Transfer Failed", finalAck.message, nil, nil)
+                }
+            } else {
+                sessionStatus.withLock {
+                    $0.fileTransferStatus = "Transfer unconfirmed."
+                    $0.fileTransferProgress = nil
+                }
+                onFileTransferEvent?("Transfer Failed", "No confirmation from iPad", nil, nil)
+            }
         }
     }
 
@@ -2515,6 +2691,7 @@ final class HostController: @unchecked Sendable {
         captureFailures.reset()
         streamingState = nil
         queue.sync {
+            if let inj = injector { sessionCapsLock = inj.isCapsLockOn }
             injector?.releaseAll()
             injector = nil
         }
@@ -2595,10 +2772,16 @@ final class HostController: @unchecked Sendable {
                 let message = try SessionCodec.decodeControl(frame.payload)
                 switch message {
                 case .ping, .pong, .bye: break
-                default:
-                    // Held until we trust the peer (pairing may be pending).
+                case .hello:
+                    // Only `.hello` may be held while pairing is pending; ignore all other
+                    // control messages before trust without tearing down the pairing dialog.
                     guard trusted else {
-                        if pendingControl.count < 16 { pendingControl.append(message) }
+                        if pendingControl.count < 4 { pendingControl.append(message) }
+                        return
+                    }
+                default:
+                    guard trusted else {
+                        Log.info("ignoring control message before pairing is approved")
                         return
                     }
                 }
@@ -2845,6 +3028,10 @@ final class HostController: @unchecked Sendable {
                 try? FileManager.default.removeItem(at: existing.destination)
                 incomingTransfer = nil
             }
+            guard totalBytes <= FileTransferSupport.maxFileBytes else {
+                send(.fileAck(transferID: transferID, accepted: false, message: "File exceeds 100 MB limit."), on: socket)
+                return
+            }
             let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
                 ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
             let folder = downloads.appendingPathComponent("WiredDisplay", isDirectory: true)
@@ -2928,22 +3115,38 @@ final class HostController: @unchecked Sendable {
                 send(.fileAck(transferID: transferID, accepted: true, message: "Saved to Downloads/WiredDisplay"), on: socket)
                 Log.info("file transfer: saved \(current.destination.path) (\(current.receivedBytes) bytes)")
             }
-        case .fileAck(_, let accepted, let message):
-            sessionStatus.withLock {
-                $0.fileTransferStatus = accepted ? message : "iPad rejected file: \(message)"
-                $0.fileTransferProgress = nil
-            }
-            if !accepted {
-                onFileTransferEvent?("Transfer Failed", message, nil, nil)
+        case .fileAck(let transferID, let accepted, let message):
+            if var out = outgoingTransfer, out.transferID == transferID {
+                out.ack = (accepted, message)
+                outgoingTransfer = out
+                out.sem.signal()
+            } else {
+                sessionStatus.withLock {
+                    $0.fileTransferStatus = accepted ? message : "iPad rejected file: \(message)"
+                    $0.fileTransferProgress = nil
+                }
+                if !accepted {
+                    onFileTransferEvent?("Transfer Failed", message, nil, nil)
+                }
             }
         case .videoActive(let active):
+            videoWanted = active
             guard let hello = peerHello else { return }
             Log.info("iPad video \(active ? "resumed" : "paused (app in background)")")
             videoQueue.async { [self] in
                 if active {
-                    do { try startVideo(hello: hello, socket: socket) } catch {
-                        Log.warn("video restart failed: \(error)")
-                        socket.close("video restart failed: \(error)")
+                    let (stillWanted, latestHello) = queue.sync { (videoWanted, peerHello ?? hello) }
+                    guard stillWanted, !socket.isClosed else { return }
+                    if let pipeline = video {
+                        // iPad discarded streamConfig while paused; resend it and force a keyframe so it leaves "Connecting" (H1).
+                        send(.streamConfig(pipeline.streamedConfig), on: socket)
+                        queue.async { [self] in encoder?.requestKeyframe() }
+                        if let streamingState { onState(streamingState) }
+                    } else {
+                        do { try startVideo(hello: latestHello, socket: socket) } catch {
+                            Log.warn("video restart failed: \(error)")
+                            socket.close("video restart failed: \(error)")
+                        }
                     }
                 } else {
                     stopVideo()

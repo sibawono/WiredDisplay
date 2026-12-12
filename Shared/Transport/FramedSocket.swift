@@ -104,6 +104,7 @@ public final class FramedSocket: FramedTransport, @unchecked Sendable {
     public var droppedVideoFrames: Int { condition.withLock { scheduler.stats.videoDropped } }
     public var congestionDroppedVideoFrames: Int { condition.withLock { scheduler.stats.videoCongestionDropped } }
     public var queuedVideoFrames: Int { condition.withLock { scheduler.queuedVideoFrames } }
+    public var queuedControlFrames: Int { condition.withLock { scheduler.queuedControlFrames } }
 
     public func setMaxVideoFrames(_ count: Int) {
         condition.withLock { scheduler.setMaxVideoFrames(count) }

@@ -135,6 +135,7 @@ final class ClientSession: @unchecked Sendable {
     private var formatSets: [[UInt8]] = []
     private var lastKeyframeRequestUptime: TimeInterval = -.infinity
     private var lastHeardUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
+    private var connectedUptime: TimeInterval = 0
     /// D-023: this iPad's identity and the Macs it trusts (Keychain).
     let trust = TrustStore(keychainService: "dev.wireddisplay.client")
     private var channel: SecureChannel?
@@ -193,6 +194,12 @@ final class ClientSession: @unchecked Sendable {
         let handle: FileHandle
     }
     private var incomingFile: IncomingFileTransfer?
+    private struct OutgoingFileTransfer {
+        let id: UInt32
+        let sem: DispatchSemaphore
+        var ack: (accepted: Bool, message: String)?
+    }
+    private var outgoingFile: OutgoingFileTransfer?
     private var nextFileTransferID: UInt32 = 1
     private let fileTransferQueue = DispatchQueue(label: "wireddisplay.client.filetransfer", qos: .userInitiated)
 
@@ -566,6 +573,7 @@ final class ClientSession: @unchecked Sendable {
         framer = SessionFramer(sessionID: generator.next(), channel: channel,
                                clock: { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) })
         lastHeardUptime = ProcessInfo.processInfo.systemUptime
+        connectedUptime = lastHeardUptime
         incoming.stateUpdateHandler = { [weak self, weak incoming] state in
             guard let self, let incoming, self.connection === incoming else { return }
             switch state {
@@ -601,7 +609,14 @@ final class ClientSession: @unchecked Sendable {
         timer.schedule(deadline: .now() + 2, repeating: 2)
         timer.setEventHandler { [weak self] in
             guard let self, self.connection != nil else { return }
-            if ProcessInfo.processInfo.systemUptime - self.lastHeardUptime > 6 {
+            let now = ProcessInfo.processInfo.systemUptime
+            // Hard deadline to finish cryptographic handshake: prevents an unauthenticated
+            // LAN peer from squatting on the Wi-Fi connection slot by sending pings.
+            if self.trustedPeer == nil && self.pendingPeer == nil && (now - self.connectedUptime > 6) {
+                self.endConnection(reason: "handshake timed out (6 s)", sendBye: false)
+                return
+            }
+            if now - self.lastHeardUptime > 6 {
                 self.endConnection(reason: "no traffic from Mac for 6 s", sendBye: false)
             }
         }
@@ -623,6 +638,10 @@ final class ClientSession: @unchecked Sendable {
             try? incoming.handle.close()
             try? FileManager.default.removeItem(at: incoming.url)
             incomingFile = nil
+        }
+        if let outgoing = outgoingFile {
+            outgoingFile = nil
+            outgoing.sem.signal()
         }
         current.stateUpdateHandler = nil
         if sendBye, peerHello != nil, let wire = try? framer.frame(.control, payload: SessionCodec.encode(.bye(reason))) {
@@ -734,7 +753,38 @@ final class ClientSession: @unchecked Sendable {
                 }
                 return
             }
-            switch try SessionCodec.decodeControl(frame.payload) {
+            let controlMessage: ControlMessage
+            do {
+                controlMessage = try SessionCodec.decodeControl(frame.payload)
+            } catch WireError.invalidValue("cursor image") {
+                // Ignore out-of-range cursor image metadata from older hosts instead of closing the session (I2).
+                ClientLog.write("ignoring invalid cursorImage payload from Mac")
+                return
+            }
+            // Enforce pairing gate before processing privileged control messages:
+            // - Before cryptographic auth proof (`pendingPeer == nil`), reject non-bye messages
+            //   immediately so unauthenticated LAN peers cannot hold the Wi-Fi slot with pings.
+            // - While the USB-C pairing prompt is open (`pendingPeer != nil`), allow `.hello`/`.bye`/`.ping`
+            //   and silently drop + log everything else (e.g. `.volume` keepalive from 0.5.17 hosts,
+            //   or unapproved clipboard/file/auth messages) without breaking the pairing prompt.
+            if trustedPeer == nil {
+                if pendingPeer == nil {
+                    guard case .bye = controlMessage else {
+                        throw WireError.invalidValue("control message before handshake")
+                    }
+                } else {
+                    switch controlMessage {
+                    case .hello, .bye:
+                        break
+                    case .ping where activeIsUSB:
+                        break
+                    default:
+                        ClientLog.write("ignoring pre-pairing control message while awaiting user approval")
+                        return
+                    }
+                }
+            }
+            switch controlMessage {
             case .hello(let host):
                 guard peerHello == nil, pendingHostHello == nil, host.role == .host else {
                     throw WireError.invalidValue("unexpected hello")
@@ -857,16 +907,22 @@ final class ClientSession: @unchecked Sendable {
             case .fileStart(let transferID, let name, let totalBytes):
                 handleFileStart(transferID: transferID, name: name, totalBytes: totalBytes, on: current)
             case .fileChunk(let transferID, let offset, let data):
-                handleFileChunk(transferID: transferID, offset: offset, data: data)
+                handleFileChunk(transferID: transferID, offset: offset, data: data, on: current)
             case .fileEnd(let transferID, let cancelled):
                 handleFileEnd(transferID: transferID, cancelled: cancelled, on: current)
-            case .fileAck(_, let accepted, let message):
-                ui {
-                    $0.fileTransferStatus = accepted ? "Sent: \(message)" : "Transfer failed: \(message)"
-                    $0.fileTransferProgress = nil
-                }
-                if !accepted {
-                    showFileToast(kind: .error, title: "Transfer Failed", detail: message, progress: nil)
+            case .fileAck(let transferID, let accepted, let message):
+                if var outgoing = outgoingFile, outgoing.id == transferID {
+                    outgoing.ack = (accepted, message)
+                    outgoingFile = outgoing
+                    outgoing.sem.signal()
+                } else {
+                    ui {
+                        $0.fileTransferStatus = accepted ? "Sent: \(message)" : "Transfer failed: \(message)"
+                        $0.fileTransferProgress = nil
+                    }
+                    if !accepted {
+                        showFileToast(kind: .error, title: "Transfer Failed", detail: message, progress: nil)
+                    }
                 }
             case .pong, .requestKeyframe, .audioRoute, .videoActive, .decodeFailed, .panelSize, .sleepMac, .authResponse, .biometricPublicKey, .requestUnlock:
                 break
@@ -967,8 +1023,6 @@ final class ClientSession: @unchecked Sendable {
         ui {
             if $0.pendingUnlock?.requestID == pending.requestID {
                 $0.pendingUnlock = nil
-            $0.macLocked = false
-            $0.controlsButtonHidden = false
             }
         }
         Task.detached(priority: .userInitiated) { [weak self] in
@@ -1004,7 +1058,7 @@ final class ClientSession: @unchecked Sendable {
     /// Sends 1-tap "Unlock Mac" request while the Mac's Lock Screen is active.
     func requestRemoteUnlock() {
         queue.async { [self] in
-            guard let current = connection, trustedPeer != nil else { return }
+            guard let current = connection, trustedPeer != nil, peerHello != nil else { return }
             send(stream: .control, payload: SessionCodec.encode(.requestUnlock), on: current)
         }
     }
@@ -1016,7 +1070,7 @@ final class ClientSession: @unchecked Sendable {
         queue.async { [self] in
             guard hash != lastClipboardHash else { return }
             lastClipboardHash = hash
-            guard let current = connection, trustedPeer != nil else { return }
+            guard let current = connection, trustedPeer != nil, peerHello != nil else { return }
             send(stream: .control, payload: SessionCodec.encode(.clipboardText(text)), on: current)
         }
     }
@@ -1039,7 +1093,7 @@ final class ClientSession: @unchecked Sendable {
         let clamped = min(level, 100)
         queue.async { [self] in
             reportedBattery = (clamped, charging)
-            guard let current = connection, trustedPeer != nil else { return }
+            guard let current = connection, trustedPeer != nil, peerHello != nil else { return }
             send(stream: .control,
                  payload: SessionCodec.encode(.batteryStatus(level: clamped, charging: charging)),
                  on: current)
@@ -1086,12 +1140,14 @@ final class ClientSession: @unchecked Sendable {
 
             var transferID: UInt32 = 0
             var activeConn: NWConnection?
+            let ackSem = DispatchSemaphore(value: 0)
             self.queue.sync {
                 guard self.trustedPeer != nil, let conn = self.connection else { return }
                 transferID = self.nextFileTransferID
                 self.nextFileTransferID &+= 1
                 if self.nextFileTransferID == 0 { self.nextFileTransferID = 1 }
                 activeConn = conn
+                self.outgoingFile = OutgoingFileTransfer(id: transferID, sem: ackSem, ack: nil)
                 self.send(stream: .control,
                           payload: SessionCodec.encode(.fileStart(transferID: transferID, name: filename, totalBytes: size)),
                           on: conn)
@@ -1104,6 +1160,13 @@ final class ClientSession: @unchecked Sendable {
                 self.showFileToast(kind: .error, title: "Not Connected", detail: "Connect to your Mac first", progress: nil)
                 return
             }
+            defer {
+                self.queue.sync {
+                    if self.outgoingFile?.id == transferID {
+                        self.outgoingFile = nil
+                    }
+                }
+            }
             self.ui {
                 $0.fileTransferStatus = "Sending \(filename)…"
                 $0.fileTransferProgress = 0
@@ -1114,18 +1177,23 @@ final class ClientSession: @unchecked Sendable {
             var lastReportedPct = -1
             var disconnected = false
             var readFailed = false
+            var rejectedMessage: String?
             while offset < size {
                 // Backpressure: keep in-flight sends <= 8 so input, mic, camera, and video are never starved.
                 while true {
-                    let state: (alive: Bool, congested: Bool) = self.queue.sync {
-                        guard self.connection === conn, self.trustedPeer != nil else { return (false, false) }
-                        return (true, self.outstandingSends >= 8)
+                    let state: (alive: Bool, congested: Bool, rejected: String?) = self.queue.sync {
+                        if let out = self.outgoingFile, out.id == transferID, let ack = out.ack, !ack.accepted {
+                            return (true, false, ack.message)
+                        }
+                        guard self.connection === conn, self.trustedPeer != nil else { return (false, false, nil) }
+                        return (true, self.outstandingSends >= 8, nil)
                     }
+                    if let msg = state.rejected { rejectedMessage = msg; break }
                     if !state.alive { disconnected = true; break }
                     if !state.congested { break }
                     Thread.sleep(forTimeInterval: 0.004)
                 }
-                if disconnected { break }
+                if rejectedMessage != nil || disconnected { break }
 
                 let chunk: Data
                 do {
@@ -1137,14 +1205,18 @@ final class ClientSession: @unchecked Sendable {
                 if chunk.isEmpty { break }
                 let bytes = [UInt8](chunk)
                 let currentOffset = offset
-                let sent: Bool = self.queue.sync {
-                    guard self.connection === conn, self.trustedPeer != nil else { return false }
+                let sendStatus: (sent: Bool, rejected: String?) = self.queue.sync {
+                    if let out = self.outgoingFile, out.id == transferID, let ack = out.ack, !ack.accepted {
+                        return (false, ack.message)
+                    }
+                    guard self.connection === conn, self.trustedPeer != nil else { return (false, nil) }
                     self.send(stream: .control,
                               payload: SessionCodec.encode(.fileChunk(transferID: transferID, offset: currentOffset, data: bytes)),
                               on: conn)
-                    return true
+                    return (true, nil)
                 }
-                if !sent { disconnected = true; break }
+                if let msg = sendStatus.rejected { rejectedMessage = msg; break }
+                if !sendStatus.sent { disconnected = true; break }
                 offset += UInt64(bytes.count)
                 let fraction = min(1.0, Double(offset) / Double(size))
                 let pct = Int((fraction * 100).rounded())
@@ -1158,6 +1230,14 @@ final class ClientSession: @unchecked Sendable {
                 }
             }
 
+            if let msg = rejectedMessage {
+                self.ui {
+                    $0.fileTransferStatus = "Transfer failed: \(msg)"
+                    $0.fileTransferProgress = nil
+                }
+                self.showFileToast(kind: .error, title: "Transfer Failed", detail: msg, progress: nil)
+                return
+            }
             if disconnected || readFailed || offset != size {
                 if !disconnected {
                     self.queue.async {
@@ -1191,12 +1271,34 @@ final class ClientSession: @unchecked Sendable {
                 self.showFileToast(kind: .error, title: "Transfer Failed", detail: "Connection lost", progress: nil)
                 return
             }
-            self.ui {
-                $0.fileTransferStatus = "Sent \(filename)"
-                $0.fileTransferProgress = nil
+            // F2: wait for Mac confirmation before claiming the file was sent.
+            _ = ackSem.wait(timeout: .now() + 10)
+            let finalAck: (accepted: Bool, message: String)? = self.queue.sync {
+                guard let out = self.outgoingFile, out.id == transferID else { return nil }
+                return out.ack
             }
-            self.showFileToast(kind: .success, title: "Sent to Mac", detail: filename, progress: nil)
-            ClientLog.write("file transfer: sent \(filename) (\(size) bytes)")
+            if let finalAck {
+                if finalAck.accepted {
+                    self.ui {
+                        $0.fileTransferStatus = "Sent \(filename)"
+                        $0.fileTransferProgress = nil
+                    }
+                    self.showFileToast(kind: .success, title: "Sent to Mac", detail: filename, progress: nil)
+                    ClientLog.write("file transfer: sent \(filename) (\(size) bytes, confirmed)")
+                } else {
+                    self.ui {
+                        $0.fileTransferStatus = "Transfer failed: \(finalAck.message)"
+                        $0.fileTransferProgress = nil
+                    }
+                    self.showFileToast(kind: .error, title: "Transfer Failed", detail: finalAck.message, progress: nil)
+                }
+            } else {
+                self.ui {
+                    $0.fileTransferStatus = "Transfer unconfirmed"
+                    $0.fileTransferProgress = nil
+                }
+                self.showFileToast(kind: .error, title: "Transfer Failed", detail: "No confirmation from Mac", progress: nil)
+            }
         }
     }
 
@@ -1231,7 +1333,7 @@ final class ClientSession: @unchecked Sendable {
         showFileToast(kind: .progress, title: "Receiving from Mac…", detail: cleanName, progress: 0)
     }
 
-    private func handleFileChunk(transferID: UInt32, offset: UInt64, data: [UInt8]) {
+    private func handleFileChunk(transferID: UInt32, offset: UInt64, data: [UInt8], on current: NWConnection) {
         guard var transfer = incomingFile, transfer.id == transferID else { return }
         let nextTotal = transfer.receivedBytes + UInt64(data.count)
         guard offset == transfer.receivedBytes,
@@ -1240,6 +1342,9 @@ final class ClientSession: @unchecked Sendable {
             try? transfer.handle.close()
             try? FileManager.default.removeItem(at: transfer.url)
             incomingFile = nil
+            send(stream: .control,
+                 payload: SessionCodec.encode(.fileAck(transferID: transferID, accepted: false, message: "Out-of-order or oversized chunk")),
+                 on: current)
             ui {
                 $0.fileTransferStatus = "Transfer failed: out-of-order chunk"
                 $0.fileTransferProgress = nil
@@ -1268,6 +1373,9 @@ final class ClientSession: @unchecked Sendable {
             try? transfer.handle.close()
             try? FileManager.default.removeItem(at: transfer.url)
             incomingFile = nil
+            send(stream: .control,
+                 payload: SessionCodec.encode(.fileAck(transferID: transferID, accepted: false, message: "Write failed on iPad")),
+                 on: current)
             ui {
                 $0.fileTransferStatus = "Write failed: \(error.localizedDescription)"
                 $0.fileTransferProgress = nil

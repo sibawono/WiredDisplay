@@ -105,11 +105,15 @@ final class CursorEcho: @unchecked Sendable {
             guard let rep = NSBitmapImageRep(data: tiff),
                   let png = rep.representation(using: .png, properties: [:]),
                   png.count <= CursorImage.maxPNGBytes else { return }
+            let rawW = Float(size.width / display.width)
+            let rawH = Float(size.height / display.height)
+            let rawHotX = size.width > 0 ? Float(hot.x / size.width) : 0
+            let rawHotY = size.height > 0 ? Float(hot.y / size.height) : 0
             send(.cursorImage(CursorImage(png: [UInt8](png),
-                                          width: Float(size.width / display.width),
-                                          height: Float(size.height / display.height),
-                                          hotX: size.width > 0 ? Float(hot.x / size.width) : 0,
-                                          hotY: size.height > 0 ? Float(hot.y / size.height) : 0)))
+                                          width: max(0.001, min(0.5, rawW.isFinite ? rawW : 0.02)),
+                                          height: max(0.001, min(0.5, rawH.isFinite ? rawH : 0.02)),
+                                          hotX: max(0, min(1, rawHotX.isFinite ? rawHotX : 0)),
+                                          hotY: max(0, min(1, rawHotY.isFinite ? rawHotY : 0)))))
         }
     }
 }

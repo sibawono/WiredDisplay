@@ -37,7 +37,7 @@ final class InputInjector: @unchecked Sendable {
     private var lastPoint: CGPoint?
     private var lastDown: (time: TimeInterval, point: CGPoint, button: PointerButton, count: Int64)?
     private var scrollRemainder = CGPoint.zero
-    private var windowStart = Date()
+    private var windowStart: TimeInterval = ProcessInfo.processInfo.systemUptime
     private var eventsInWindow = 0
     private var warnedNoPermission = false
     static let maxMovesPerSecond = 500
@@ -49,6 +49,7 @@ final class InputInjector: @unchecked Sendable {
     /// Mac's own lock state cannot be toggled by a posted event, and a headless
     /// Mac has no keyboard to hold it, so every injected event carries it.
     private var capsLock = false
+    var isCapsLockOn: Bool { capsLock }
     private var repeatTimer: DispatchSourceTimer?
     private var repeatUsage: UInt16?
     private var keysSinceLog = 0
@@ -58,11 +59,13 @@ final class InputInjector: @unchecked Sendable {
     private var loggedPowerBlock = false
 
     init(displayID: CGDirectDisplayID, queue: DispatchQueue, isEnabled: @escaping @Sendable () -> Bool,
-         power: @escaping @Sendable () -> PowerState = { PowerState() }) {
+         power: @escaping @Sendable () -> PowerState = { PowerState() },
+         initialCapsLock: Bool = false) {
         self.displayID = displayID
         self.queue = queue
         self.isEnabled = isEnabled
         self.power = power
+        self.capsLock = initialCapsLock
     }
 
     deinit {
@@ -100,6 +103,11 @@ final class InputInjector: @unchecked Sendable {
         case .releaseAll: trace("received \(event)")
         }
         guard isEnabled() else {
+            // N1: keep local Caps Lock state in sync even while input is off so a
+            // display rebuild never restores a stale Caps Lock = true.
+            if case .key(let usage, let down) = event, usage == KeyMap.capsLockUsage {
+                capsLock = down
+            }
             if !loggedDisabled {
                 loggedDisabled = true
                 Log.info("INPUT dropped: input from the iPad is off (logged once until it is enabled again)")
@@ -115,6 +123,9 @@ final class InputInjector: @unchecked Sendable {
         // dismisses the screensaver, like nudging the Mac's own mouse.
         let state = power()
         if !state.allowsInput {
+            if case .key(let usage, let down) = event, usage == KeyMap.capsLockUsage {
+                capsLock = down
+            }
             if !loggedPowerBlock {
                 loggedPowerBlock = true
                 Log.info("INPUT limited: Mac \(state); only pointer moves pass until it is unlocked and awake")
@@ -600,8 +611,8 @@ final class InputInjector: @unchecked Sendable {
     }
 
     private func withinRateLimit() -> Bool {
-        let now = Date()
-        if now.timeIntervalSince(windowStart) >= 1 {
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - windowStart >= 1 {
             windowStart = now
             eventsInWindow = 0
         }

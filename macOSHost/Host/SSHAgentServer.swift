@@ -103,23 +103,35 @@ final class SSHAgentServer: @unchecked Sendable {
 
     // MARK: - Keychain Ed25519 Key
 
+    private enum KeyLoadResult {
+        case found(Curve25519.Signing.PrivateKey)
+        case notFound
+        case unavailable(OSStatus)
+    }
+
     @discardableResult
     private func ensureKeyExists() -> Data? {
         if let existing = stateLock.withLock({ $0.publicKeyRaw }) {
             return existing
         }
-        if let loaded = Self.loadPublicKeyRaw() {
-            stateLock.withLock { $0.publicKeyRaw = loaded }
-            return loaded
+        switch Self.loadPrivateKeyResult() {
+        case .found(let key):
+            let pub = key.publicKey.rawRepresentation
+            stateLock.withLock { $0.publicKeyRaw = pub }
+            return pub
+        case .unavailable(let status):
+            Log.warn("ssh-agent: Keychain read unavailable (OSStatus \(status)); refusing to overwrite existing SSH key")
+            return nil
+        case .notFound:
+            let key = Curve25519.Signing.PrivateKey()
+            var rawPriv = key.rawRepresentation
+            defer { rawPriv.resetBytes(in: 0..<rawPriv.count) }
+            guard Self.saveNewPrivateKeyRaw(rawPriv) else { return nil }
+            let pub = key.publicKey.rawRepresentation
+            stateLock.withLock { $0.publicKeyRaw = pub }
+            Log.info("ssh-agent: generated new Ed25519 key in Keychain")
+            return pub
         }
-        let key = Curve25519.Signing.PrivateKey()
-        var rawPriv = key.rawRepresentation
-        defer { rawPriv.resetBytes(in: 0..<rawPriv.count) }
-        guard Self.savePrivateKeyRaw(rawPriv) else { return nil }
-        let pub = key.publicKey.rawRepresentation
-        stateLock.withLock { $0.publicKeyRaw = pub }
-        Log.info("ssh-agent: generated new Ed25519 key in Keychain")
-        return pub
     }
 
     private static func baseKeychainQuery(dataProtection: Bool) -> [String: Any] {
@@ -134,14 +146,14 @@ final class SSHAgentServer: @unchecked Sendable {
         return q
     }
 
-    private static func savePrivateKeyRaw(_ raw: Data) -> Bool {
-        SecItemDelete(baseKeychainQuery(dataProtection: true) as CFDictionary)
+    /// Saves a brand-new SSH private key without ever calling `SecItemDelete` first,
+    /// so a transient Keychain error or locked Keychain can never destroy an existing key.
+    private static func saveNewPrivateKeyRaw(_ raw: Data) -> Bool {
         var dpAdd = baseKeychainQuery(dataProtection: true)
         dpAdd[kSecValueData as String] = raw
         dpAdd[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         var st = SecItemAdd(dpAdd as CFDictionary, nil)
         if st == errSecMissingEntitlement {
-            SecItemDelete(baseKeychainQuery(dataProtection: false) as CFDictionary)
             var legacyAdd = baseKeychainQuery(dataProtection: false)
             legacyAdd[kSecValueData as String] = raw
             legacyAdd[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
@@ -154,7 +166,7 @@ final class SSHAgentServer: @unchecked Sendable {
         return true
     }
 
-    private static func loadPrivateKey() -> Curve25519.Signing.PrivateKey? {
+    private static func loadPrivateKeyResult() -> KeyLoadResult {
         var dpQuery = baseKeychainQuery(dataProtection: true)
         dpQuery[kSecReturnData as String] = true
         dpQuery[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -166,10 +178,22 @@ final class SSHAgentServer: @unchecked Sendable {
             legacyQuery[kSecMatchLimit as String] = kSecMatchLimitOne
             st = SecItemCopyMatching(legacyQuery as CFDictionary, &ref)
         }
-        guard st == errSecSuccess,
-              var data = ref as? Data else { return nil }
+        if st == errSecItemNotFound {
+            return .notFound
+        }
+        guard st == errSecSuccess, var data = ref as? Data else {
+            return .unavailable(st)
+        }
         defer { data.resetBytes(in: 0..<data.count) }
-        return try? Curve25519.Signing.PrivateKey(rawRepresentation: data)
+        guard let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: data) else {
+            return .unavailable(errSecDecode)
+        }
+        return .found(key)
+    }
+
+    private static func loadPrivateKey() -> Curve25519.Signing.PrivateKey? {
+        if case .found(let key) = loadPrivateKeyResult() { return key }
+        return nil
     }
 
     private static func loadPublicKeyRaw() -> Data? {

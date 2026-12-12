@@ -67,38 +67,105 @@ rule_index() {
     return 1
 }
 
+SCREENSAVER_STILL_REF=0
+ADMIN_STILL_REF=0
+
 # TMP_DIR was already initialized at the top for TCC-safe PAM rollback.
-if security authorizationdb read system.login.screensaver > "${TMP_DIR}/ss.plist" 2>/dev/null; then
+SS_READ_ERR="${TMP_DIR}/ss.read.err"
+if security authorizationdb read system.login.screensaver > "${TMP_DIR}/ss.plist" 2>"${SS_READ_ERR}"; then
     if rule_index "${TMP_DIR}/ss.plist" "${AUTH_RULE_NAME}" >/dev/null; then
         cp "${TMP_DIR}/ss.plist" "${TMP_DIR}/ss_clean.plist"
         while IDX=$(rule_index "${TMP_DIR}/ss_clean.plist" "${AUTH_RULE_NAME}"); do
             "${PB}" -c "Delete :rule:${IDX}" "${TMP_DIR}/ss_clean.plist"
         done
-        security authorizationdb write system.login.screensaver < "${TMP_DIR}/ss_clean.plist" 2>/dev/null
-        echo "Removed ${AUTH_RULE_NAME} from system.login.screensaver"
+        if security authorizationdb write system.login.screensaver < "${TMP_DIR}/ss_clean.plist" 2>/dev/null; then
+            echo "Removed ${AUTH_RULE_NAME} from system.login.screensaver"
+        else
+            SCREENSAVER_STILL_REF=1
+            echo "error: macOS refused updating system.login.screensaver; keeping ${AUTH_RULE_NAME} and WiredDisplayAuth.bundle so Lock Screen stays intact." >&2
+        fi
     fi
+elif ! grep -qiE "not found|-60005|unknown right" "${SS_READ_ERR}" 2>/dev/null; then
+    SCREENSAVER_STILL_REF=1
+    echo "error: could not read system.login.screensaver; keeping ${AUTH_RULE_NAME} and WiredDisplayAuth.bundle intact." >&2
 fi
-security authorizationdb remove "${AUTH_RULE_NAME}" 2>/dev/null || true
+if [[ "${SCREENSAVER_STILL_REF}" -eq 0 ]]; then
+    security authorizationdb remove "${AUTH_RULE_NAME}" 2>/dev/null || true
+fi
 
 for right in "${ADMIN_RIGHTS[@]}"; do
     ORIG_SUBRULE="dev.wireddisplay.auth.orig.${right}"
+    CUR_PLIST="${TMP_DIR}/${right}.cur.plist"
     RESTORE_PLIST="${TMP_DIR}/${right}.restore.plist"
-    if security authorizationdb read "${ORIG_SUBRULE}" > "${RESTORE_PLIST}" 2>/dev/null; then
-        security authorizationdb write "${right}" < "${RESTORE_PLIST}" 2>/dev/null
+
+    # Skip rights that genuinely do not exist on this macOS version, or are not wrapped by WiredDisplay.
+    # If reading fails for any other reason, conservatively preserve the plugin/rule (D6).
+    READ_ERR="${TMP_DIR}/${right}.read.err"
+    if ! security authorizationdb read "${right}" > "${CUR_PLIST}" 2>"${READ_ERR}"; then
+        if grep -qiE "not found|-60005|unknown right" "${READ_ERR}" 2>/dev/null; then
+            security authorizationdb remove "${ORIG_SUBRULE}" 2>/dev/null || true
+            continue
+        fi
+        ADMIN_STILL_REF=1
+        echo "error: could not read ${right}; keeping ${ADMIN_RULE_NAME} and WiredDisplayAuth.bundle intact." >&2
+        continue
+    fi
+    if ! rule_index "${CUR_PLIST}" "${ADMIN_RULE_NAME}" >/dev/null; then
         security authorizationdb remove "${ORIG_SUBRULE}" 2>/dev/null || true
-        echo "Restored ${right}"
+        continue
+    fi
+
+    if security authorizationdb read "${ORIG_SUBRULE}" > "${RESTORE_PLIST}" 2>/dev/null; then
+        if security authorizationdb write "${right}" < "${RESTORE_PLIST}" 2>/dev/null; then
+            security authorizationdb remove "${ORIG_SUBRULE}" 2>/dev/null || true
+            echo "Restored ${right}"
+        else
+            ADMIN_STILL_REF=1
+            echo "error: macOS refused restoring ${right}; keeping ${ADMIN_RULE_NAME} and ${ORIG_SUBRULE} intact." >&2
+        fi
     elif [[ -f "${AUTHDB_BACKUP_DIR}/${right}.plist" ]]; then
-        security authorizationdb write "${right}" < "${AUTHDB_BACKUP_DIR}/${right}.plist" 2>/dev/null
-        echo "Restored ${right} from backup"
+        if security authorizationdb write "${right}" < "${AUTHDB_BACKUP_DIR}/${right}.plist" 2>/dev/null; then
+            echo "Restored ${right} from backup"
+        else
+            ADMIN_STILL_REF=1
+            echo "error: macOS refused restoring ${right} from backup; keeping ${ADMIN_RULE_NAME} intact." >&2
+        fi
+    else
+        ADMIN_STILL_REF=1
+        echo "error: ${right} still references ${ADMIN_RULE_NAME} and no original backup was found; keeping plugin intact." >&2
     fi
 done
-security authorizationdb remove "${ADMIN_RULE_NAME}" 2>/dev/null || true
-rm -rf "${AUTH_BUNDLE_DIR}"
 
-rm -f "${PAM_SO}" "${OLD_PAM_SO}"
-rm -rf "${INSTALL_DIR}/pam_keys"
-if [[ "${PAM_TCC_DENIED}" -eq 1 ]]; then
-    echo "Removed ${PAM_SO}, ${AUTH_BUNDLE_DIR}, and enrolled PAM keys (note: macOS TCC blocked editing /etc/pam.d; remove the pam_wireddisplay.so line after granting permission)." >&2
+if [[ "${ADMIN_STILL_REF}" -eq 0 ]]; then
+    security authorizationdb remove "${ADMIN_RULE_NAME}" 2>/dev/null || true
+fi
+
+if [[ "${SCREENSAVER_STILL_REF}" -eq 0 && "${ADMIN_STILL_REF}" -eq 0 ]]; then
+    rm -rf "${AUTH_BUNDLE_DIR}"
+else
+    echo "warning: preserved ${AUTH_BUNDLE_DIR} because at least one macOS authorization rule still references it." >&2
+fi
+
+# Never delete pam_wireddisplay.so or pam_keys if any /etc/pam.d file still references it
+# (otherwise sudo fails with a fatal PAM system error before asking for a password).
+PAM_STILL_REF=0
+for pam_file in /etc/pam.d/sudo_local /etc/pam.d/screensaver; do
+    if [[ -f "${pam_file}" ]] && grep -Fq "pam_wireddisplay.so" "${pam_file}" 2>/dev/null; then
+        PAM_STILL_REF=1
+    fi
+done
+
+if [[ "${PAM_TCC_DENIED}" -eq 0 && "${PAM_STILL_REF}" -eq 0 ]]; then
+    rm -f "${PAM_SO}" "${OLD_PAM_SO}"
+    rm -rf "${INSTALL_DIR}/pam_keys"
+else
+    echo "error: /etc/pam.d still references pam_wireddisplay.so (macOS TCC blocked editing it); preserving ${PAM_SO} and enrolled keys so sudo continues to work." >&2
+    echo "Grant Full Disk Access to Terminal in System Settings > Privacy & Security, then run Uninstall again." >&2
+fi
+
+if [[ "${PAM_TCC_DENIED}" -eq 1 || "${PAM_STILL_REF}" -eq 1 || "${SCREENSAVER_STILL_REF}" -eq 1 || "${ADMIN_STILL_REF}" -eq 1 ]]; then
+    echo "Uninstall incomplete: preserved referenced PAM/authorization components so sudo and Lock Screen stay safe." >&2
+    exit 1
 else
     echo "Removed ${PAM_SO}, ${AUTH_BUNDLE_DIR}, and enrolled PAM keys."
 fi

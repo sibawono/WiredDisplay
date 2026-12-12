@@ -4268,3 +4268,115 @@ The jump (warp 0.64) also came before the icon had collapsed (0.78), so the inwa
 - Added unit tests for `isAllowedDownloadURL` and `parseTeamIdentifier` in `UpdateCheckTests`.
 
 **VERIFICATION:** `swift build --product WiredDisplayHost` (0 errors, 0 warnings) and `swift test` (all suites passing, 0 failures).
+
+## CHANGE ID: P1-258 — Security hardening & audit follow-up across Host, iPad Client, Updater, Keychain, and PAM scripts
+
+**OBJECTIVE:** Harden pairing boundaries, Wi-Fi handshake timeouts, PAM install/uninstall safety, Keychain read-error handling, in-app updater recovery, and file transfer bounds based on the post-0.5.17 security audits.
+
+**FILES CHANGED:** `iPadOSClient/WiredDisplayClient/Sources/ClientSession.swift`, `iPadOSClient/WiredDisplayClient/Sources/ClientUI.swift`, `macOSHost/Host/HostController.swift`, `macOSHost/Host/UpdateChecker.swift`, `macOSHost/Host/SSHAgentServer.swift`, `macOSHost/Host/LocalAuthAutofill.swift`, `MacVirtualDevices/CameraExtension/WiredDisplayCameraExtension.swift`, `Shared/Session/TrustStore.swift`, `Shared/Session/FileTransferSupport.swift`, `Tests/Unit/WDSessionTests/SecureChannelTests.swift`, `scripts/install-pam.sh`, `scripts/uninstall-pam.sh`, `scripts/build-dmg.sh`.
+
+**IMPLEMENTATION SUMMARY:**
+- `ClientSession.swift` & `HostController.swift` (R1, R2): enforce a 6-second hard handshake deadline (`connectedUptime`) and reject pre-handshake control frames (`pendingPeer == nil`); once USB-C pairing prompt is open (`pendingPeer != nil`), silently drop and log non-handshake control messages (clipboard, file transfer, auth challenges, volume) without tearing down the pairing prompt; gate host `.volume` keepalive and client `batteryStatus`/`clipboardText`/`requestUnlock` on `peerHello != nil`; enforce `totalBytes <= FileTransferSupport.maxFileBytes` on host `.fileStart`.
+- `TrustStore.swift` & `SSHAgentServer.swift` (O1, O3): distinguish `errSecItemNotFound` from transient/locked Keychain read errors (`readStrict` / `KeyLoadResult`) so a locked or unavailable Keychain never deletes an existing SSH key or overwrites device identity / paired peers.
+- `UpdateChecker.swift` (O2, O4): add `trap` in `apply-update.sh` to always relaunch `$TARGET` even if swap fails and rolls back (protecting headless Macs); treat `URLError.cancelled` as user cancel; add `Identifier=` check inside non-admin `rootCmd`, reject symlinked `WiredDisplayHost.app` in DMG via `lstat`, and cap DMG download at 150 MB.
+- `WiredDisplayCameraExtension.swift` (R4/D2): verified live that inside Apple's `_cmiodalassistants` (UID 262) sandbox, `client.signingID` is `nil` for our host and cross-UID `SecCodeCopyGuestWithAttributes` fails with `EPERM (100001)`; restored `authorizedToStartStream` to `return true` (same as 0.5.16) and accepted R4 as a platform sandbox limitation.
+- `LocalAuthAutofill.swift` & `FileTransferSupport.swift`: re-check `!Self.isScreenLocked()` inside the `Use Password...` polling loop; add `O_NOFOLLOW | O_CLOEXEC` to `open()`.
+- `scripts/install-pam.sh`, `ClientUI.swift` & `scripts/uninstall-pam.sh` (R3, R5): stage candidate iPad biometric key into a root-owned `0600` file, validate 65-byte raw P-256 length, display a matching 16-hex-char (64-bit) fingerprint on both Mac and iPad, and require interactive `[y/N]` confirmation; in `uninstall-pam.sh`, skip unwrapped rights and preserve `WiredDisplayAuth.bundle` + referenced rules (exiting non-zero) if macOS refuses restoring any referenced authorizationdb right.
+- `scripts/build-dmg.sh` (L7): replace stale Android APK section in the DMG guide with the TestFlight iPad instructions.
+
+**VERIFICATION:** `swift build --product WiredDisplayHost`, `swift test` (all suites passing, including new `TrustStore` strict-read tests), `scripts/build-camera-extension.sh`, `xcodebuild` iOS client (`BUILD SUCCEEDED`), and `bash -n scripts/install-pam.sh scripts/uninstall-pam.sh`.
+
+
+## CHANGE ID: P1-259 — Second-pass audit fixes (PAM TCC safety, file-transfer backpressure, cursor bounds, iPad mic resume, encoder lock)
+
+**OBJECTIVE:** Address all verified findings (T1, T2, T8, F1, I2, M1, V1) from the second external audit pass on 0.5.18.
+
+**FILES CHANGED:** `scripts/uninstall-pam.sh`, `scripts/install-pam.sh`, `macOSHost/Host/HostController.swift`, `macOSHost/Host/CursorEcho.swift`, `iPadOSClient/WiredDisplayClient/Sources/ClientApp.swift`, `macOSHost/Host/VideoEncoder.swift`, `docs/CHANGELOG.md`.
+
+**IMPLEMENTATION SUMMARY:**
+- `scripts/uninstall-pam.sh` (T1, T8): preserve `pam_wireddisplay.so` and `pam_keys` if macOS TCC blocks editing `/etc/pam.d/*` or any entry in `/etc/pam.d/{sudo_local,screensaver}` still references `pam_wireddisplay.so` (exiting 1 with Full Disk Access guidance); treat `system.login.screensaver` read failures as non-fatal errors that preserve referenced rules instead of aborting silently.
+- `scripts/install-pam.sh` (T1, T2): verify `/usr`, `/usr/local`, `/usr/local/lib`, and `/usr/local/lib/pam` are owned by `root` and not group/world-writable before installing `pam_wireddisplay.so`; defer removing legacy `${OLD_PAM_SO}` until after `/etc/pam.d/{sudo_local,screensaver}` no longer references it.
+- `macOSHost/Host/HostController.swift` (F1): apply video-queue backpressure (`queuedVideoFrames > 0`, up to 25 × 8 ms) before sending each 48 KB `.fileChunk` so file transfers over slow Wi-Fi do not starve live video.
+- `macOSHost/Host/CursorEcho.swift` (I2): clamp `width`/`height` to `0.001...0.5` and `hotX`/`hotY` to `0...1` (with `isFinite` checks) to match `Messages.swift` decoder bounds and prevent custom cursors from disconnecting the session.
+- `iPadOSClient/WiredDisplayClient/Sources/ClientApp.swift` (M1): gate microphone auto-resume on `!inBackground` in `macSessionChanged(true)`, resume microphone on foreground `activate()` when `wantedAudio.microphone && macConnected && !audio.microphoneOn`, and pass `app.wantedMicrophone` in the Speaker toggle so mic intent survives disconnects.
+- `macOSHost/Host/VideoEncoder.swift` (V1): clear `pendingEncode = nil` inside `encodeHandoffLock.withLock` rather than `stateLock`.
+
+**VERIFICATION:** `bash -n scripts/install-pam.sh scripts/uninstall-pam.sh`, `swift build --product WiredDisplayHost`, `swift test` (all suites passing, 0 failures), and `xcodebuild` `WiredDisplayClient` (`BUILD SUCCEEDED`).
+
+
+## CHANGE ID: P1-260 — Third-pass audit fixes (background video resume H1, dynamic mirror target H2, static-screen file backpressure F1b, two-way file ACK F2, build 32)
+
+**OBJECTIVE:** Fix all verified findings from the third external audit pass (`H1`, `H2`, `F1b`, `F2`, `I1`, `I2` iPad side, `T2` messaging) and bump host + iPad build number to 32.
+
+**FILES CHANGED:** `macOSHost/Host/HostController.swift`, `macOSHost/Host/InputInjector.swift`, `Shared/Session/SendScheduler.swift`, `Shared/Transport/TransportMode.swift`, `Shared/Transport/FramedSocket.swift`, `Shared/Transport/NWFramedConnection.swift`, `iPadOSClient/WiredDisplayClient/Sources/ClientSession.swift`, `iPadOSClient/WiredDisplayClient/WiredDisplayClient.xcodeproj/project.pbxproj`, `scripts/build-host-app.sh`, `scripts/install-pam.sh`, `docs/CHANGELOG.md`.
+
+**IMPLEMENTATION SUMMARY:**
+- `HostController.swift` (H1): track `videoWanted` per session and read `(videoWanted, peerHello)` immediately before `startVideo` so backgrounded iPads enter `.audioOnly` without creating a virtual display and pre-start `.panelSize` updates are preserved; when `.videoActive(true)` arrives while video is already running, resend `.streamConfig` and request a keyframe so the iPad never stalls on "Connecting".
+- `HostController.swift` (H2): add `refreshCaptureTarget(_:)` to recompute `CGDisplayPrimaryDisplay` before every capture (`startEncoding` and `followDisplayMode`), updating `pipeline.captureID`, `InputInjector`, and `CursorEcho` whenever macOS mirroring changes.
+- `SendScheduler.swift`, `TransportMode.swift`, `FramedSocket.swift`, `NWFramedConnection.swift`, `HostController.swift` (F1b): expose `queuedControlFrames` and pause outgoing `.fileChunk` sends whenever `queuedControlFrames >= 8` (in addition to `queuedVideoFrames > 0`) so slow Wi-Fi transfers on static screens never saturate the control queue or delay keepalive pings.
+- `HostController.swift`, `ClientSession.swift` (F2): always emit `.fileAck(accepted: false, ...)` on receiver chunk/write failure, abort outgoing transfers immediately upon rejection, and wait for `.fileAck(accepted: true)` confirmation before reporting "Sent".
+- `InputInjector.swift` (I1): use monotonic `ProcessInfo.processInfo.systemUptime` instead of `Date()` for move rate limiting.
+- `ClientSession.swift` (I2): ignore invalid `.cursorImage` payloads from older hosts without tearing down the session.
+- `scripts/install-pam.sh` (T2): refine error guidance to avoid advising a blind `chown` on `/usr/local/lib` on Intel Homebrew Macs.
+- `scripts/build-host-app.sh`, `project.pbxproj`: bump build number from `31` to `32`.
+
+**VERIFICATION:** `bash -n scripts/install-pam.sh scripts/uninstall-pam.sh scripts/build-host-app.sh`, `swift build --product WiredDisplayHost`, `swift test` (0 failures), `xcodebuild` `WiredDisplayClient` (`BUILD SUCCEEDED`), and live install/run of `/Applications/WiredDisplayHost.app` (`0.5.18` build `32`, verified streaming 60 fps + audio + 30 fps camera in host log).
+
+
+## CHANGE ID: P1-261 — Fourth-pass audit fixes (4-finger tap reliability K1, J1–J4 mirroring/background/Caps Lock fixes, M1 speaker intent, build 33)
+
+**OBJECTIVE:** Fix the high-priority 4-finger emergency gesture bug (`K1`) and P1-260 follow-up items (`J1`, `J2`, `J3`, `J4`, `M1` speaker intent), and bump build number to `33`.
+
+**FILES CHANGED:** `iPadOSClient/WiredDisplayClient/Sources/VideoView.swift`, `iPadOSClient/WiredDisplayClient/Sources/ClientApp.swift`, `macOSHost/Host/HostController.swift`, `macOSHost/Host/InputInjector.swift`, `scripts/build-host-app.sh`, `iPadOSClient/WiredDisplayClient/WiredDisplayClient.xcodeproj/project.pbxproj`, `docs/CHANGELOG.md`.
+
+**IMPLEMENTATION SUMMARY:**
+- `VideoView.swift` (K1): allow `fourFingerTapRecognizer` to run simultaneously with other recognizers so staggered finger landings are not failed early by `ThreeFingerRecognizer`; track `activeDirectTouches` and live direct touches in `event?.allTouches` (`multiTouchSuppressed`) so once >1 finger is down, single-finger `TouchInterpreter` is cancelled and suppressed until all fingers lift (preventing accidental clicks/scrolls on the Mac); log 4-finger tap recognition.
+- `HostController.swift` (J1, J2, J3, J4): only persist `rememberSpace` when `captureID == display.displayID`; populate `iPadName` and `iPadModel` on `sessionStatus` as soon as `sessionIdentity` resolves (before `.audioOnly` vs `startVideo`); route `followDisplayMode` capture resize failures into `recoverCapture(attempt: 0, socket: socket)` instead of immediately closing the session; carry `capsLock` state over when `refreshCaptureTarget` recreates `InputInjector`.
+- `InputInjector.swift` (J4): expose `isCapsLockOn` and `initialCapsLock` initializer parameter.
+- `ClientApp.swift` (M1): pass `wantedAudio.speaker` instead of `audio.speakerOn` when resuming the microphone in `activate()`.
+- `scripts/build-host-app.sh`, `project.pbxproj`: bump build number from `32` to `33`.
+
+**VERIFICATION:** `swift build --product WiredDisplayHost`, `swift test` (0 failures), `xcodebuild` `WiredDisplayClient` (`BUILD SUCCEEDED`), and `/Applications/WiredDisplayHost.app` installed and running build `33`.
+
+
+## CHANGE ID: P1-262 — Final audit cleanup (K2–K7, J4/N1 Caps Lock sync, M1 speaker intent, N2 release docs, SideStore retirement, build 34)
+
+**OBJECTIVE:** Close all remaining items from the 22:05 and 22:35 audit passes (`K2`, `K3`, `K4`, `K5`, `K6`, `K7`, `J4` full-rebuild Caps Lock, `M1` speaker intent, `N1`, `N2`), retire SideStore/IPA artifacts (`D-046`), and bump build number to `34`.
+
+**FILES CHANGED:** `iPadOSClient/WiredDisplayClient/Sources/VideoView.swift`, `iPadOSClient/WiredDisplayClient/Sources/ClientApp.swift`, `macOSHost/Host/HostController.swift`, `macOSHost/Host/InputInjector.swift`, `macOSHost/Host/main.swift`, `scripts/install-ipad-app.sh`, `scripts/build-host-app.sh`, `scripts/build-dmg.sh`, `scripts/dmg/make-background.py`, `iPadOSClient/WiredDisplayClient/WiredDisplayClient.xcodeproj/project.pbxproj`, `AGENTS.md`, `docs/DECISIONS.md`, `docs/CHANGELOG.md`, and removed obsolete SideStore/IPA files (`.github/workflows/{source-json,sidestore}.yml`, `scripts/{generate-source-json.py,sidestore-publish.sh,build-ipa.sh}`, `docs/SIDESTORE.md`, `docs/share/SIDESTORE-LISTING.txt`, `docs/share/sidestore/`).
+
+**IMPLEMENTATION SUMMARY:**
+- `VideoView.swift` (K2, K3): cancel single-finger `TouchInterpreter` on multi-touch only while `.pending` (preserving active drags/scrolls when another finger brushes the screen); clear `multiTouchSuppressed` in `touchesBegan` when `liveDirectCount <= 1` so the next single-finger gesture after a 4-finger gesture is never dropped.
+- `HostController.swift`, `main.swift` (K4): abort the pairing `NSAlert` immediately if the iPad disconnects by dispatching `abortPairingModalNotification` via `CFRunLoopPerformBlock` on `RunLoop.Mode.modalPanel` + `CFRunLoopWakeUp`, and never persist a peer to `TrustStore` if `socket.isClosed`.
+- `HostController.swift`, `InputInjector.swift` (J4, N1): preserve `sessionCapsLock` across full display rebuilds within the same session and keep `InputInjector.capsLock` updated when Caps Lock events arrive while input is disabled or the Mac is locked (without posting keystrokes).
+- `ClientApp.swift` (M1): pass `wantedAudio.speaker` in `macSessionChanged`.
+- `scripts/install-ipad-app.sh` (K6, K7): default `BUNDLE_PREFIX=app.wireddisplay` and read `TEAM_ID` from `docs/evidence/profiles/WiredDisplayHost.provisionprofile` so Release installs overwrite `app.wireddisplay.client` cleanly.
+- `scripts/build-dmg.sh`, `scripts/dmg/make-background.py`, `AGENTS.md`, `docs/DECISIONS.md` (N2, D-046, D-047): retire SideStore/IPA/SignRelay workflows and copy, align DMG signing/notarization docs, and adjust DMG README Gatekeeper text when `NOTARY_PROFILE` is unset.
+- `scripts/build-host-app.sh`, `project.pbxproj` (K5): revert accidental Xcode `DEVELOPMENT_TEAM` diff and bump build number to `34`.
+
+**VERIFICATION:** `bash -n scripts/install-ipad-app.sh scripts/build-host-app.sh scripts/build-dmg.sh`, `swift build --product WiredDisplayHost`, `swift test` (282 tests, 0 failures), Release iPad install (`app.wireddisplay.client` build `34`), and `/Applications/WiredDisplayHost.app` build `34` rebuilt and relaunched.
+
+## CHANGE ID: P1-263 — Three-agent team section in AGENTS.md
+
+**OBJECTIVE:** Let Codex (`pm`), Antigravity (`lead`) and Claude (`auditor`) work together with one shared set of rules.
+
+**FILES CHANGED:** `AGENTS.md`, `docs/CHANGELOG.md`. The rules and task files stay local in `docs/evidence/team`, which is never published.
+
+**TESTS:** no product code changed, so no build or unit tests were run. Test messages were sent in all six directions between the three agents. Claude and Codex receive notices automatically; Antigravity read its messages when the owner activated it. Not tested: Antigravity checking its inbox by itself during work.
+
+**ROLLBACK/RECOVERY:** remove the "Three-agent team" section.
+
+**STATUS:** PARTIALLY VERIFIED.
+
+## CHANGE ID: P1-264 — Update current source version in AGENTS.md State section
+
+**OBJECTIVE:** Update the `State` section of `AGENTS.md` from v0.5.9 (build 20) to the current source version v0.5.18 (build 34) (task T-001).
+
+**FILES CHANGED:** `AGENTS.md`, `docs/CHANGELOG.md`.
+
+**IMPLEMENTATION SUMMARY:**
+- Updated the `State` heading date in `AGENTS.md` to `2026-12-12`.
+- Updated the current source version statement to v0.5.18 (build 34) (verified against `scripts/build-host-app.sh` and `iPadOSClient/WiredDisplayClient/WiredDisplayClient.xcodeproj/project.pbxproj`), clarified that v0.5.18 is not yet published, and noted that each publication copies local `main` minus `docs/evidence`.
+- Recorded v0.5.17 (build 29, tag `v0.5.17`) as the latest public release, pointed to `docs/CHANGELOG.md` for 0.5.10–0.5.18 changes, and kept 0.5.9 (build 20) and older entries as historical notes.
+
+**VERIFICATION:** Verified `CFBundleShortVersionString`/`CFBundleVersion` (`0.5.18` / `34`) in `scripts/build-host-app.sh`, `MARKETING_VERSION`/`CURRENT_PROJECT_VERSION` (`0.5.18` / `34`) in `iPadOSClient/WiredDisplayClient/WiredDisplayClient.xcodeproj/project.pbxproj`, and `github/main:scripts/build-host-app.sh` (`0.5.17` / `29`), and reviewed `git diff`. No product code changed, so `swift build` and `swift test` were not run.

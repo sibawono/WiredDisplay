@@ -166,6 +166,11 @@ final class VideoView: UIView, UIPointerInteractionDelegate, UIGestureRecognizer
     /// The one direct touch the interpreter follows; other fingers belong to
     /// the multi-finger recognizers.
     private var primaryTouch: UITouch?
+    /// Active non-pencil direct finger touches; once >1 finger is down, single-finger
+    /// interpretation stays suppressed until all fingers lift (K1).
+    private var activeDirectTouches: Set<UITouch> = []
+    private var multiTouchSuppressed = false
+    private weak var fourFingerTapRecognizer: UITapGestureRecognizer?
     private var transformTracker = TransformTracker()
     private var lastEdit: (gesture: EditGesture, time: TimeInterval)?
     private var longPress: DispatchWorkItem?
@@ -253,6 +258,7 @@ final class VideoView: UIView, UIPointerInteractionDelegate, UIGestureRecognizer
         fourFingerTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         fourFingerTap.delegate = self
         addGestureRecognizer(fourFingerTap)
+        fourFingerTapRecognizer = fourFingerTap
         addInteraction(UIPointerInteraction(delegate: self))
         let pencilInteraction = UIPencilInteraction()
         pencilInteraction.delegate = self
@@ -309,9 +315,14 @@ final class VideoView: UIView, UIPointerInteractionDelegate, UIGestureRecognizer
     }
 
     /// Scroll, pinch and rotate run together, as on a Mac trackpad.
+    /// Four-finger tap runs simultaneously with other recognizers so staggered finger landings
+    /// are never failed early by ThreeFingerRecognizer or pan/pinch (K1).
     nonisolated func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                        shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         MainActor.assumeIsolated {
+            if gestureRecognizer === fourFingerTapRecognizer || other === fourFingerTapRecognizer {
+                return true
+            }
             func isTransform(_ recognizer: UIGestureRecognizer) -> Bool {
                 recognizer is UIPinchGestureRecognizer || recognizer is UIRotationGestureRecognizer
             }
@@ -332,6 +343,7 @@ final class VideoView: UIView, UIPointerInteractionDelegate, UIGestureRecognizer
 
     @objc private func fourFingerTapped(_ recognizer: UITapGestureRecognizer) {
         guard recognizer.state == .ended else { return }
+        ClientLog.write("gesture: four-finger tap recognized")
         onFourFingerTap?()
     }
 
@@ -572,8 +584,29 @@ final class VideoView: UIView, UIPointerInteractionDelegate, UIGestureRecognizer
             }
             // Palm rejection: ignore resting-hand touches while Pencil is active.
             if pencilTouch != nil || now < palmRejectUntil { continue }
-            // Only the first finger drives the interpreter.
-            guard primaryTouch == nil else { continue }
+            activeDirectTouches.insert(touch)
+            let liveDirectCount = event?.allTouches?.filter {
+                $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled
+            }.count ?? activeDirectTouches.count
+            // K3: if all earlier multi-touch fingers have already lifted (even after a recognizer
+            // cancelled them without calling touchesEnded), clear suppression for this fresh touch.
+            if activeDirectTouches.count <= 1 && liveDirectCount <= 1 {
+                multiTouchSuppressed = false
+            }
+            // Once more than one finger is on screen (including touches already claimed by a
+            // gesture recognizer), suppress new single-finger starts until all fingers lift (K1).
+            // Only cancel an existing touch while still `.pending` so an active drag or scroll
+            // is not dropped if a second finger/palm brushes the glass (K2).
+            if activeDirectTouches.count > 1 || liveDirectCount > 1 {
+                multiTouchSuppressed = true
+                if primaryTouch != nil, case .pending = interpreter.state {
+                    primaryTouch = nil
+                    cancelLongPress()
+                    emit(interpreter.cancelled())
+                }
+                continue
+            }
+            guard !multiTouchSuppressed, primaryTouch == nil else { continue }
             primaryTouch = touch
             let point = touch.location(in: self)
             emit(interpreter.began(viewPoint: point, normalized: normalized(point), time: touch.timestamp))
@@ -611,6 +644,11 @@ final class VideoView: UIView, UIPointerInteractionDelegate, UIGestureRecognizer
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         endPencilIfNeeded(touches)
         endPointerPresses(touches)
+        activeDirectTouches.subtract(touches)
+        let remainingDirect = event?.allTouches?.contains {
+            $0.type == .direct && !touches.contains($0) && $0.phase != .ended && $0.phase != .cancelled
+        } ?? false
+        if activeDirectTouches.isEmpty && !remainingDirect { multiTouchSuppressed = false }
         guard let primary = primaryTouch, touches.contains(primary) else { return }
         primaryTouch = nil
         cancelLongPress()
@@ -622,6 +660,11 @@ final class VideoView: UIView, UIPointerInteractionDelegate, UIGestureRecognizer
         // A recognizer (two or more fingers) took over, or the system did.
         endPencilIfNeeded(touches)
         endPointerPresses(touches)
+        activeDirectTouches.subtract(touches)
+        let remainingDirect = event?.allTouches?.contains {
+            $0.type == .direct && !touches.contains($0) && $0.phase != .ended && $0.phase != .cancelled
+        } ?? false
+        if activeDirectTouches.isEmpty && !remainingDirect { multiTouchSuppressed = false }
         guard let primary = primaryTouch, touches.contains(primary) else { return }
         primaryTouch = nil
         cancelLongPress()
@@ -693,6 +736,8 @@ final class VideoView: UIView, UIPointerInteractionDelegate, UIGestureRecognizer
         emit(capsLock.reset()) // off on both sides; a new host session starts off
         cancelLongPress()
         primaryTouch = nil
+        activeDirectTouches.removeAll()
+        multiTouchSuppressed = false
         emit(interpreter.cancelled())
     }
 

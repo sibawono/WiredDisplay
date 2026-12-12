@@ -1389,6 +1389,7 @@ struct ControlsContent: View {
     @State private var confirmForget = false
     @State private var confirmSleep = false
     @State private var confirmRemoveBiometric = false
+    @State private var confirmReenrollBiometric = false
     @State private var showGestures = false
     @State private var showShortcuts = false
     @State private var showFileImporter = false
@@ -1991,22 +1992,29 @@ struct ControlsContent: View {
         return Group {
             card("Mac \(bioKind.label) Auth") {
                 if let fp = biometricFingerprint {
-                    InfoRow(symbol: bioKind.symbol, title: "\(bioKind.label) enrolled", value: String(fp.prefix(8)))
+                    InfoRow(symbol: bioKind.symbol, title: "\(bioKind.label) enrolled", value: String(fp.prefix(16)))
                     Text("Approve sudo or Mac Lock Screen using \(bioKind.label). Open Settings › Biometrics & Security on your Mac and click Install… or Reinstall… to link this key.")
                         .font(.caption).foregroundStyle(Brand.secondaryText)
                     Divider().overlay(panelDivider)
                     HStack(spacing: 12) {
-                        Button("Re-enroll Key") {
-                            do {
-                                let pub = try BiometricAuthKey.enroll()
-                                biometricFingerprint = BiometricAuthKey.fingerprint(of: pub)
-                                biometricError = nil
-                                onBiometricKeyChanged(pub)
-                            } catch {
-                                biometricError = error.localizedDescription
-                            }
+                        Button("Re-enroll Key…") {
+                            confirmReenrollBiometric = true
                         }
                         .font(.subheadline)
+                        .confirmationDialog("Replace \(bioKind.label) key?", isPresented: $confirmReenrollBiometric) {
+                            Button("Replace Key", role: .destructive) {
+                                do {
+                                    let pub = try BiometricAuthKey.enroll()
+                                    biometricFingerprint = BiometricAuthKey.fingerprint(of: pub)
+                                    biometricError = nil
+                                    onBiometricKeyChanged(pub)
+                                } catch {
+                                    biometricError = error.localizedDescription
+                                }
+                            }
+                        } message: {
+                            Text("Your existing Mac sudo and Lock Screen key will stop working until you run Reinstall… in Mac Settings › Biometrics & Security.")
+                        }
                         Spacer()
                         Button("Remove…", role: .destructive) {
                             confirmRemoveBiometric = true

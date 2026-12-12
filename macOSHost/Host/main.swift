@@ -129,6 +129,8 @@ final class StatusMenu: NSObject {
         refresh()
         settingsWindow.onOpen = { [weak self] in
             self?.popover.performClose()
+            CameraExtensionManager.shared.querySystemStatus()
+            self?.fleet?.cameraBridge.refreshAvailability()
             self?.ensureRefreshTicker()
         }
         settingsWindow.onFocus = { [weak self] in self?.popover.performClose() }
@@ -264,6 +266,8 @@ final class StatusMenu: NSObject {
             waiting.inputEnabled = opts?.allowInput ?? defaults.bool(forKey: HostController.allowInputKey)
             waiting.matchRefresh = defaults.object(forKey: HostController.refreshKey) as? Bool ?? true
             waiting.localCursor = defaults.object(forKey: HostController.localCursorKey) as? Bool ?? true
+            waiting.proBitrate = defaults.bool(forKey: HostController.proBitrateKey)
+            waiting.displayP3 = defaults.object(forKey: HostController.displayP3Key) as? Bool ?? false
             waiting.hideIPadControlsButton = HostController.hideIPadControlsButton
             waiting.clipboardSyncEnabled = fleet?.clipboardSync.isEnabled ?? true
             waiting.paired = TrustStore(keychainService: "dev.wireddisplay.host").peers
@@ -271,6 +275,7 @@ final class StatusMenu: NSObject {
             waiting.accessibility = AXIsProcessTrusted()
             waiting.screenRecording = CGPreflightScreenCaptureAccess()
             waiting.openAtLogin = LoginItem.isEnabled
+            waiting.loginNeedsApproval = LoginItem.needsApproval
             waiting.keepDisplayAwake = HostController.keepDisplayAwake
             waiting.keepMacAwake = HostController.keepMacAwake
             waiting.transportMode = opts?.transportMode ?? HostController.savedTransportMode
@@ -280,12 +285,16 @@ final class StatusMenu: NSObject {
             waiting.bothSpeakers = HostController.bothSpeakers
             waiting.bothSpeakersDelayMs = HostController.bothSpeakersDelayMs
             waiting.bothSpeakersBalance = HostController.bothSpeakersBalance
+            waiting.bothSpeakersPlacement = HostController.bothSpeakersPlacement
             waiting.audioDriver = AudioDriverProbe.current()
+            waiting.microphonePermission = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+            waiting.macOutputIsIPad = (try? AudioDevices.find(.speaker)).map { AudioDevices.defaultDevice(input: false) == $0 } ?? false
             if let camStatus = fleet?.cameraBridge.status {
                 waiting.cameraAvailability = camStatus.availability
                 waiting.cameraError = camStatus.lastError
             }
             waiting.cameraExtensionBundled = CameraExtensionManager.shared.isBundledInApp
+            waiting.cameraExtensionEnabledInSystem = CameraExtensionManager.shared.isEnabledInSystem
             waiting.cameraExtensionStatus = CameraExtensionManager.shared.state.statusMessage
             waiting.version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
             fillUpdates(&waiting)
@@ -422,6 +431,7 @@ final class StatusMenu: NSObject {
         s.cameraError = camStatus.lastError
         s.cameraConnected = status.iPadName != nil
         s.cameraExtensionBundled = CameraExtensionManager.shared.isBundledInApp
+        s.cameraExtensionEnabledInSystem = CameraExtensionManager.shared.isEnabledInSystem
         s.cameraExtensionStatus = CameraExtensionManager.shared.state.statusMessage
         s.autoSwitchAudio = controller.audioRouter.isEnabled
         s.matchRefresh = controller.refreshFollowsIPad
@@ -448,7 +458,7 @@ final class StatusMenu: NSObject {
         )
         s.pamAllowWiFi = UserDefaults.standard.bool(forKey: HostFleet.pamAllowWiFiKey)
         if let bioKey {
-            s.pamEnrolledKeyFingerprint = String(SecureChannel.fingerprint(bioKey).prefix(8))
+            s.pamEnrolledKeyFingerprint = String(SecureChannel.fingerprint(bioKey).prefix(16))
         }
         s.openAtLogin = LoginItem.isEnabled
         s.keepDisplayAwake = HostController.keepDisplayAwake
@@ -601,6 +611,7 @@ final class StatusMenu: NSObject {
             CameraExtensionManager.shared.uninstall()
         }
         a.recheckCameraExtension = { [weak self] in
+            CameraExtensionManager.shared.querySystemStatus()
             fleet.cameraBridge.refreshAvailability {
                 Task { @MainActor in self?.refresh() }
             }
@@ -686,6 +697,23 @@ final class StatusMenu: NSObject {
             let log = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/WiredDisplayHost.log")
             NSWorkspace.shared.open([log], withApplicationAt: URL(fileURLWithPath: "/System/Applications/Utilities/Console.app"),
                                     configuration: NSWorkspace.OpenConfiguration())
+        }
+        a.relaunchHost = { [weak self] in
+            let pid = ProcessInfo.processInfo.processIdentifier
+            let appPath = Bundle.main.bundleURL.path
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+            proc.arguments = [
+                "-c",
+                "i=0; while kill -0 \"$1\" 2>/dev/null && [ \"$i\" -lt 80 ]; do sleep 0.1; i=$((i+1)); done; /usr/bin/open -n \"$2\"",
+                "_",
+                "\(pid)",
+                appPath
+            ]
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            try? proc.run()
+            self?.quit()
         }
         a.quit = { [weak self] in self?.quit() }
         return a
@@ -776,7 +804,17 @@ final class StatusMenu: NSObject {
                 MainActor.assumeIsolated { NSApp.abortModal() }
             }
             RunLoop.main.add(timer, forMode: .modalPanel)
-            defer { timer.invalidate() }
+            let abortObserver = NotificationCenter.default.addObserver(
+                forName: HostController.abortPairingModalNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                MainActor.assumeIsolated { NSApp.abortModal() }
+            }
+            defer {
+                timer.invalidate()
+                NotificationCenter.default.removeObserver(abortObserver)
+            }
             return alert.runModal() == .alertFirstButtonReturn
         }
     }
