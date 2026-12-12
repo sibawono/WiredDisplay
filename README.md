@@ -25,8 +25,6 @@
 <p align="center">
   <a href="https://github.com/sibawono/WiredDisplay/releases/latest"><strong>⬇ Download Mac App (DMG)</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://testflight.apple.com/join/Jv2ZT4GU"><strong>iPad App (TestFlight)</strong></a>
-  &nbsp;·&nbsp;
   <a href="#install">Install Guide</a>
   &nbsp;·&nbsp;
   <a href="docs/share/PANDUAN-INSTALASI.txt">Install Guide (EN / ID)</a>
@@ -34,6 +32,12 @@
   <a href="SECURITY.md">Security</a>
   &nbsp;·&nbsp;
   <a href="https://github.com/sibawono/WiredDisplay/discussions">Discussions</a>
+</p>
+
+<p align="center">
+  <a href="https://testflight.apple.com/join/Jv2ZT4GU">
+    <img src="docs/images/testflight-badge.png" width="180" alt="Download WiredDisplay for iPad on TestFlight">
+  </a>
 </p>
 
 ---
@@ -245,6 +249,13 @@ Download the latest release from [Releases](https://github.com/sibawono/WiredDis
 3. The **Setup Assistant** opens on first launch. Choose your connection mode (USB‑C is recommended) and allow **Screen Recording** (plus **Accessibility** if you want touch, Apple Pencil, or keyboard input). Optional extras — Audio Driver, **WiredDisplay Camera**, and Touch ID / Face ID — can be installed immediately or skipped and configured later in **Settings…**.
 
 #### 2. Install on iPad (TestFlight)
+
+<p>
+  <a href="https://testflight.apple.com/join/Jv2ZT4GU">
+    <img src="docs/images/testflight-badge.png" width="170" alt="Download WiredDisplay for iPad on TestFlight">
+  </a>
+</p>
+
 1. Install Apple's **TestFlight** app from the App Store on your iPad.
 2. Open [https://testflight.apple.com/join/Jv2ZT4GU](https://testflight.apple.com/join/Jv2ZT4GU) on your iPad and tap **Install**.
 
