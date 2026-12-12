@@ -74,16 +74,19 @@ struct PanelSnapshot {
     var macOutputIsIPad = false
     var cameraEnabled = false
     var cameraCenterStage = true
-    var cameraAvailability: CameraBridge.Availability = .obsNotInstalled
+    var cameraAvailability: CameraBridge.Availability = .notInstalled
     var cameraFPS = 0
     var cameraError: String?
     var cameraConnected = false
+    var cameraExtensionBundled = false
+    var cameraExtensionStatus: String?
     var autoSwitchAudio = true
     var matchRefresh = true
     var localCursor = true
     var proBitrate = false
     var usbSuperSpeed = false
     var displayP3 = false
+    var hideIPadControlsButton = false
     var clipboardSyncEnabled = true
     var autoSwitchMicrophone = true
     var bothSpeakers = false
@@ -133,6 +136,7 @@ struct PanelActions {
     var setMatchRefresh: (Bool) -> Void = { _ in }
     var setProBitrate: (Bool) -> Void = { _ in }
     var setDisplayP3: (Bool) -> Void = { _ in }
+    var setHideIPadControlsButton: (Bool) -> Void = { _ in }
     var setKeepDisplayAwake: (Bool) -> Void = { _ in }
     var setKeepMacAwake: (Bool) -> Void = { _ in }
     var setTransportMode: (TransportMode) -> Void = { _ in }
@@ -148,8 +152,9 @@ struct PanelActions {
     var allowMicrophone: () -> Void = {}
     var switchOutputToIPad: () -> Void = {}
     var setCamera: (Bool, Bool) -> Void = { _, _ in }
-    var openOBS: () -> Void = {}
-    var getOBS: () -> Void = {}
+    var installCameraExtension: () -> Void = {}
+    var uninstallCameraExtension: () -> Void = {}
+    var recheckCameraExtension: () -> Void = {}
     var openDisplaySettings: () -> Void = {}
     var openSoundSettings: () -> Void = {}
     var installAudioDriver: () -> Void = {}
@@ -171,6 +176,8 @@ struct PanelActions {
     var openSetupAssistant: () -> Void = {}
     var setUpdateCheck: (Bool) -> Void = { _ in }
     var checkForUpdates: () -> Void = {}
+    var installUpdate: () -> Void = {}
+    var cancelUpdate: () -> Void = {}
     var openUpdate: () -> Void = {}
     var skipUpdate: () -> Void = {}
     var showLog: () -> Void = {}
@@ -304,14 +311,33 @@ struct StatusPanelView: View {
             }
 
             Card {
-                ToggleLine(
-                    title: "Touch, Pencil & Keyboard",
-                    detail: s.accessibility ? "Control Mac from the iPad screen" : "Needs Accessibility in Settings",
-                    isOn: Binding(get: { s.inputEnabled },
-                                  set: { model.snapshot.inputEnabled = $0; model.actions.setInput($0) })
-                )
+                if !s.accessibility {
+                    HStack(spacing: 8) {
+                        Image(systemName: "hand.point.up.left")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Touch, Pencil & Keyboard")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text("Needs Accessibility permission")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(Color.caption)
+                        }
+                        Spacer()
+                        Button("Allow…", action: model.actions.openAccessibility)
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                    }
+                } else {
+                    ToggleLine(
+                        title: "Touch, Pencil & Keyboard",
+                        detail: "Control Mac from the iPad screen",
+                        isOn: Binding(get: { s.inputEnabled },
+                                      set: { model.snapshot.inputEnabled = $0; model.actions.setInput($0) })
+                    )
+                }
                 CardDivider()
-                if audioNeedsSetup {
+                if audioNeedsAttention {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 12, weight: .semibold))
@@ -328,6 +354,23 @@ struct StatusPanelView: View {
                             .buttonStyle(.borderedProminent)
                             .controlSize(.mini)
                     }
+                } else if s.audioDriver.status == .notInstalled {
+                    HStack(spacing: 8) {
+                        Image(systemName: "hifispeaker.2")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Color.caption)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("iPad Audio")
+                                .font(.system(size: 11.5, weight: .medium))
+                            Text("Optional · Set up in Audio Settings")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(Color.caption)
+                        }
+                        Spacer()
+                        Button("Set Up…") { model.actions.openSettingsSection(.audio) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                    }
                 } else {
                     ToggleLine(
                         title: "Play on Mac speakers too",
@@ -337,18 +380,37 @@ struct StatusPanelView: View {
                     )
                 }
                 CardDivider()
-                ToggleLine(
-                    title: "Use iPad as Mac Camera",
-                    detail: !s.cameraConnected
-                        ? "Connect an iPad to use webcam"
-                        : (s.cameraEnabled && s.cameraFPS > 0
-                            ? "Streaming at \(s.cameraFPS) fps"
-                            : "Use iPad webcam in Zoom, Meet, or FaceTime"),
-                    isOn: Binding(get: { s.cameraEnabled },
-                                  set: { model.snapshot.cameraEnabled = $0; model.actions.setCamera($0, s.cameraCenterStage) })
-                )
-                .disabled(!s.cameraConnected)
-                .opacity(s.cameraConnected ? 1 : 0.55)
+                if s.cameraAvailability == .notInstalled {
+                    HStack(spacing: 8) {
+                        Image(systemName: "camera.aperture")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Color.caption)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("WiredDisplay Camera")
+                                .font(.system(size: 11.5, weight: .medium))
+                            Text("Optional · Install in Camera Settings")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(Color.caption)
+                        }
+                        Spacer()
+                        Button("Set Up…") { model.actions.openSettingsSection(.camera) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                    }
+                } else {
+                    ToggleLine(
+                        title: "Use iPad as Mac Camera",
+                        detail: !s.cameraConnected
+                            ? "Connect an iPad to use webcam"
+                            : (s.cameraEnabled && s.cameraFPS > 0
+                                ? "Streaming at \(s.cameraFPS) fps"
+                                : "Use iPad webcam in Zoom, Meet, or FaceTime"),
+                        isOn: Binding(get: { s.cameraEnabled },
+                                      set: { model.snapshot.cameraEnabled = $0; model.actions.setCamera($0, s.cameraCenterStage) })
+                    )
+                    .disabled(!s.cameraConnected)
+                    .opacity(s.cameraConnected ? 1 : 0.55)
+                }
                 CardDivider()
                 VStack(alignment: .leading, spacing: 5) {
                     Text("Connection").font(.system(size: 11, weight: .semibold))
@@ -958,6 +1020,17 @@ struct StatusPanelView: View {
         s.audioDriver.status != .installed || !s.microphonePermission || (s.speaker && !s.macOutputIsIPad)
     }
 
+    private var audioNeedsAttention: Bool {
+        switch s.audioDriver.status {
+        case .notLoaded, .outdated:
+            return true
+        case .installed:
+            return !s.microphonePermission || (s.speaker && !s.macOutputIsIPad)
+        case .notInstalled:
+            return s.speaker
+        }
+    }
+
     private func audioStepRow(step: Int, done: Bool, title: String, detail: String,
                               button: String? = nil, action: (() -> Void)? = nil) -> some View {
         HStack(alignment: .top, spacing: 8) {
@@ -1235,23 +1308,18 @@ struct StatusPanelView: View {
                         .font(.system(size: 11))
                         .fixedSize(horizontal: false, vertical: true)
                     }
-                case .obsInstalledNotActivated:
-                    StatusLine(symbol: "video.slash", title: "Activate OBS Virtual Camera once",
-                               detail: "Open OBS Studio, click Start Virtual Camera once, then quit OBS.", on: false)
-                    Button("Open OBS Studio", action: model.actions.openOBS)
-                        .buttonStyle(.bordered)
+                case .notInstalled:
+                    StatusLine(symbol: "video.slash", title: "WiredDisplay Camera not installed",
+                               detail: s.cameraExtensionStatus ?? "Install the native macOS Camera Extension to use your iPad as a webcam.", on: false)
+                    Button("Install Camera Extension", action: model.actions.installCameraExtension)
+                        .buttonStyle(.borderedProminent)
                         .controlSize(.small)
-                case .obsNotInstalled:
-                    StatusLine(symbol: "video.slash", title: "OBS Virtual Camera needed",
-                               detail: "Install OBS Studio and click Start Virtual Camera once. OBS does not need to stay open.", on: false)
-                    Button("Get OBS Studio", action: model.actions.getOBS)
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .disabled(!s.cameraExtensionBundled)
                 }
             }
             Card {
                 Text("How to use in video calls").font(.system(size: 11, weight: .semibold))
-                Text("Pick “OBS Virtual Camera” as the camera in your video app, such as Google Meet. OBS Studio does not need to stay open.")
+                Text("Pick “WiredDisplay Camera” as the camera in Zoom, Google Meet, FaceTime, or any other Mac video app.")
                     .font(.system(size: 11)).foregroundStyle(Color.caption)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -1588,24 +1656,59 @@ struct StatusPanelView: View {
     @ViewBuilder
     private func updatesCard(_ s: PanelSnapshot) -> some View {
         Card {
-            if case .available(let release) = s.updateState {
+            switch s.updateState {
+            case .available(let release):
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "arrow.down.circle.fill").foregroundStyle(Color.accentColor).frame(width: 18)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("WiredDisplay \(release.version) Is Available").font(.system(size: 12, weight: .semibold))
-                        Text("Get the new Mac app and iPad app from GitHub. You have \(s.version).")
+                        Text("Signed and notarized update ready to install. You have \(s.version).")
                             .font(.system(size: 10.5)).foregroundStyle(Color.caption)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 HStack(spacing: 8) {
                     Spacer()
-                    Button("Skip This Version", action: model.actions.skipUpdate)
+                    Button("Skip", action: model.actions.skipUpdate)
                         .buttonStyle(.bordered).controlSize(.small)
-                    Button("Download…", action: model.actions.openUpdate)
-                        .buttonStyle(.borderedProminent).controlSize(.small)
+                    if release.dmgURL != nil {
+                        Button("Install Update", action: model.actions.installUpdate)
+                            .buttonStyle(.borderedProminent).controlSize(.small)
+                    } else {
+                        Button("Download…", action: model.actions.openUpdate)
+                            .buttonStyle(.borderedProminent).controlSize(.small)
+                    }
                 }
                 CardDivider()
+            case .downloading(let release, let progress):
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Downloading WiredDisplay \(release.version)…")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Spacer()
+                        Text("\(Int(progress * 100))%")
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(Color.caption)
+                    }
+                    ProgressView(value: progress)
+                    HStack {
+                        Spacer()
+                        Button("Cancel", action: model.actions.cancelUpdate)
+                            .buttonStyle(.bordered).controlSize(.small)
+                    }
+                }
+                CardDivider()
+            case .installing(let release, let status):
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Updating to \(release.version)").font(.system(size: 11.5, weight: .medium))
+                        Text(status).font(.system(size: 10.5)).foregroundStyle(Color.caption)
+                    }
+                }
+                CardDivider()
+            default:
+                EmptyView()
             }
             ToggleLine(title: "Check for updates",
                        detail: "Asks GitHub once a day for a newer version. Nothing about this Mac is sent.",
@@ -1620,8 +1723,12 @@ struct StatusPanelView: View {
                 }
                 Spacer(minLength: 8)
                 if s.updateCanCheck {
-                    if s.updateState == .checking {
+                    if case .checking = s.updateState {
                         ProgressView().controlSize(.small)
+                    } else if case .downloading = s.updateState {
+                        EmptyView()
+                    } else if case .installing = s.updateState {
+                        EmptyView()
                     } else {
                         Button("Check Now", action: model.actions.checkForUpdates)
                             .buttonStyle(.bordered).controlSize(.small)
@@ -1638,7 +1745,11 @@ struct StatusPanelView: View {
         case .available:
             guard let last = s.updateLastCheck else { return "An update is available." }
             return "Checked \(last.formatted(.relative(presentation: .named)))."
-        case .failed(let reason): return "Last check failed. \(reason)"
+        case .downloading(_, let progress):
+            return "Downloading update (\(Int(progress * 100))%)…"
+        case .installing(_, let status):
+            return status
+        case .failed(let reason): return "Last update check failed. \(reason)"
         case .upToDate(let date):
             let when = date.formatted(.relative(presentation: .named))
             return "Up to date. Checked \(when)."

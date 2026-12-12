@@ -205,6 +205,8 @@ public enum ControlMessage: Sendable, Equatable {
     /// Host -> client (~1 Hz on pong): live performance telemetry for iPad HUD & Live Performance card.
     case liveStats(fpsTenths: UInt16, encodeMsTenths: UInt16, rttMsTenths: UInt16,
                    bitrateMbps: UInt16, dropped: UInt32, transport: String)
+    /// Host -> client: hide the floating Controls circle on the iPad while streaming for a clean display.
+    case controlsButtonHidden(Bool)
 }
 
 /// Canonical message format signed by the iPad Secure Enclave and verified by `pam_wireddisplay.so`.
@@ -337,7 +339,7 @@ public enum InputEvent: Sendable, Equatable {
 
 public enum SessionCodec {
     private enum ControlTag: UInt8 {
-        case hello = 1, streamConfig, requestKeyframe, ping, pong, bye, audioRoute, videoActive, authHello, authProof, decodeFailed, brightness, cursor, cursorImage, panelSize, displaySpace, qualityPreset, volume, sleepMac, authChallenge, authResponse, biometricPublicKey, cameraState, cameraRequestKeyframe, hostNotice, clipboardText, macLockState, requestUnlock, batteryStatus, fileStart, fileChunk, fileEnd, fileAck, proBitrate, liveStats
+        case hello = 1, streamConfig, requestKeyframe, ping, pong, bye, audioRoute, videoActive, authHello, authProof, decodeFailed, brightness, cursor, cursorImage, panelSize, displaySpace, qualityPreset, volume, sleepMac, authChallenge, authResponse, biometricPublicKey, cameraState, cameraRequestKeyframe, hostNotice, clipboardText, macLockState, requestUnlock, batteryStatus, fileStart, fileChunk, fileEnd, fileAck, proBitrate, liveStats, controlsButtonHidden
     }
 
     private enum InputTag: UInt8 {
@@ -487,6 +489,9 @@ public enum SessionCodec {
             writer.u16(bitrateMbps)
             writer.u32(dropped)
             writer.string(truncatedUTF8(transport, maxBytes: 48))
+        case .controlsButtonHidden(let hidden):
+            writer.u8(ControlTag.controlsButtonHidden.rawValue)
+            writer.u8(hidden ? 1 : 0)
         case .cursorImage(let image):
             writer.u8(ControlTag.cursorImage.rawValue)
             writer.f32(image.width)
@@ -686,6 +691,8 @@ public enum SessionCodec {
             let transport = try reader.string(maxBytes: 48)
             message = .liveStats(fpsTenths: fpsTenths, encodeMsTenths: encodeMsTenths, rttMsTenths: rttMsTenths,
                                  bitrateMbps: bitrateMbps, dropped: dropped, transport: transport)
+        case .controlsButtonHidden:
+            message = .controlsButtonHidden(try reader.u8() != 0)
         case .cursorImage:
             let width = try reader.f32(), height = try reader.f32()
             let hotX = try reader.f32(), hotY = try reader.f32()

@@ -15,11 +15,9 @@ public enum SetupStep: Int, Sendable, CaseIterable, Equatable {
 /// What is already set up on this Mac, read fresh while the assistant is open.
 public struct SetupReadiness: Sendable, Equatable {
     public enum Camera: Sendable, Equatable {
-        /// OBS Virtual Camera is registered: the iPad camera can reach video apps.
+        /// WiredDisplay Camera System Extension is active: the iPad camera can reach video apps.
         case ready
-        /// OBS is in /Applications, but its virtual camera was never started.
-        case obsInstalled
-        case obsMissing
+        case notInstalled
     }
 
     public var screenRecording: Bool

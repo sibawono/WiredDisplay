@@ -252,7 +252,7 @@ private struct GlassCapsuleModifier: ViewModifier {
     }
 }
 
-private extension View {
+extension View {
     func wdGlassCapsule(
         tint: Color? = nil,
         interactive: Bool = false,
@@ -787,7 +787,7 @@ struct StatusScreen: View {
             StatusCardItem(
                 symbol: "menubar.rectangle",
                 title: "Mac Menu Bar",
-                detail: "Open WiredDisplay on your Mac and pick USB-C, Auto, or Wi-Fi in the General tab.",
+                detail: "Open WiredDisplay in your Mac menu bar and pick USB-C, Auto, or Wi-Fi.",
                 highlighted: false,
                 badge: "USB-C · Auto · Wi-Fi"
             ),
@@ -915,28 +915,28 @@ struct WhatsNewSheet: View {
 
     private let items: [FeatureItem] = [
         FeatureItem(
-            id: "glass",
-            symbol: "square.stack.3d.up",
-            title: "Liquid Glass & Live Status Icons",
-            detail: "Native Liquid Glass controls and custom status icons that reflect your live Mac connection."
+            id: "retina",
+            symbol: "sparkles.rectangle.stack",
+            title: "Native 1:1 Retina Larger Mode",
+            detail: "Razor-sharp 1:1 Retina scanout in Larger display space with HEVC 4:4:4 10-bit and up to 120 Hz ProMotion."
         ),
         FeatureItem(
-            id: "biometric",
-            symbol: "touchid",
-            title: "Touch ID & Face ID for Mac",
-            detail: "Approve sudo, Mac Lock Screen, and admin dialogs directly from your iPad’s Secure Enclave."
+            id: "camera",
+            symbol: "camera.aperture",
+            title: "Native WiredDisplay Camera",
+            detail: "Use your iPad front camera with Center Stage directly in Zoom, Meet, and FaceTime — no third-party apps required."
         ),
         FeatureItem(
-            id: "wifi",
-            symbol: "wifi",
-            title: "USB-C & Encrypted Local Wi-Fi",
-            detail: "Plug in USB-C for instant response, or switch to encrypted local Wi-Fi after pairing once."
+            id: "clean",
+            symbol: "eye.slash",
+            title: "Clean Display Mode & 4-Finger Tap",
+            detail: "Hide the floating Controls circle from Mac Settings for an unobstructed screen, and tap with 4 fingers anytime to open Controls."
         ),
         FeatureItem(
-            id: "audio",
-            symbol: "speaker.wave.2",
-            title: "Synced Speakers & Apple Pencil",
-            detail: "Play Mac and iPad speakers together in sync with 240 Hz Apple Pencil, touch, and keyboard."
+            id: "notarized",
+            symbol: "checkmark.shield",
+            title: "Notarized Mac Host & Reliability",
+            detail: "Apple-notarized macOS host with native Audio Installer, Data Protection Keychain, and reliable Installer.app Touch ID."
         )
     ]
 
@@ -1723,7 +1723,7 @@ struct ControlsContent: View {
                           detail: "Sends front camera (1080p) as a Mac webcam.", isOn: $camera)
                 if camera {
                     // The iPad cannot see whether the Mac receives frames, so this is an instruction, not "Live" (audit 2026-11-29 #5).
-                    Label("Camera on: select “OBS Virtual Camera” in your Mac video app", systemImage: "camera.metering.center.weighted")
+                    Label("Camera on: select “WiredDisplay Camera” in your Mac video app", systemImage: "camera.metering.center.weighted")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(Brand.secondaryText)
                         .padding(.leading, 34)
@@ -1742,7 +1742,7 @@ struct ControlsContent: View {
                 }
             }
             card {
-                Label("On the Mac, pick “OBS Virtual Camera” as the camera in your video app, such as Google Meet. OBS Studio does not need to stay open.",
+                Label("On the Mac, make sure WiredDisplay Camera is installed in Settings › Camera, then pick “WiredDisplay Camera” in Zoom, Google Meet, or FaceTime.",
                       systemImage: "video.badge.checkmark")
                     .font(.caption)
                     .foregroundStyle(Brand.secondaryText)
@@ -1867,7 +1867,7 @@ struct ControlsContent: View {
                 }
                 .tint(.primary)
             }
-            Text("Requires “Allow Input from iPad” in the Mac menu bar.")
+            Text("Requires “Touch, Pencil & Keyboard” enabled in the Mac menu bar.")
                 .font(.caption).foregroundStyle(Brand.secondaryText)
                 .padding(.horizontal, 4)
         }
@@ -1992,7 +1992,7 @@ struct ControlsContent: View {
             card("Mac \(bioKind.label) Auth") {
                 if let fp = biometricFingerprint {
                     InfoRow(symbol: bioKind.symbol, title: "\(bioKind.label) enrolled", value: String(fp.prefix(8)))
-                    Text("Approve sudo or Mac Lock Screen using \(bioKind.label). Open Touch ID & Security in the Mac menu bar and click Install / Repair… to link this key.")
+                    Text("Approve sudo or Mac Lock Screen using \(bioKind.label). Open Settings › Biometrics & Security on your Mac and click Install… or Reinstall… to link this key.")
                         .font(.caption).foregroundStyle(Brand.secondaryText)
                     Divider().overlay(panelDivider)
                     HStack(spacing: 12) {

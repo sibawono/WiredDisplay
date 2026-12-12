@@ -614,6 +614,19 @@ final class HostController: @unchecked Sendable {
         initialState: UserDefaults.standard.object(forKey: HostController.proBitrateKey) as? Bool ?? false)
     var proBitrate: Bool { proBitrateEnabled.withLock { $0 } }
 
+    private static let hideControlsButtonKey = "wd.hideIPadControlsButton"
+    static var hideIPadControlsButton: Bool {
+        UserDefaults.standard.bool(forKey: hideControlsButtonKey)
+    }
+
+    func setHideIPadControlsButton(_ hidden: Bool) {
+        UserDefaults.standard.set(hidden, forKey: Self.hideControlsButtonKey)
+        videoQueue.async { [self] in
+            guard let socket = video?.socket, !socket.isClosed else { return }
+            send(.controlsButtonHidden(hidden), on: socket)
+        }
+    }
+
     /// Sends the current Pro bitrate state and USB 3/Thunderbolt availability to clients
     /// that advertise `.proBitrateControl`.
     private func sendProBitrateState(on socket: any FramedTransport) {
@@ -635,6 +648,7 @@ final class HostController: @unchecked Sendable {
         videoQueue.async { [self] in
             guard let pipeline = video, let socket = pipeline.socket, !socket.isClosed else { return }
             sendProBitrateState(on: socket)
+        send(.controlsButtonHidden(Self.hideIPadControlsButton), on: socket)
             guard socket.transportKind == .usb, let encoder = pipeline.encoder else { return }
             let target = EncoderRateLimits.usbTargetBitrateMbps(
                 baseMbps: options.bitrateMbps,
@@ -2072,6 +2086,7 @@ final class HostController: @unchecked Sendable {
             send(.qualityPreset(UInt8(idx)), on: socket)
         }
         sendProBitrateState(on: socket)
+        send(.controlsButtonHidden(Self.hideIPadControlsButton), on: socket)
         let defaultOut = AudioDevices.defaultDevice(input: false)
         if let vol = AudioDevices.outputVolume(defaultOut) {
             send(.volume(level: vol, muted: AudioDevices.outputMuted(defaultOut)), on: socket)
@@ -2746,7 +2761,7 @@ final class HostController: @unchecked Sendable {
             onQualityChanged?(preset)
         case .proBitrate(let enabled, _):
             setProBitrate(enabled)
-        case .liveStats:
+        case .liveStats, .controlsButtonHidden:
             break
         case .volume(let level, let muted):
             let defaultOut = AudioDevices.defaultDevice(input: false)

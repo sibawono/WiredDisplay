@@ -448,12 +448,18 @@ final class HostAudioBridge: @unchecked Sendable {
                 speakerProfile: speakerProfile
             )
             engine.attach(source)
-            engine.connect(source, to: engine.mainMixerNode,
-                           format: AVAudioFormat(standardFormatWithSampleRate: SessionConstants.audioSampleRate, channels: 2))
+            let sourceFormat = AVAudioFormat(standardFormatWithSampleRate: SessionConstants.audioSampleRate, channels: 2)
+            engine.connect(source, to: engine.mainMixerNode, format: sourceFormat)
+            // Explicitly connect mainMixerNode -> outputNode with format: nil so AVAudioEngine
+            // adapts cleanly to hardware sample rates (44.1 / 48 kHz) and multi-channel MacBook Pro speakers.
+            engine.connect(engine.mainMixerNode, to: engine.outputNode, format: nil)
             engine.mainMixerNode.outputVolume = localMirrorGain
+            engine.prepare()
             try engine.start()
             localMirrorEngine = engine
             localMirrorDevice = device
+            let deviceName = AudioDevices.all().first(where: { $0.id == device })?.name ?? "id=\(device)"
+            Log.info("audio: Mac speaker mirror started on \(deviceName) (id=\(device), profile \(speakerProfile.rawValue), sync delay \(Int(localMirrorDelayMs.rounded())) ms, level \(Int((localMirrorGain * 100).rounded()))%)")
             localMirrorObserver = NotificationCenter.default.addObserver(
                 forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
             ) { [weak self] _ in
@@ -462,7 +468,6 @@ final class HostAudioBridge: @unchecked Sendable {
                     self?.reconcileLocalMirror()
                 }
             }
-            Log.info("audio: Mac speaker mirror started on device \(device) (profile \(speakerProfile.rawValue), sync delay \(Int(localMirrorDelayMs.rounded())) ms, level \(Int((localMirrorGain * 100).rounded()))%)")
         } catch {
             localMirrorBuffer.withLock { $0 = nil }
             Log.warn("audio: Mac speaker mirror could not start: \(error)")

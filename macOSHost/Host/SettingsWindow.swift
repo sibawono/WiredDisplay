@@ -13,6 +13,8 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
     case security
     case files
     case general
+    case about
+    case whatsNew
 
     var id: String { rawValue }
 
@@ -26,6 +28,8 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .security: return "Biometrics & Security"
         case .files: return "Files"
         case .general: return "General"
+        case .about: return "About"
+        case .whatsNew: return "What's New"
         }
     }
 
@@ -39,6 +43,8 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .security: return "lock.shield"
         case .files: return "paperplane"
         case .general: return "gearshape"
+        case .about: return "info.circle"
+        case .whatsNew: return "sparkles"
         }
     }
 
@@ -48,10 +54,12 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .display: return "display resolution larger default more most space quality balanced pro ultra 200 bitrate p3 wide color promotion 120hz brightness arrangement"
         case .audio: return "audio sound speaker microphone both speakers acoustic placement mac mini sync delay headphones driver quarantine"
         case .input: return "input touch apple pencil keyboard local cursor clipboard accessibility"
-        case .camera: return "camera webcam center stage obs virtual"
+        case .camera: return "camera webcam center stage virtual extension"
         case .security: return "biometrics touch id face id security sudo lock screen pam ssh agent autofill password"
         case .files: return "files transfer send downloads finder"
-        case .general: return "general connection usb wifi auto login startup sleep awake paired devices update version"
+        case .general: return "general connection usb wifi auto login startup sleep awake paired devices quit"
+        case .about: return "about version update check automatic github license gpl setup assistant"
+        case .whatsNew: return "what's new whats new changelog release notes changes highlights testflight"
         }
     }
 }
@@ -266,6 +274,7 @@ private struct SettingsRow<Trailing: View>: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.system(size: 13, weight: .medium))
+                    .fixedSize(horizontal: false, vertical: true)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.system(size: 11.5))
@@ -275,6 +284,7 @@ private struct SettingsRow<Trailing: View>: View {
             }
             Spacer(minLength: 12)
             trailing()
+                .fixedSize()
         }
         .padding(.vertical, 2)
     }
@@ -301,6 +311,20 @@ struct SettingsWindowView: View {
     private var s: PanelSnapshot { model.snapshot }
     private var audioNeedsSetup: Bool {
         s.audioDriver.status != .installed || !s.microphonePermission || (s.speaker && !s.macOutputIsIPad)
+    }
+
+    /// True only when Audio actually needs attention (driver broken/outdated, installed without mic
+    /// permission, or user turned on Mac Sound on iPad). Avoids orange warning dots for MacBook Pro
+    /// users who intentionally skip optional iPad Audio.
+    private var audioNeedsAttention: Bool {
+        switch s.audioDriver.status {
+        case .notLoaded, .outdated:
+            return true
+        case .installed:
+            return !s.microphonePermission || (s.speaker && !s.macOutputIsIPad)
+        case .notInstalled:
+            return s.speaker
+        }
     }
 
     private func matchesSearch(_ section: SettingsSection) -> Bool {
@@ -381,6 +405,7 @@ struct SettingsWindowView: View {
             sidebarGroup("Display & Audio", items: [.display, .audio])
             sidebarGroup("Input & Camera", items: [.input, .camera])
             sidebarGroup("Security & Files", items: [.security, .files])
+            sidebarGroup("App", items: [.about, .whatsNew])
         }
         .listStyle(.sidebar)
         .searchable(text: $state.searchText, placement: .sidebar, prompt: "Search settings")
@@ -395,9 +420,13 @@ struct SettingsWindowView: View {
                     HStack(spacing: 6) {
                         Label(section.title, systemImage: section.symbol)
                         Spacer(minLength: 4)
-                        if section == .audio && audioNeedsSetup {
+                        if section == .audio && audioNeedsAttention {
                             Circle()
                                 .fill(Color.orange)
+                                .frame(width: 6.5, height: 6.5)
+                        } else if section == .about, case .available = s.updateState {
+                            Circle()
+                                .fill(Color.accentColor)
                                 .frame(width: 6.5, height: 6.5)
                         }
                     }
@@ -423,6 +452,8 @@ struct SettingsWindowView: View {
         case .security: securityPane
         case .files: filesPane
         case .general: generalPane
+        case .about: aboutPane
+        case .whatsNew: whatsNewPane
         }
     }
 
@@ -437,20 +468,23 @@ struct SettingsWindowView: View {
                         .interpolation(.high)
                         .frame(width: 48, height: 48)
                     VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(s.stateText)
-                                .font(.system(size: 15, weight: .semibold))
-                            if let connectedFor = s.connectedFor {
-                                Text("· \(connectedFor)")
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
+                        Text(s.stateText)
+                            .font(.system(size: 15, weight: .semibold))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                         Text(overviewSubtitle)
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        if let connectedFor = s.connectedFor {
+                            Text(connectedFor)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
                     }
-                    Spacer()
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     if let battery = s.iPadBatteryLevel {
                         VStack(alignment: .trailing, spacing: 2) {
                             Label("\(battery)%", systemImage: batterySymbol(level: battery, charging: s.iPadBatteryCharging))
@@ -460,6 +494,7 @@ struct SettingsWindowView: View {
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                         }
+                        .fixedSize()
                     }
                 }
             }
@@ -511,21 +546,25 @@ struct SettingsWindowView: View {
                              button: "Open Settings…", action: model.actions.openAccessibility)
                 SettingsDivider()
                 readinessRow(symbol: "hifispeaker.2", title: "Audio Driver", ok: s.audioDriver.status == .installed,
-                             okText: "Active (“iPad Speaker”)", failText: s.audioDriver.status == .notLoaded ? "Installed, not active yet" : "Not installed",
-                             button: "Open Audio", action: { state.navigate(to: .audio) })
+                             okText: "Active (“iPad Speaker”)",
+                             failText: s.audioDriver.status == .notLoaded ? "Installed, not active yet" : "Optional — send Mac sound to iPad",
+                             button: "Configure", optional: s.audioDriver.status != .notLoaded, action: { state.navigate(to: .audio) })
                 SettingsDivider()
-                readinessRow(symbol: "mic", title: "Microphone Access", ok: s.microphonePermission,
-                             okText: "Allowed", failText: "Required for Mac sound on iPad",
-                             button: "Allow…", action: model.actions.allowMicrophone)
+                readinessRow(symbol: "camera.aperture", title: "WiredDisplay Camera", ok: cameraIsNativeReady,
+                             okText: "Active (Native Extension)", failText: "Optional — use iPad as a Mac webcam",
+                             button: "Configure", optional: true, action: { state.navigate(to: .camera) })
                 SettingsDivider()
                 readinessRow(symbol: "lock.shield", title: "Touch ID & Face ID", ok: s.touchID.status == .installed,
-                             okText: "Installed & Active", failText: "Optional — configure in Biometrics & Security",
-                             button: "Configure", action: { state.navigate(to: .security) })
+                             okText: "Installed & Active", failText: "Optional — approve sudo & Lock Screen on iPad",
+                             button: "Configure", optional: true, action: { state.navigate(to: .security) })
             }
 
             SettingsCard {
-                SettingsRow(symbol: "stethoscope", title: "Diagnostics & Setup",
-                            subtitle: "Copy a sanitized health report or re-run the guided Setup Assistant.") {
+                VStack(alignment: .leading, spacing: 10) {
+                    SettingsRow(symbol: "stethoscope", title: "Diagnostics & Setup",
+                                subtitle: "Copy a sanitized health report or re-run the guided Setup Assistant.") {
+                        EmptyView()
+                    }
                     HStack(spacing: 8) {
                         Button(copiedDiagnostics ? "Copied" : "Copy Diagnostics") {
                             model.actions.copyDiagnostics()
@@ -533,9 +572,12 @@ struct SettingsWindowView: View {
                             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copiedDiagnostics = false }
                         }
                         .buttonStyle(.bordered)
+                        .controlSize(.regular)
                         Button("Setup Assistant…", action: model.actions.openSetupAssistant)
                             .buttonStyle(.bordered)
+                            .controlSize(.regular)
                     }
+                    .padding(.leading, 40)
                 }
             }
         }
@@ -568,12 +610,16 @@ struct SettingsWindowView: View {
     }
 
     private func readinessRow(symbol: String, title: String, ok: Bool, okText: String, failText: String,
-                              button: String, action: @escaping () -> Void) -> some View {
-        SettingsRow(symbol: symbol, tint: ok ? nil : .orange, title: title, subtitle: ok ? okText : failText) {
+                              button: String, optional: Bool = false, action: @escaping () -> Void) -> some View {
+        SettingsRow(symbol: symbol, tint: ok ? nil : (optional ? nil : .orange), title: title, subtitle: ok ? okText : failText) {
             if ok {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 15))
                     .foregroundStyle(.green)
+            } else if optional {
+                Button(button, action: action)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
             } else {
                 Button(button, action: action)
                     .buttonStyle(.borderedProminent)
@@ -627,6 +673,16 @@ struct SettingsWindowView: View {
                 } else {
                     SettingsRow(symbol: "display", title: "No iPad Connected",
                                 subtitle: "Connect an iPad to configure Display Space and arrangement.") { EmptyView() }
+                }
+                SettingsDivider()
+                SettingsRow(symbol: "eye.slash", title: "Hide Floating Controls Button on iPad",
+                            subtitle: "Hides the floating circle on the iPad while connected for a completely clean screen. Tap with 4 fingers on the iPad to open Controls anytime.") {
+                    Toggle("", isOn: Binding(
+                        get: { s.hideIPadControlsButton },
+                        set: { model.snapshot.hideIPadControlsButton = $0; model.actions.setHideIPadControlsButton($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
                 }
                 SettingsDivider()
                 SettingsRow(symbol: "slider.horizontal.3", title: "macOS Display Settings",
@@ -874,23 +930,25 @@ struct SettingsWindowView: View {
                     }
                 }
                 SettingsDivider()
-                SettingsRow(symbol: "waveform",
-                            tint: s.audioDriver.status == .installed ? .green : .orange,
-                            title: "Virtual Audio Driver",
-                            subtitle: audioDriverLabel) {
-                    HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 10) {
+                    SettingsRow(symbol: "waveform",
+                                tint: s.audioDriver.status == .installed ? .green : .orange,
+                                title: "Virtual Audio Driver",
+                                subtitle: audioDriverLabel) {
                         statusPill(
                             on: s.audioDriver.status == .installed,
                             onLabel: "Active",
                             offLabel: s.audioDriver.status == .notInstalled ? "Not Installed" : "Needs Repair"
                         )
+                    }
+                    HStack(spacing: 8) {
                         if s.audioDriver.status != .installed {
                             Button(s.audioDriver.status == .outdated ? "Update…" : "Install / Repair…",
                                    action: model.actions.installAudioDriver)
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.regular)
                         } else {
-                            Button("Uninstall…", role: .destructive, action: model.actions.uninstallAudioDriver)
+                            Button("Reinstall…", action: model.actions.installAudioDriver)
                                 .buttonStyle(.bordered)
                                 .controlSize(.regular)
                         }
@@ -900,7 +958,14 @@ struct SettingsWindowView: View {
                         Button("Sound Settings…", action: model.actions.openSoundSettings)
                             .buttonStyle(.bordered)
                             .controlSize(.regular)
+                        Spacer()
+                        if s.audioDriver.status == .installed {
+                            Button("Uninstall…", role: .destructive, action: model.actions.uninstallAudioDriver)
+                                .buttonStyle(.bordered)
+                                .controlSize(.regular)
+                        }
                     }
+                    .padding(.leading, 40)
                 }
             }
         }
@@ -942,6 +1007,7 @@ struct SettingsWindowView: View {
                 Button(button, action: action)
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+                    .fixedSize()
             }
         }
         .padding(.vertical, 2)
@@ -998,20 +1064,26 @@ struct SettingsWindowView: View {
 
     // MARK: 5. Camera
 
+    private var cameraIsNativeReady: Bool {
+        s.cameraAvailability == .ready(deviceName: "WiredDisplay Camera")
+    }
+
     private var cameraPane: some View {
         VStack(alignment: .leading, spacing: 14) {
             SettingsCard(title: "iPad Virtual Webcam") {
                 SettingsRow(symbol: "video", title: "Use iPad as Mac Camera",
-                            subtitle: s.cameraEnabled && s.cameraFPS > 0
-                                ? "Streaming at \(s.cameraFPS) fps."
-                                : "Use your iPad camera in Zoom, Meet, or FaceTime via OBS Virtual Camera.") {
+                            subtitle: !cameraIsNativeReady
+                                ? "Install WiredDisplay Camera below first."
+                                : (s.cameraEnabled && s.cameraFPS > 0
+                                    ? "Streaming at \(s.cameraFPS) fps."
+                                    : "Use your iPad camera in Zoom, Meet, or FaceTime via WiredDisplay Camera.")) {
                     Toggle("", isOn: Binding(
                         get: { s.cameraEnabled },
                         set: { model.snapshot.cameraEnabled = $0; model.actions.setCamera($0, s.cameraCenterStage) }
                     ))
                     .labelsHidden()
                     .toggleStyle(.switch)
-                    .disabled(!s.cameraConnected)
+                    .disabled(!s.cameraConnected || !cameraIsNativeReady)
                 }
                 SettingsDivider()
                 SettingsRow(symbol: "person.crop.rectangle", title: "Center Stage",
@@ -1030,13 +1102,43 @@ struct SettingsWindowView: View {
                 }
             }
 
-            SettingsCard(title: "OBS Virtual Camera") {
-                SettingsRow(symbol: "camera.aperture", title: "OBS Studio",
-                            subtitle: "WiredDisplay feeds the iPad camera through OBS Virtual Camera.") {
-                    HStack(spacing: 8) {
-                        Button("Open OBS", action: model.actions.openOBS).buttonStyle(.bordered)
-                        Button("Download OBS…", action: model.actions.getOBS).buttonStyle(.bordered)
+            SettingsCard(title: "WiredDisplay Camera Extension (Native)") {
+                VStack(alignment: .leading, spacing: 10) {
+                    SettingsRow(symbol: "camera.aperture",
+                                tint: cameraIsNativeReady ? .green : .orange,
+                                title: "WiredDisplay Camera",
+                                subtitle: cameraIsNativeReady
+                                    ? "Active native macOS Camera Extension."
+                                    : (s.cameraExtensionStatus ?? "Install the built-in macOS Camera Extension so apps see “WiredDisplay Camera” natively.")) {
+                        statusPill(
+                            on: cameraIsNativeReady,
+                            onLabel: "Active",
+                            offLabel: "Not Installed"
+                        )
                     }
+                    HStack(spacing: 8) {
+                        if !cameraIsNativeReady {
+                            Button("Install Camera Extension", action: model.actions.installCameraExtension)
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.regular)
+                                .disabled(!s.cameraExtensionBundled)
+                        } else {
+                            Button("Reinstall", action: model.actions.installCameraExtension)
+                                .buttonStyle(.bordered)
+                                .controlSize(.regular)
+                                .disabled(!s.cameraExtensionBundled)
+                        }
+                        Button("Re-check", action: model.actions.recheckCameraExtension)
+                            .buttonStyle(.bordered)
+                            .controlSize(.regular)
+                        Spacer()
+                        if cameraIsNativeReady {
+                            Button("Uninstall", role: .destructive, action: model.actions.uninstallCameraExtension)
+                                .buttonStyle(.bordered)
+                                .controlSize(.regular)
+                        }
+                    }
+                    .padding(.leading, 40)
                 }
             }
         }
@@ -1047,30 +1149,40 @@ struct SettingsWindowView: View {
     private var securityPane: some View {
         VStack(alignment: .leading, spacing: 14) {
             SettingsCard(title: "iPad Touch ID & Face ID for macOS") {
-                SettingsRow(symbol: "touchid",
-                            tint: s.touchID.status == .installed ? .green : (s.touchID.status == .notInstalled ? nil : .orange),
-                            title: "Biometric Auth Module",
-                            subtitle: touchIDStatusText + (s.pamEnrolledKeyFingerprint.map { " · Key \($0)" } ?? "")) {
-                    HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 10) {
+                    SettingsRow(symbol: "touchid",
+                                tint: s.touchID.status == .installed ? .green : (s.touchID.status == .notInstalled ? nil : .orange),
+                                title: "Biometric Auth Module",
+                                subtitle: touchIDStatusText + (s.pamEnrolledKeyFingerprint.map { " · Key \($0)" } ?? "")) {
                         statusPill(
                             on: s.touchID.status == .installed,
                             onLabel: "Active",
                             offLabel: s.touchID.status == .notInstalled ? "Not Installed" : "Needs Repair"
                         )
+                        .fixedSize()
+                    }
+                    HStack(spacing: 8) {
                         if s.touchID.status != .installed {
                             Button(s.touchID.status == .notInstalled ? "Install…" : "Install / Repair…",
                                    action: model.actions.installTouchID)
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.regular)
                         } else {
-                            Button("Uninstall…", role: .destructive, action: model.actions.uninstallTouchID)
+                            Button("Reinstall…", action: model.actions.installTouchID)
                                 .buttonStyle(.bordered)
                                 .controlSize(.regular)
                         }
                         Button("Re-check", action: model.actions.recheckTouchIDHealth)
                             .buttonStyle(.bordered)
                             .controlSize(.regular)
+                        Spacer()
+                        if s.touchID.status == .installed {
+                            Button("Uninstall…", role: .destructive, action: model.actions.uninstallTouchID)
+                                .buttonStyle(.bordered)
+                                .controlSize(.regular)
+                        }
                     }
+                    .padding(.leading, 40)
                 }
                 SettingsDivider()
                 SettingsRow(symbol: "wifi", title: "Allow Approvals Over Encrypted Wi-Fi",
@@ -1126,8 +1238,11 @@ struct SettingsWindowView: View {
                 }
                 if s.sshAgentEnabled {
                     SettingsDivider()
-                    SettingsRow(symbol: "doc.on.doc", title: "SSH Credentials",
-                                subtitle: "Copy your public key or SSH_AUTH_SOCK export command.") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        SettingsRow(symbol: "doc.on.doc", title: "SSH Credentials",
+                                    subtitle: "Copy your public key or SSH_AUTH_SOCK export command.") {
+                            EmptyView()
+                        }
                         HStack(spacing: 8) {
                             Button(copiedSSHKey ? "Copied Key" : "Copy Public Key") {
                                 model.actions.copySSHPublicKey()
@@ -1144,6 +1259,7 @@ struct SettingsWindowView: View {
                             .buttonStyle(.bordered)
                             .controlSize(.regular)
                         }
+                        .padding(.leading, 40)
                     }
                 }
             }
@@ -1226,19 +1342,15 @@ struct SettingsWindowView: View {
             }
 
             SettingsCard(title: "Connection & Paired Devices") {
-                SettingsRow(symbol: "cable.connector", title: "Transport Mode",
-                            subtitle: "USB-C only, automatic failover, or encrypted local Wi-Fi.") {
-                    Picker("", selection: Binding(
+                VStack(alignment: .leading, spacing: 10) {
+                    SettingsRow(symbol: "cable.connector", title: "Transport Mode",
+                                subtitle: "Choose how WiredDisplay connects your Mac and iPad.") {
+                        EmptyView()
+                    }
+                    TransportModeVisualPicker(selection: Binding(
                         get: { s.transportMode },
                         set: { model.snapshot.transportMode = $0; model.actions.setTransportMode($0) }
-                    )) {
-                        Text("USB-C").tag(TransportMode.usbOnly)
-                        Text("Auto").tag(TransportMode.automatic)
-                        Text("Wi-Fi").tag(TransportMode.wifiOnly)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 210)
+                    ))
                 }
                 if let code = s.connectionCode {
                     SettingsDivider()
@@ -1264,42 +1376,311 @@ struct SettingsWindowView: View {
                 }
             }
 
-            SettingsCard(title: "Updates & Application") {
-                SettingsRow(symbol: "arrow.triangle.2.circlepath", title: "Check for Updates Automatically",
-                            subtitle: "Current version \(s.version)") {
-                    Toggle("", isOn: Binding(
-                        get: { s.updateCheckEnabled },
-                        set: { model.snapshot.updateCheckEnabled = $0; model.actions.setUpdateCheck($0) }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                }
-                SettingsDivider()
+            SettingsCard(title: "Application") {
                 SettingsRow(symbol: "power", tint: .red, title: "WiredDisplay Host",
-                            subtitle: "Check for a newer GitHub release or quit the menu bar host.") {
-                    HStack(spacing: 8) {
-                        Button("Check Now", action: model.actions.checkForUpdates)
-                            .buttonStyle(.bordered)
-                            .disabled(!s.updateCanCheck)
-                        Button("Quit WiredDisplay", role: .destructive, action: model.actions.quit)
-                            .buttonStyle(.bordered)
-                    }
+                            subtitle: "Quit the menu bar host and end any active display session.") {
+                    Button("Quit WiredDisplay", role: .destructive, action: model.actions.quit)
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
                 }
             }
         }
     }
 
+    // MARK: 9. About
+
+    private var aboutPane: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            SettingsCard {
+                VStack(spacing: 12) {
+                    Image(nsImage: NSApp?.applicationIconImage ?? appIcon(for: .connected))
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 68, height: 68)
+                        .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+
+                    VStack(spacing: 3) {
+                        Text("WiredDisplay")
+                            .font(.system(size: 18, weight: .bold))
+                        Text("Version \(s.version)")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Text("Turn your iPad into a fast USB-C or encrypted Wi-Fi Retina display for your Mac.")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 420)
+                        .padding(.top, 2)
+
+                    HStack(spacing: 12) {
+                        Button("Setup Assistant", action: model.actions.openSetupAssistant)
+                            .buttonStyle(.bordered)
+                            .controlSize(.regular)
+                        Button("View on GitHub") {
+                            if let url = URL(string: "https://github.com/sibawono/WiredDisplay") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 4)
+                    }
+                    .padding(.top, 4)
+
+                    Text("© 2026 WiredDisplay · GPL-3.0")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                        .padding(.top, 2)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                SettingsCard(title: "Updates") {
+                    switch s.updateState {
+                    case .available(let release):
+                        VStack(alignment: .leading, spacing: 10) {
+                            SettingsRow(symbol: "arrow.down.circle.fill", tint: .accentColor,
+                                        title: "WiredDisplay \(release.version) is available",
+                                        subtitle: "Signed and notarized update ready to install. You have \(s.version).") {
+                                EmptyView()
+                            }
+                            HStack(spacing: 8) {
+                                if release.dmgURL != nil {
+                                    Button("Download & Install", action: model.actions.installUpdate)
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.regular)
+                                } else {
+                                    Button("Download…", action: model.actions.openUpdate)
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.regular)
+                                }
+                                Button("Skip", action: model.actions.skipUpdate)
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.regular)
+                            }
+                            .padding(.leading, 40)
+                        }
+                        SettingsDivider()
+                    case .downloading(let release, let progress):
+                        VStack(alignment: .leading, spacing: 8) {
+                            SettingsRow(symbol: "arrow.down.circle", tint: .accentColor,
+                                        title: "Downloading WiredDisplay \(release.version)…",
+                                        subtitle: "\(Int(progress * 100))% downloaded") {
+                                Button("Cancel", action: model.actions.cancelUpdate)
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                            }
+                            ProgressView(value: progress)
+                                .padding(.leading, 40)
+                        }
+                        SettingsDivider()
+                    case .installing(let release, let status):
+                        SettingsRow(symbol: "arrow.triangle.2.circlepath.circle", tint: .accentColor,
+                                    title: "Updating to WiredDisplay \(release.version)",
+                                    subtitle: status) {
+                            ProgressView().controlSize(.small)
+                        }
+                        SettingsDivider()
+                    default:
+                        EmptyView()
+                    }
+
+                    HStack {
+                        Text("Check for updates automatically")
+                            .font(.system(size: 13, weight: .medium))
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { s.updateCheckEnabled },
+                            set: { model.snapshot.updateCheckEnabled = $0; model.actions.setUpdateCheck($0) }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                    }
+                    .padding(.vertical, 2)
+
+                    Divider().opacity(0.55)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            switch s.updateState {
+                            case .checking:
+                                ProgressView().controlSize(.small)
+                                Text("Checking GitHub for updates…")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.secondary)
+                            case .upToDate:
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(.green)
+                                Text("You're on the latest version.")
+                                    .font(.system(size: 13))
+                            case .available(let release):
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(Color.accentColor)
+                                Text("Version \(release.version) is ready to install.")
+                                    .font(.system(size: 13))
+                            case .downloading(_, let progress):
+                                ProgressView().controlSize(.small)
+                                Text("Downloading update (\(Int(progress * 100))%)…")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.secondary)
+                            case .installing(_, let status):
+                                ProgressView().controlSize(.small)
+                                Text(status)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.secondary)
+                            case .failed(let reason):
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(.orange)
+                                Text(reason)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.secondary)
+                            case .idle:
+                                Image(systemName: "clock")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(.secondary)
+                                Text(s.updateCanCheck ? "Not checked yet." : "Development builds are not checked.")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        if case .available = s.updateState {
+                            EmptyView()
+                        } else {
+                            HStack(spacing: 8) {
+                                Button("Check now", action: model.actions.checkForUpdates)
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.regular)
+                                    .disabled(!s.updateCanCheck || isUpdateBusy(s.updateState))
+                                if case .failed = s.updateState {
+                                    Button("Open Releases…", action: model.actions.openUpdate)
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.regular)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                if let last = s.updateLastCheck {
+                    Text("Last checked: \(last.formatted(date: .numeric, time: .shortened))")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.tertiary)
+                        .padding(.leading, 4)
+                }
+            }
+        }
+    }
+
+    // MARK: 10. What's New
+
+    private var whatsNewPane: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SettingsCard(title: "Version \(s.version)") {
+                ForEach(Array(Self.whatsNewItems.enumerated()), id: \.element.id) { index, item in
+                    if index > 0 { SettingsDivider() }
+                    SettingsRow(symbol: item.symbol, title: item.title, subtitle: item.detail) {
+                        EmptyView()
+                    }
+                }
+            }
+
+            SettingsCard {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("iPad App & Full Changelog")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("iPad updates are delivered through TestFlight.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("iPad TestFlight") {
+                        if let url = URL(string: "https://testflight.apple.com/join/Jv2ZT4GU") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
+                    Button("Release Notes…", action: model.actions.openUpdate)
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
+                }
+            }
+        }
+    }
+
+    private struct WhatsNewItem: Identifiable {
+        let id: String
+        let symbol: String
+        let title: String
+        let detail: String
+    }
+
+    /// Keep in sync with `WhatsNewSheet` in iPad `ClientUI.swift` on every release.
+    private static let whatsNewItems: [WhatsNewItem] = [
+        WhatsNewItem(
+            id: "in-app-update",
+            symbol: "arrow.down.circle",
+            title: "In-App Mac Updates",
+            detail: "Download, verify Apple notarization, and install new Mac host releases directly from About settings."
+        ),
+        WhatsNewItem(
+            id: "camera",
+            symbol: "camera.aperture",
+            title: "Native WiredDisplay Camera",
+            detail: "Built-in macOS Camera Extension works directly in FaceTime, Zoom, and Google Meet with no third-party software."
+        ),
+        WhatsNewItem(
+            id: "clean-display",
+            symbol: "eye.slash",
+            title: "Clean Display Mode & 4-Finger Tap",
+            detail: "Hide the floating iPad Controls button from Display settings and tap anywhere with 4 fingers to open or close Controls."
+        ),
+        WhatsNewItem(
+            id: "audio",
+            symbol: "speaker.wave.2",
+            title: "Signed Audio Installer & Both Speakers",
+            detail: "Install the virtual audio driver via macOS Installer.app and play synchronized sound on Mac and iPad speakers together."
+        ),
+        WhatsNewItem(
+            id: "notarized",
+            symbol: "checkmark.shield",
+            title: "Notarized Host & Keychain Reliability",
+            detail: "Apple-notarized Developer ID build with Data Protection Keychain (no password prompts after updates) and reliable Installer.app Touch ID."
+        )
+    ]
+
     // MARK: Helpers
+
+    private func isUpdateBusy(_ state: UpdateChecker.State) -> Bool {
+        switch state {
+        case .checking, .downloading, .installing: return true
+        default: return false
+        }
+    }
 
     private func statusPill(on: Bool, onLabel: String, offLabel: String) -> some View {
         HStack(spacing: 5) {
             Circle().fill(on ? Color.green : Color.secondary.opacity(0.45)).frame(width: 7, height: 7)
-            Text(on ? onLabel : offLabel).fontWeight(.medium)
+            Text(on ? onLabel : offLabel)
+                .fontWeight(.medium)
+                .lineLimit(1)
         }
         .font(.system(size: 11.5))
         .padding(.horizontal, 9)
         .padding(.vertical, 3.5)
         .background(Capsule().fill(on ? Color.green.opacity(0.14) : Color.primary.opacity(0.06)))
+        .fixedSize()
     }
 
     private func appIcon(for visual: PanelSnapshot.ConnectionVisualState) -> NSImage {
@@ -1704,5 +2085,84 @@ private struct SettingsSelectionSummaryBox: View {
                 )
         )
         .transition(.opacity)
+    }
+}
+
+private struct TransportModeVisualPicker: View {
+    @Binding var selection: TransportMode
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered: TransportMode?
+
+    private struct Option: Identifiable {
+        let mode: TransportMode
+        let title: String
+        let subtitle: String
+        let symbol: String
+        var id: TransportMode { mode }
+    }
+
+    private let options: [Option] = [
+        Option(mode: .usbOnly, title: "USB-C", subtitle: "Wired · Lowest latency", symbol: "cable.connector"),
+        Option(mode: .automatic, title: "Auto", subtitle: "USB-C + Wi-Fi failover", symbol: "arrow.triangle.branch"),
+        Option(mode: .wifiOnly, title: "Wi-Fi", subtitle: "Encrypted local Wi-Fi", symbol: "wifi"),
+    ]
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ForEach(options) { option in
+                let isSelected = selection == option.mode
+                let isHovered = hovered == option.mode
+                Button {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78)) {
+                        selection = option.mode
+                    }
+                } label: {
+                    VStack(spacing: 6) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(isSelected
+                                      ? Color.accentColor.opacity(colorScheme == .dark ? 0.24 : 0.14)
+                                      : Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05))
+                                .frame(width: 40, height: 40)
+                            Image(systemName: option.symbol)
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(0.78))
+                        }
+                        Text(option.title)
+                            .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Text(option.subtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .padding(.horizontal, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(isSelected
+                                  ? Color.accentColor.opacity(colorScheme == .dark ? 0.14 : 0.08)
+                                  : Color.primary.opacity(isHovered ? (colorScheme == .dark ? 0.075 : 0.045) : (colorScheme == .dark ? 0.04 : 0.025)))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(
+                                isSelected
+                                    ? Color.accentColor
+                                    : Color.primary.opacity(isHovered ? 0.22 : (colorScheme == .dark ? 0.12 : 0.09)),
+                                lineWidth: isSelected ? 1.75 : 0.75
+                            )
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .onHover { inside in
+                    hovered = inside ? option.mode : (hovered == option.mode ? nil : hovered)
+                }
+            }
+        }
     }
 }

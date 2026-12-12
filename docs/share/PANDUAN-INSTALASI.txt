@@ -1,235 +1,148 @@
-WiredDisplay 0.5.16: Panduan Instalasi
-iPad jadi layar Mac lewat kabel USB-C atau Wi-Fi lokal terenkripsi (dengan suara dan input sentuh)
+WiredDisplay — Installation Guide / Panduan Instalasi (EN / ID)
+================================================================
 
-Isi paket
-- WiredDisplay-0.5.16.dmg   → app untuk Mac (host), sudah menyertakan SignRelay.app untuk memasang app iPad langsung dari Mac
-- WiredDisplay-0.5.16.ipa   → app untuk iPad (dipasang langsung lewat SignRelay.app, atau lewat AltStore / SideStore)
-- PANDUAN-INSTALASI.txt    → file ini
+Turn your iPad into a low-latency USB-C (or encrypted local Wi-Fi) Retina
+display for your Mac — with 120 Hz ProMotion, 2-way audio, touch / Apple Pencil,
+native WiredDisplay Camera, and iPad Touch ID / Face ID for macOS.
 
-Yang dibutuhkan
-- Mac dengan macOS 14 (Sonoma) atau lebih baru; Mac Apple Silicon (M1 ke atas)
-  disarankan.
-- iPad dengan iPadOS 17 atau lebih baru, dan kabel USB-C yang mendukung data
-  (bukan kabel khusus charging).
-- Apple ID gratis (milik kamu sendiri) untuk menandatangani app iPad lewat SignRelay, AltStore, atau SideStore.
+================================================================
+ENGLISH — INSTALLATION GUIDE
+================================================================
 
+Requirements
+------------
+- Mac running macOS 14 (Sonoma) or newer (Apple Silicon M1+ recommended).
+- iPad running iPadOS 17 or newer.
+- A USB-C data cable (not charge-only).
 
-BAGIAN A: Pasang app iPad lewat SignRelay (paling mudah, sudah ada di dalam DMG)
+1. Install the Mac Host
+-----------------------
+Option A — DMG (recommended):
+  1. Open WiredDisplay-<version>.dmg and drag WiredDisplayHost.app into
+     /Applications (must be in /Applications so macOS allows the built-in
+     WiredDisplay Camera System Extension).
+  2. Open WiredDisplayHost.app. Release builds are signed with an Apple
+     Developer ID and notarized by Apple — no Gatekeeper workarounds needed.
 
-1. Buka WiredDisplay-0.5.16.dmg lalu seret WiredDisplayHost.app ke Applications.
-   Buka folder Extras di jendela yang sama, lalu seret SignRelay.app juga ke
-   folder Applications.
+Option B — Homebrew:
+  brew install --cask sibawono/tap/wireddisplay
 
-2. Colokkan iPad ke Mac dengan kabel USB-C. Di iPad, ketuk "Trust / Percayai"
-   bila muncul, lalu masukkan kode sandi iPad.
+The host lives in the Mac menu bar (no Dock icon). On first launch, Setup
+Assistant walks through permissions and optional extras. You can skip any extra
+and configure it later in Settings… (menu bar › Settings…).
 
-3. Buka SignRelay.app di Mac (jika macOS menahan karena ad-hoc signed, buka
-   System Settings › Privacy & Security › klik "Open Anyway").
+2. Install the iPad App (TestFlight)
+------------------------------------
+1. Install Apple's TestFlight app from the App Store on your iPad.
+2. Open https://testflight.apple.com/join/Jv2ZT4GU on your iPad and tap
+   Install.
 
-4. Pilih iPad kamu di SignRelay, pilih file WiredDisplay-0.5.16.ipa, lalu masuk
-   dengan Apple ID kamu untuk memasang WiredDisplay langsung ke iPad.
+3. Connect & Pair
+-----------------
+1. Plug your iPad into your Mac with a USB-C data cable and open WiredDisplay
+   on the iPad.
+2. On first connection, confirm the 6-digit security code on both Mac and iPad
+   and tap Pair. All traffic (both USB-C and Wi-Fi) is end-to-end encrypted
+   with AES-256-GCM.
+3. Grant Screen Recording permission on your Mac (required to stream the
+   display). Grant Accessibility if you want touch, Apple Pencil, or keyboard
+   input, then turn on "Touch, Pencil & Keyboard" in the menu bar.
+4. For encrypted local Wi-Fi (after pairing once over USB-C): switch Connection
+   to Auto or Wi-Fi in the Mac menu bar or Settings › General.
 
-5. Di iPad, buka Settings › General › VPN & Device Management, pilih Apple ID
-   kamu, lalu ketuk Trust.
+4. Optional Extras (Mac Settings…)
+----------------------------------
+- Audio (Settings › Audio): Click "Install Audio Driver…" to run the signed
+  macOS Installer (.pkg) for "iPad Speaker" and "iPad Microphone". Grant
+  Microphone permission when asked (macOS treats the virtual loopback stream
+  as an audio input; your Mac's physical mic is never recorded). Turn on "Play
+  on Mac speakers too" for synchronized Mac + iPad playback.
+- Camera (Settings › Camera): Click "Install Camera Extension" and enable
+  WiredDisplay in System Settings › General › Login Items & Extensions › Camera
+  Extensions. Select "WiredDisplay Camera" in Zoom, Google Meet, or FaceTime
+  (no third-party software required).
+- Touch ID & Face ID (Settings › Biometrics & Security): On the iPad, open
+  Controls › More › Enroll Touch ID / Face ID Key, then click "Install…" on
+  the Mac to approve sudo, Lock Screen, and admin dialogs from your iPad.
 
-6. Nyalakan Developer Mode: Settings › Privacy & Security › Developer Mode → On.
-   iPad akan restart; setelah menyala, konfirmasi "Turn On".
-
-Alternatif: Pasang app iPad lewat AltStore atau SideStore
-
-1. Di Mac, unduh AltServer dari situs resminya: https://altstore.io
-   Pasang dan jalankan. AltServer muncul sebagai ikon di menu bar.
-   Ikuti petunjuk di situs itu untuk langkah tambahan di Mac (mis. plug-in Mail),
-   karena langkahnya bisa berubah antar versi.
-
-2. Colokkan iPad ke Mac dengan kabel. Di iPad, ketuk "Trust / Percayai" bila
-   muncul, lalu masukkan kode sandi iPad.
-
-3. Klik ikon AltServer di menu bar → Install AltStore → pilih iPad kamu.
-   Masuk dengan Apple ID kamu. Kata sandi hanya dikirim ke Apple.
-
-4. Di iPad, buka Settings › General › VPN & Device Management, pilih Apple ID
-   kamu, lalu ketuk Trust.
-
-5. Nyalakan Developer Mode: Settings › Privacy & Security › Developer Mode → On.
-   iPad akan restart; setelah menyala, konfirmasi "Turn On".
-
-6. Kirim file WiredDisplay-0.5.16.ipa ke iPad (AirDrop, atau simpan di app Files).
-   Buka AltStore › My Apps › tombol + di kiri atas → pilih file .ipa itu.
-   Tunggu sampai WiredDisplay muncul di layar utama.
-   (Alternatif: pasang lewat SideStore jika kamu memakai SideStore.)
-
-Perpanjangan 7 hari (penting)
-- App dari Apple ID gratis berlaku 7 hari. Jika memakai SignRelay, cukup buka
-  SignRelay dan pasang ulang / refresh saat mendekati 7 hari (data app tidak
-  hilang). Jika memakai AltStore, AltStore memperpanjangnya sendiri di latar
-  belakang selama AltServer berjalan di Mac dan iPad bisa menjangkaunya.
-- Batas Apple ID gratis: maksimal 3 app sideload aktif.
-
-
-BAGIAN B: Pasang app Mac (host)
-
-1. Buka WiredDisplay-0.5.16.dmg. Seret WiredDisplayHost ke folder Applications.
-
-2. Buka WiredDisplayHost. Karena app ini tidak dinotarisasi Apple, macOS akan
-   menolak saat pertama dibuka. Buka System Settings › Privacy & Security,
-   gulir ke bawah, klik "Open Anyway", lalu buka app-nya lagi.
-
-3. App ini hidup di menu bar (ikon iPad), tidak ada ikon di Dock.
-   Ia otomatis terbuka setiap login (bisa dimatikan: menu › Open at Login).
-
-   Saat pertama dibuka, jendela "Welcome to WiredDisplay" (Setup Assistant)
-   memandu langkah 4 dan 5: pilihan koneksi (USB-C, disarankan; Auto; atau
-   Wi-Fi), izin, driver audio, Touch ID / Face ID, dan kamera iPad (OBS).
-   Driver, Touch ID dan kamera boleh dilewati ("Skip for Now") dan dipasang
-   nanti dari panel menu bar. Buka lagi kapan saja: tab General ›
-   Setup Assistant….
-
-   Update: sekali sehari host bertanya ke GitHub apakah ada versi baru
-   (tidak ada data Mac yang dikirim). Bila ada, muncul notifikasi dan
-   kartu Updates di tab General dengan tombol "Download…" dan "Skip This
-   Version". Matikan lewat "Check for updates", atau cek manual dengan
-   "Check Now".
-
-4. Beri izin yang diminta:
-   - Screen Recording (wajib): untuk mengirim gambar layar ke iPad.
-   - Accessibility: hanya bila ingin mengendalikan Mac dari iPad
-     (sentuh, keyboard, trackpad). Lalu nyalakan menu "Allow Input from iPad".
-   - Microphone: hanya untuk mengirim suara Mac ke speaker iPad.
-   Setelah memberi izin Screen Recording, keluar lalu buka lagi app-nya bila
-   diminta.
-
-5. Opsional, suara dan Touch ID / Face ID, langsung dari panel menu bar
-   WiredDisplay. Tiap tombol membuka Terminal dan meminta kata sandi admin
-   Mac sekali:
-   - Tab Audio › Install Audio Driver: "iPad Speaker" dan "iPad Microphone"
-     muncul di System Settings › Sound. Tab ini juga menunjukkan status
-     driver: terpasang, perlu update, atau belum aktif.
-   - Tab Touch ID & Security › Install Touch ID: Touch ID / Face ID di iPad untuk sudo, Lock Screen, Finder (operasi file
-     yang butuh izin admin) dan banyak dialog admin. Sebelumnya ketuk
-     Controls › More › Enroll di iPad saat tersambung. Kata sandi Mac tetap
-     berfungsi: batalkan di iPad, dan dialog admin atau Finder menampilkan
-     kolom kata sandi Mac.
-     Privacy & Security memakai kata sandi Mac. Users & Groups meminta kata
-     sandi Mac dulu, lalu bisa memunculkan satu Touch ID saat menyimpan.
-   Untuk melepas: tombol Uninstall di tab Audio dan di tab Touch ID &
-   Security. Lepas keduanya sebelum menghapus app.
-   Sudah memasang Touch ID / Face ID dari 0.5.8 atau lebih lama?
-   Perbarui app di Mac dan iPad, lalu jalankan "Install / Repair…" di tab
-   Touch ID & Security sekali lagi: 0.5.16
-   memakai modul Lock Screen baru yang lebih aman.
-   Driver audio lama: bila tab Audio menulis "Update available", klik
-   Update di sana.
-   Di Google Meet/Zoom pilih Microphone: "iPad Microphone" dan
-   Speakers: "iPad Speaker".
+5. Tips & Shortcuts
+-------------------
+- Clean Display Mode: Enable "Hide Floating Controls Button on iPad" in Mac
+  Settings › Display for an unobstructed screen. Tap with 4 fingers anywhere
+  on the iPad to open or close Controls anytime (the button also reappears
+  automatically when disconnected).
+- Display Space: Choose Default, Larger (native 1:1 Retina), More, or Most in
+  the menu bar or Settings › Display.
+- Mac keyboard brightness keys adjust the real iPad screen brightness.
 
 
-BAGIAN C: Pemakaian pertama
+================================================================
+BAHASA INDONESIA — PANDUAN INSTALASI
+================================================================
 
-1. Colokkan iPad ke Mac, buka app WiredDisplay di iPad.
-2. Pertama kali terhubung, muncul kode 6 digit di iPad dan di Mac.
-   Pastikan kodenya sama, lalu setujui di kedua sisi. Setelah itu Mac dan iPad
-   saling ingat; tidak perlu pairing lagi.
-   Memasang ulang app iPad (misalnya pindah dari SideStore ke cara lain)?
-   iPad bisa masih mengingat Mac, jadi kodenya hanya muncul sebagai dialog
-   di layar Mac. Setujui di sana dalam 2 menit.
-3. Layar iPad menjadi layar tambahan Mac. Atur posisinya di
-   System Settings › Displays.
+Yang Dibutuhkan
+---------------
+- Mac dengan macOS 14 (Sonoma) atau lebih baru (Apple Silicon M1+ disarankan).
+- iPad dengan iPadOS 17 atau lebih baru.
+- Kabel USB-C yang mendukung data (bukan kabel khusus charging).
 
-Panel di menu bar Mac (klik ikon WiredDisplay)
-- Tab Display: resolusi, ukuran tampilan (Default / More Space / Most Space),
-  slider kecerahan iPad, pilihan Quality. Ukuran tampilan diingat per iPad,
-  juga setelah Mac tidur, iPad diputar atau kabel dicabut, dan bisa diganti
-  juga saat iPad menjadi satu-satunya layar Mac.
-- Tab Input: "Allow Input from iPad" untuk sentuh, Magic Keyboard dan
-  trackpad (default mati; setelah dinyalakan, pilihan ini diingat).
-- Tab Audio: "Switch to headphones automatically" (default menyala):
-  AirPods/earphone USB-C yang tersambung otomatis jadi speaker dan mic,
-  dan saat dilepas suara kembali ke iPad. Matikan "Use their microphone
-  too" kalau ingin suara saja di AirPods sementara mic tetap di iPad
-  (kualitas suara AirPods tetap penuh). Ada juga "Play on Mac speakers
-  too" (Both Speakers) dengan slider sync delay dan Mac speaker balance
-  bila ingin suara keluar serentak di Mac dan iPad.
-- Tab Camera: kamera depan iPad jadi webcam Mac, dengan Center Stage bila
-  iPad mendukungnya (default mati). Perlu OBS Studio: pasang, buka, klik
-  "Start Virtual Camera" sekali, lalu tutup OBS. Di app video call, pilih
-  kamera "OBS Virtual Camera". OBS tidak perlu tetap terbuka.
-- Tab Security (kode koneksi, iPad yang di-pair beserta nama dan
-  modelnya), General (izin, Open at Login, dan dua pilihan selama iPad
-  terhubung: "Keep the display on": layar Mac tidak mati sendiri, dan
-  "Keep the Mac awake": Mac tidak sleep sendiri, jadi layarnya selalu bisa
-  dibangunkan dari iPad).
-- Tombol kecerahan di keyboard Mac (🔅/🔆) mengatur kecerahan layar iPad
-  yang asli. Kalau memakai BetterDisplay, matikan kontrol kecerahannya
-  untuk layar WiredDisplay.
-- Quality: Balanced / Pro (4:2:0 10-bit) / Ultra (4:4:4 10-bit) /
-  High Color (4:4:4 8-bit). Bisa diganti kapan saja.
-- Forget Paired iPads: hapus pairing bila ingin pairing ulang.
+1. Pasang App Mac (Host)
+------------------------
+Cara A — DMG (disarankan):
+  1. Buka WiredDisplay-<version>.dmg lalu seret WiredDisplayHost.app ke folder
+     /Applications (wajib di /Applications agar macOS mengizinkan ekstensi
+     kamera native WiredDisplay Camera).
+  2. Buka WiredDisplayHost.app. Build rilis sudah bertanda tangan Apple
+     Developer ID dan dinotarisasi Apple — langsung terbuka tanpa warning
+     Gatekeeper.
 
-Gestur sentuh & Apple Pencil (bila input dinyalakan)
-- Ketuk = klik · geser 1 jari = scroll · tahan lalu geser = drag/pilih teks
-- Ketuk 2 jari = klik kanan · cubit = zoom
-- Putar 2 jari = rotate
-- 3 jari: cubit masuk = copy, 2× = cut, cubit keluar = paste,
-  geser kiri = undo, geser kanan = redo
-- Apple Pencil: klik/drag langsung tanpa jeda tahan, 240 Hz coalesced
-  strokes, palm rejection, pressure sensitivity, serta aksi double-tap /
-  Apple Pencil Pro squeeze (Off / Right Click / Undo ⌘Z) di tab Input iPad.
+Cara B — Homebrew:
+  brew install --cask sibawono/tap/wireddisplay
 
-Magic Keyboard & trackpad di iPad
-- Trackpad: scroll 2 jari, klik 2 jari = klik kanan, pinch = zoom, putar = rotate.
-- iPadOS mengambil beberapa pintasan global Mac, jadi pakai Ctrl:
-  Ctrl+Tab = Cmd+Tab (tahan Ctrl, tekan Tab lagi untuk pindah app)
-  Ctrl+Shift+Tab, Ctrl+`, Ctrl+Space = Spotlight, Ctrl+Shift+3/4/5 = screenshot
-  Ctrl+H / Ctrl+Opt+H = Hide App / Hide Others, Ctrl+Opt+D = Show/Hide Dock
-  Ctrl+Opt+Esc = Force Quit, Ctrl+Opt+Space = Finder Search
-- Ctrl+↑ = Mission Control, Ctrl+←/→ = pindah Space.
-- Daftar lengkap ada di app iPad: tombol Controls › tab Input.
-- Tombol Controls (ikon slider) bisa digeser ke tepi kiri atau kanan, di ketinggian
-  mana saja, dan posisinya diingat. Saat streaming tombol meredup sendiri setelah
-  4 detik, tapi tetap bisa diketuk di tempatnya.
-- Panel Controls iPad terdiri dari 5 tab (Display, Audio, Camera, Input, More):
-  atur Display Space, Quality, Brightness iPad, Mac Volume & Mute, kamera, Live Stats HUD,
-  3×2 Quick Actions (Spotlight, Mission Control, Switch App, Screenshot, Show Dock,
-  Lock Mac), Sleep Mac (dengan konfirmasi), dan On-Screen Soft Keyboard lengkap
-  dengan tombol Esc, Tab, dan panah.
+Host berjalan di menu bar Mac (tanpa ikon Dock). Saat pertama dibuka, Setup
+Assistant memandu izin dan fitur opsional. Fitur opsional bisa dilewati dan
+diatur kapan saja lewat Settings… (menu bar › Settings…).
 
-Fitur lain
-- Putar iPad ke portrait: layar Mac ikut menjadi vertikal (layar hilang
-  sebentar saat dibangun ulang).
-- Kursor digambar langsung di iPad (lebih responsif). Matikan di panel Mac,
-  tab Display, "Draw the cursor on the iPad", bila ingin seperti dulu.
-- Renderer Metal menyala secara default (Controls iPad › Display).
-- iPad Pro: sampai 120 Hz. Panel Mac › Display › "Match the iPad's refresh rate".
-- Beberapa iPad bisa dicolok sekaligus, masing-masing jadi layar sendiri.
-- Gambar paling tajam dan responsif: di iPad, Settings › Display &
-  Brightness › Display Zoom › Default (bukan "More Space"). Stream jadi
-  pas 1:1 dengan panel iPad dan latensinya ~14 ms lebih rendah.
-- macOS menyembunyikan notifikasi selama ada app yang merekam layar. Supaya
-  tetap muncul: System Settings › Notifications › "Allow notifications when
-  mirroring or sharing the display".
+2. Pasang App iPad (TestFlight)
+-------------------------------
+1. Pasang app TestFlight dari App Store di iPad.
+2. Buka https://testflight.apple.com/join/Jv2ZT4GU di iPad lalu ketuk
+   Install.
 
-Mac tidur, terkunci, atau screensaver
-- Layar Mac tidur: sesi tetap jalan, iPad menjadi hitam, lalu gambar kembali
-  sendiri begitu layar Mac menyala.
-- Mac terkunci atau screensaver aktif: iPad menampilkan layar kunci Mac.
-  Sentuhan, klik atau tombol di iPad membangunkan layar atau menutup
-  screensaver, tetapi tidak diteruskan sebagai klik atau ketikan; buka
-  kunci Mac dengan keyboard Mac.
-- Mac tidur (sleep): sambungan ditutup rapi dan tersambung lagi otomatis
-  setelah Mac bangun. iPad tidak bisa membangunkan Mac dari sleep; bangunkan
-  dengan keyboard atau mouse Mac. Nyalakan "Keep the Mac awake" supaya Mac
-  tidak sleep sendiri selama iPad terhubung.
+3. Hubungkan & Pairing
+----------------------
+1. Colokkan iPad ke Mac dengan kabel USB-C data, lalu buka app WiredDisplay di
+   iPad.
+2. Pada koneksi pertama, cocokkan kode keamanan 6 digit di Mac dan iPad lalu
+   ketuk Pair. Seluruh koneksi (baik USB-C maupun Wi-Fi) terenkripsi penuh
+   dengan AES-256-GCM.
+3. Izinkan Screen Recording di Mac (wajib untuk menampilkan layar ke iPad).
+   Izinkan Accessibility jika ingin memakai sentuhan, Apple Pencil, dan
+   keyboard, lalu aktifkan "Touch, Pencil & Keyboard" di menu bar.
+4. Untuk Wi-Fi lokal terenkripsi (setelah sekali pair lewat USB-C): pilih Auto
+   atau Wi-Fi di menu bar Mac atau Settings › General.
 
-Bila tidak tersambung
-- Layar iPad menunjukkan langkah yang sedang ditunggu.
-- Setelah Mac restart, terkadang iPad tidak terdeteksi lewat USB sampai kabel
-  dicabut ±10 detik lalu dicolok lagi. Ini perilaku USB-C di macOS, bukan
-  kerusakan.
-- Cek kabel (harus kabel data) dan pastikan app di iPad sedang terbuka.
-- Wi-Fi (Connection: Auto atau Wi-Fi di menu Mac) hanya untuk iPad yang sudah
-  dipasangkan lewat kabel USB-C. iPad atau Mac baru harus dipasangkan lewat kabel dulu.
-  Koneksi langsung Mac–iPad (peer-to-peer) dicoba lebih dulu. Jika jalur langsung
-  tidak ditemukan atau gagal, app mencoba jalur jaringan lokal melalui router.
-  Setiap percobaan koneksi memberi waktu hingga 3 detik untuk menemukan jalur
-  langsung. Pada mode Auto, USB-C tetap diprioritaskan jika kabel tersedia.
+4. Fitur Opsional (Settings… di Mac)
+------------------------------------
+- Audio (Settings › Audio): Klik "Install Audio Driver…" untuk menjalankan
+  macOS Installer (.pkg) resmi untuk "iPad Speaker" dan "iPad Microphone".
+  Izinkan akses Microphone saat diminta (macOS mengelompokkan loopback audio
+  sebagai input; mic fisik Mac tidak pernah direkam). Nyalakan "Play on Mac
+  speakers too" untuk suara serentak di Mac dan iPad.
+- Camera (Settings › Camera): Klik "Install Camera Extension" lalu aktifkan
+  WiredDisplay di System Settings › General › Login Items & Extensions › Camera
+  Extensions. Pilih "WiredDisplay Camera" di Zoom, Google Meet, atau FaceTime
+  (tanpa aplikasi pihak ketiga).
+- Touch ID & Face ID (Settings › Biometrics & Security): Di iPad, buka
+  Controls › More › Enroll Touch ID / Face ID Key, lalu klik "Install…" di Mac
+  untuk menyetujui sudo, Lock Screen, dan dialog admin langsung dari iPad.
+
+5. Tips & Pintasan
+------------------
+- Layar Bersih (Clean Display Mode): Aktifkan "Hide Floating Controls Button on
+  iPad" di Mac Settings › Display untuk menyembunyikan tombol bulat sepenuhnya.
+  Ketuk dengan 4 jari di mana saja pada layar iPad untuk membuka/menutup
+  Controls kapan saja (tombol juga otomatis muncul lagi saat terputus).
+- Display Space: Pilih Default, Larger (1:1 Retina native), More, atau Most di
+  menu bar atau Settings › Display.
+- Tombol brightness di keyboard Mac langsung mengatur kecerahan asli layar iPad.

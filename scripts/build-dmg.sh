@@ -1,7 +1,8 @@
 #!/bin/bash
 # Builds dist/WiredDisplay-<version>.dmg: the host app and an Applications
 # shortcut on a drawn background (scripts/dmg/make-background.py), and below
-# them one "Extras" folder: SignRelay.app, README and Panduan Instalasi.
+# them one "Extras" folder with README and Panduan Instalasi.
+# The iPad app is distributed via TestFlight (SignRelay.app is no longer bundled).
 # The audio driver and iPad Touch ID / Face ID unlock are installed from the app
 # itself (Setup Assistant on first launch, and the Audio and Touch ID & Security
 # tabs), which carries them prebuilt; the DMG has no separate installer scripts.
@@ -15,7 +16,14 @@
 # This script never uses sudo.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+IDENTITY="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk '/Developer ID Application/ {print $2; exit}')}"
+IDENTITY="${IDENTITY:-$(security find-identity -v -p codesigning | awk '/Apple Development/ {print $2; exit}')}"
+IDENTITY="${IDENTITY:--}"
+export SIGN_IDENTITY="$IDENTITY"
+TS_FLAG="--timestamp"
+if [[ "$IDENTITY" == "-" ]]; then
+    TS_FLAG="--timestamp=none"
+fi
 
 VERSION="$(sed -n 's/.*<key>CFBundleShortVersionString<\/key><string>\(.*\)<\/string>.*/\1/p' scripts/build-host-app.sh)"
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/wd-dmg.XXXXXX")"
@@ -27,23 +35,11 @@ mkdir -p "$ROOT" dist
 INSTALL_DIR="$ROOT" ./scripts/build-host-app.sh >/dev/null
 ln -s /Applications "$ROOT/Applications"
 
-# Companion iPad IPA signer (SignRelay.app, a separate project), always on the disk so users can
-# install the iPad app without third-party sideloading tools. A debug-stripped, ad-hoc-signed
-# copy. Default: the SignRelay project's dist build; override with SIGN_RELAY_APP=/path/to/app.
-SIGN_RELAY_APP="${SIGN_RELAY_APP:-$HOME/Documents/App sign helper/dist/SignRelay.app}"
-if [[ ! -d "$SIGN_RELAY_APP" ]]; then
-    echo "error: SignRelay.app not found: $SIGN_RELAY_APP (set SIGN_RELAY_APP)" >&2
-    exit 1
-fi
-if true; then
-    mkdir -p "$ROOT/Extras"
-    ditto "$SIGN_RELAY_APP" "$ROOT/Extras/SignRelay.app"
-    if [[ -f "$ROOT/Extras/SignRelay.app/Contents/MacOS/SignRelay" ]]; then
-        strip -S "$ROOT/Extras/SignRelay.app/Contents/MacOS/SignRelay" 2>/dev/null || true
-    fi
-    xattr -cr "$ROOT/Extras/SignRelay.app"
-    codesign --force --options runtime --timestamp=none --sign "$SIGN_IDENTITY" "$ROOT/Extras/SignRelay.app" >/dev/null 2>&1
-    codesign --verify --strict "$ROOT/Extras/SignRelay.app"
+GATEKEEPER_EN="Signed with Apple Developer ID and notarized."
+GATEKEEPER_ID="Sudah ditandatangani dengan Apple Developer ID dan dinotarisasi Apple."
+if [[ "$IDENTITY" == "-" ]]; then
+    GATEKEEPER_EN="Not notarized: on first launch, approve it in System Settings > Privacy & Security > \"Open Anyway\"."
+    GATEKEEPER_ID="Jika macOS menolak karena ad-hoc signed, klik Done lalu buka: System Settings > Privacy & Security > klik \"Open Anyway\"."
 fi
 
 DOCS="$ROOT/Extras"
@@ -51,59 +47,43 @@ mkdir -p "$DOCS"
 cat > "$DOCS/README.txt" <<EOF
 WiredDisplay $VERSION - use an iPad or Android device as a display for this Mac
 
-1. Drag WiredDisplayHost to Applications (or ~/Applications) and open it.
+1. Drag WiredDisplayHost to /Applications and open it.
+   (/Applications is required by macOS for the built-in WiredDisplay Camera extension.)
    It lives in the menu bar (screen + USB icon); there is no Dock icon.
-   It adds itself to Login Items (menu: "Open at Login" to turn off).
-   On first launch, its Setup Assistant walks through the permissions and
-   the optional audio driver and Touch ID.
-   SignRelay (in Extras on this disk): drag it to Applications too. It signs
-   WiredDisplay-$VERSION.ipa with your Apple ID and installs it on the iPad.
+   On first launch, its Setup Assistant walks through permissions and optional extras.
 2. Grant Screen Recording (required), and Accessibility if you want touch,
    stylus, or keyboard input from your iPad or Android device.
 3. Connect over USB-C or encrypted local Wi-Fi:
    - iPad: plug in USB-C. A new iPad pairs over the cable once; then Auto or
-     Wi-Fi in General > Connection works for it.
-   - Android (USB-C AOA, no USB Debugging): plug in USB-C, open General >
-     Android USB-C Devices in the Mac menu bar, and click "Connect".
-   - Android (Wi-Fi): pair over USB-C first, then select Auto or Wi-Fi in
-     General > Connection on the same local Wi-Fi network.
-4. Optional, from the menu bar panel (each asks for your Mac password once):
-   - Audio tab > Install Audio Driver: adds "iPad Speaker" and
-     "iPad Microphone". The tab shows whether it is installed, needs an
-     update, or is not active yet, and has Uninstall.
-   - Touch ID & Security tab > Install Touch ID: the iPad answers sudo, the
-     Lock Screen and admin dialogs. First tap Controls > More > Enroll on
-     the iPad. The tab also has Uninstall.
-   Uninstall both there before you delete the app.
+     Wi-Fi in Settings > General works for it.
+   - Android (USB-C AOA, no USB Debugging): plug in USB-C, open Settings >
+     General, and click "Connect".
+4. Optional extras (all managed from Settings...):
+   - Settings > Audio: installs "iPad Speaker" and "iPad Microphone".
+   - Settings > Camera: installs the native "WiredDisplay Camera" extension (no OBS needed).
+   - Settings > Biometrics & Security: installs iPad Touch ID / Face ID for sudo, Lock Screen, and admin dialogs.
 
-Not notarized: on first launch, approve it in System Settings >
-Privacy & Security > "Open Anyway".
+$GATEKEEPER_EN
 EOF
 
 cat > "$DOCS/PANDUAN-INSTALASI.txt" <<EOF
-Panduan Instalasi WiredDisplay $VERSION (Mac + Android / iPad)
+Panduan Instalasi WiredDisplay $VERSION (Mac + iPad / Android)
 ==============================================================
 
 1. Instalasi di Mac (WiredDisplay-$VERSION.dmg)
 ----------------------------------------------
-1. Tarik WiredDisplayHost.app ke folder Applications (atau ~/Applications).
+1. Tarik WiredDisplayHost.app ke folder /Applications (wajib di /Applications agar
+   ekstensi kamera native WiredDisplay Camera dapat diaktifkan macOS).
 2. Buka WiredDisplayHost.app. Saat pertama dibuka, Setup Assistant memandu
-   izin, driver audio dan Touch ID (opsional).
-   SignRelay (di folder Extras pada disk ini): tarik ke Applications. App ini menandatangani
-   WiredDisplay-$VERSION.ipa dengan Apple ID Anda dan memasangnya di iPad.
-   Jika macOS menolak karena ad-hoc signed, klik Done lalu buka:
-   System Settings > Privacy & Security > klik "Open Anyway".
+   izin, driver audio, kamera native, dan Touch ID (opsional).
+   $GATEKEEPER_ID
 3. Aktifkan izin macOS yang diminta:
    - Screen Recording (wajib agar layar Mac terkirim).
    - Accessibility (wajib untuk input sentuh, stylus, dan keyboard).
-   Setelah memberi izin, tutup lalu buka ulang WiredDisplayHost.
-4. (Opsional) Dari panel menu bar, masing-masing meminta password Mac sekali:
-   - Tab Audio > Install Audio Driver: menambah "iPad Speaker" dan
-     "iPad Microphone". Tab ini menunjukkan status driver (terpasang, perlu
-     update, atau belum aktif) dan punya tombol Uninstall.
-   - Tab Touch ID & Security > Install Touch ID: iPad menjawab sudo, Lock Screen
-     dan dialog admin. Ketuk dulu Controls > More > Enroll di iPad.
-   Copot keduanya dari tab tersebut sebelum menghapus app.
+4. (Opsional) Dari Settings...:
+   - Audio: pasang driver "iPad Speaker" & "iPad Microphone" lewat macOS Installer.
+   - Camera: pasang ekstensi kamera native "WiredDisplay Camera" (tanpa OBS).
+   - Biometrics & Security: pasang iPad Touch ID / Face ID untuk sudo, Lock Screen, dan dialog admin.
 
 2. Instalasi di Android (WiredDisplay-$VERSION-android.apk)
 ----------------------------------------------------------
@@ -113,27 +93,13 @@ Panduan Instalasi WiredDisplay $VERSION (Mac + Android / iPad)
 
 3. Cara Menghubungkan
 ---------------------
-A. Lewat Kabel USB-C (Plug-and-Play AOA, tanpa USB Debugging):
-   1. Colokkan kabel USB-C data antara Mac dan Android.
-   2. Di menu bar Mac, buka WiredDisplay > General, pilih USB-C atau Auto.
-   3. Pada kartu "Android USB-C Devices", klik "Connect" di samping perangkat Anda.
-   4. Setujui dialog izin USB Accessory di Android (tap OK).
-   5. Pada koneksi pertama, cocokkan kode pairing 6 digit lalu tap Pair.
+A. Lewat Kabel USB-C (Plug-and-Play):
+   1. Colokkan kabel USB-C data antara Mac dan iPad/Android.
+   2. Pada koneksi pertama, cocokkan kode pairing 6 digit lalu tap Pair.
 
 B. Lewat Wi-Fi Lokal Terenkripsi (setelah pernah dipasangkan lewat USB-C):
-   1. Pasangkan dulu sekali lewat kabel USB-C (cara A). Perangkat baru tidak
-      bisa dipasangkan lewat Wi-Fi.
-   2. Pastikan Mac dan Android berada di jaringan Wi-Fi yang sama.
-   3. Di menu bar Mac, buka WiredDisplay > General, pilih Auto atau Wi-Fi.
-   4. Pastikan aplikasi WiredDisplay di Android sedang terbuka di layar depan.
-
-4. Tips
--------
-- Ketuk tombol bulat Controls di Android untuk mengatur Display Space,
-  Quality, Brightness, Volume Mac, Speaker/Mic, Quick Actions, dan Soft Keyboard.
-- Secara default input dimatikan demi keamanan; aktifkan "Allow Input from iPad"
-  di tab Input pada menu bar Mac untuk menggunakan sentuhan/stylus/keyboard.
-- Jika Wi-Fi tidak tersambung, matikan VPN / AP Isolation atau gunakan kabel USB-C.
+   1. Pastikan Mac dan iPad/Android berada di jaringan Wi-Fi yang sama.
+   2. Di Mac, buka Settings > General, pilih Auto atau Wi-Fi.
 EOF
 
 # Volume icon: macOS's own removable-drive icon (taken from this Mac, not stored in the repo)
@@ -187,7 +153,12 @@ sync
 diskutil eject "$MOUNT" >/dev/null
 hdiutil convert -quiet "$RW" -format UDZO -imagekey zlib-level=9 -o "$DMG"
 
-IDENTITY="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk '/Apple Development/ {print $2; exit}')}"
-[ -n "$IDENTITY" ] && codesign --force --timestamp=none --sign "$IDENTITY" "$DMG"
+[ -n "$IDENTITY" ] && codesign --force "$TS_FLAG" --sign "$IDENTITY" "$DMG"
 hdiutil verify -quiet "$DMG"
+if [[ -n "${NOTARY_PROFILE:-}" && "$IDENTITY" != "-" ]]; then
+    echo "submitting $DMG for Apple notarization (profile: $NOTARY_PROFILE)…"
+    xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun stapler staple "$DMG"
+    xcrun stapler validate "$DMG"
+fi
 echo "built $DMG ($(du -h "$DMG" | cut -f1))"

@@ -18,5 +18,7 @@
 	<array>
 		<string>_wireddisplay._tcp</string>
 	</array>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 </dict>
 </plist>

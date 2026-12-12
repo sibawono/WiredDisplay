@@ -46,6 +46,19 @@ final class StatusMenu: NSObject {
 
     func attach(_ fleet: HostFleet) {
         self.fleet = fleet
+        CameraExtensionManager.shared.onChange = { [weak self] in
+            Task { @MainActor in
+                self?.fleet?.cameraBridge.refreshAvailability {
+                    Task { @MainActor in self?.refresh() }
+                }
+                self?.refresh()
+                // CoreMediaIO registers newly-activated extensions asynchronously (~1–2 s).
+                try? await Task.sleep(for: .seconds(1.5))
+                self?.fleet?.cameraBridge.refreshAvailability {
+                    Task { @MainActor in self?.refresh() }
+                }
+            }
+        }
         registerTerminationHandlers()
         item.button?.image = MenuBarGlyph.image(streaming: false)
         item.button?.toolTip = "WiredDisplay"
@@ -109,6 +122,10 @@ final class StatusMenu: NSObject {
 
     func openSettingsWindow(section: SettingsSection? = nil) {
         popover.performClose()
+        fleet?.cameraBridge.refreshAvailability { [weak self] in
+            Task { @MainActor in self?.refresh() }
+        }
+        fleet?.refreshTouchIDHealth()
         refresh()
         settingsWindow.onOpen = { [weak self] in
             self?.popover.performClose()
@@ -247,6 +264,7 @@ final class StatusMenu: NSObject {
             waiting.inputEnabled = opts?.allowInput ?? defaults.bool(forKey: HostController.allowInputKey)
             waiting.matchRefresh = defaults.object(forKey: HostController.refreshKey) as? Bool ?? true
             waiting.localCursor = defaults.object(forKey: HostController.localCursorKey) as? Bool ?? true
+            waiting.hideIPadControlsButton = HostController.hideIPadControlsButton
             waiting.clipboardSyncEnabled = fleet?.clipboardSync.isEnabled ?? true
             waiting.paired = TrustStore(keychainService: "dev.wireddisplay.host").peers
                 .map { .init(name: $0.name, model: $0.model, key: String($0.fingerprint.prefix(8))) }
@@ -267,6 +285,8 @@ final class StatusMenu: NSObject {
                 waiting.cameraAvailability = camStatus.availability
                 waiting.cameraError = camStatus.lastError
             }
+            waiting.cameraExtensionBundled = CameraExtensionManager.shared.isBundledInApp
+            waiting.cameraExtensionStatus = CameraExtensionManager.shared.state.statusMessage
             waiting.version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
             fillUpdates(&waiting)
             let health = fleet?.touchIDHealth ?? (sudoConfigActive: true, screensaverRuleActive: true)
@@ -401,10 +421,13 @@ final class StatusMenu: NSObject {
         s.cameraFPS = camStatus.fps
         s.cameraError = camStatus.lastError
         s.cameraConnected = status.iPadName != nil
+        s.cameraExtensionBundled = CameraExtensionManager.shared.isBundledInApp
+        s.cameraExtensionStatus = CameraExtensionManager.shared.state.statusMessage
         s.autoSwitchAudio = controller.audioRouter.isEnabled
         s.matchRefresh = controller.refreshFollowsIPad
         s.localCursor = controller.localCursor
         s.proBitrate = controller.proBitrate
+        s.hideIPadControlsButton = HostController.hideIPadControlsButton
         s.usbSuperSpeed = status.activeTransport == .usb && EncoderRateLimits.isUSBSuperSpeed(bps: status.usbLinkSpeedBps)
         s.displayP3 = controller.displayP3
         s.autoSwitchMicrophone = controller.audioRouter.usesHeadsetMicrophone
@@ -524,6 +547,11 @@ final class StatusMenu: NSObject {
         a.setMatchRefresh = { fleet.setRefreshFollowsIPad($0) }
         a.setProBitrate = { fleet.setProBitrate($0) }
         a.setDisplayP3 = { fleet.setDisplayP3($0) }
+        a.setHideIPadControlsButton = { [weak self] hidden in
+            UserDefaults.standard.set(hidden, forKey: "wd.hideIPadControlsButton")
+            for c in fleet.controllers { c.setHideIPadControlsButton(hidden) }
+            self?.refresh()
+        }
         a.setKeepDisplayAwake = { fleet.setKeepAwake(display: $0) }
         a.setKeepMacAwake = { fleet.setKeepAwake(mac: $0) }
         a.setTransportMode = { [weak self] mode in
@@ -566,11 +594,16 @@ final class StatusMenu: NSObject {
             fleet.setCamera(enabled: enabled, centerStage: centerStage)
             self?.refresh()
         }
-        a.openOBS = {
-            NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/OBS.app"))
+        a.installCameraExtension = {
+            CameraExtensionManager.shared.install()
         }
-        a.getOBS = {
-            if let url = URL(string: "https://obsproject.com/download") { NSWorkspace.shared.open(url) }
+        a.uninstallCameraExtension = {
+            CameraExtensionManager.shared.uninstall()
+        }
+        a.recheckCameraExtension = { [weak self] in
+            fleet.cameraBridge.refreshAvailability {
+                Task { @MainActor in self?.refresh() }
+            }
         }
         a.openDisplaySettings = { Self.open("x-apple.systempreferences:com.apple.Displays-Settings.extension") }
         a.openSoundSettings = { Self.open("x-apple.systempreferences:com.apple.Sound-Settings.extension") }
@@ -614,7 +647,7 @@ final class StatusMenu: NSObject {
         }
         a.installAudioDriver = { [weak self] in
             AudioDriverProbe.invalidate()
-            self?.runBundledScript(folder: "Audio", scriptName: "InstallAudioDriver.command", label: "Audio driver")
+            self?.installAudioDriverAction()
         }
         a.uninstallAudioDriver = { [weak self] in
             AudioDriverProbe.invalidate()
@@ -632,6 +665,8 @@ final class StatusMenu: NSObject {
         }
         a.setUpdateCheck = { [weak self] in self?.updates.setEnabled($0) }
         a.checkForUpdates = { [weak self] in self?.updates.check(manual: true) }
+        a.installUpdate = { [weak self] in self?.updates.installUpdate() }
+        a.cancelUpdate = { [weak self] in self?.updates.cancelInstall() }
         a.openUpdate = { [weak self] in
             self?.popover.performClose()
             self?.updates.openRelease()
@@ -838,8 +873,7 @@ final class StatusMenu: NSObject {
         let camera: SetupReadiness.Camera
         switch CameraBridge.probeAvailability() {
         case .ready: camera = .ready
-        case .obsInstalledNotActivated: camera = .obsInstalled
-        case .obsNotInstalled: camera = .obsMissing
+        case .notInstalled: camera = .notInstalled
         }
         return SetupReadiness(
             screenRecording: CGPreflightScreenCaptureAccess(),
@@ -898,16 +932,25 @@ final class StatusMenu: NSObject {
         }
         a.installAudioDriver = { [weak self] in
             AudioDriverProbe.invalidate()
-            self?.runBundledScript(folder: "Audio", scriptName: "InstallAudioDriver.command", label: "Audio driver")
+            self?.installAudioDriverAction()
         }
         a.installTouchID = { [weak self] in
             self?.runBundledScript(folder: "TouchID", scriptName: "InstallTouchID.command", label: "Touch ID")
         }
-        a.openOBS = { NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/OBS.app")) }
-        a.getOBS = { Self.open("https://obsproject.com/download") }
+        a.installCameraExtension = { CameraExtensionManager.shared.install() }
         let mode = fleet?.options.transportMode ?? HostController.savedTransportMode
         setupAssistant.show(readiness: { [weak self] in Self.setupReadiness(fleet: self?.fleet) },
                             transportMode: mode, actions: a)
+    }
+
+    private func installAudioDriverAction() {
+        popover.performClose()
+        if let pkgURL = Bundle.main.resourceURL?.appendingPathComponent("Audio/WiredDisplayAudio.pkg"),
+           FileManager.default.fileExists(atPath: pkgURL.path) {
+            NSWorkspace.shared.open(pkgURL)
+            return
+        }
+        runBundledScript(folder: "Audio", scriptName: "InstallAudioDriver.command", label: "Audio driver")
     }
 
     private func runBundledScript(folder: String, scriptName: String, label: String) {
@@ -1119,7 +1162,7 @@ func renderPanelLive(to directory: String) async {
 func renderSetupLive(to directory: String) async {
     let missing = SetupReadiness(screenRecording: true, accessibility: false, microphone: false,
                                  audioDriver: .notInstalled, touchID: .notInstalled, touchIDKeyEnrolled: false,
-                                 camera: .obsInstalled)
+                                 camera: .notInstalled)
     let ready = SetupReadiness(screenRecording: true, accessibility: true, microphone: true,
                                audioDriver: .installed, touchID: .installed, touchIDKeyEnrolled: true, camera: .ready)
     for appearance in [NSAppearance.Name.aqua, .darkAqua] {

@@ -32,7 +32,7 @@ final class SetupAssistantTests: XCTestCase {
         XCTAssertFalse(readiness(audio: .notLoaded).isReady(.audioDriver))
         XCTAssertFalse(readiness(touchID: .keyChanged).isReady(.touchID))
         XCTAssertFalse(readiness(touchID: .partial(missing: [.key])).isReady(.touchID))
-        XCTAssertFalse(readiness(camera: .obsInstalled).isReady(.camera))
+        XCTAssertFalse(readiness(camera: .notInstalled).isReady(.camera))
         XCTAssertTrue(readiness().everythingReady)
     }
 

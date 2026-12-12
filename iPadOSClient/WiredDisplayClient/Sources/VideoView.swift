@@ -58,6 +58,8 @@ final class VideoView: UIView, UIPointerInteractionDelegate, UIGestureRecognizer
     var onInput: ((InputEvent) -> Void)?
     /// A Mac action from the soft keyboard's bar: lock, volume, mute (P1-218).
     var onMacAction: ((SoftKeyboardMacAction) -> Void)?
+    /// Emergency 4-finger tap gesture to toggle the Controls panel when the floating button is hidden.
+    var onFourFingerTap: (() -> Void)?
     /// Shows the Mac's mute state on the bar's mute key.
     func setMacMuted(_ muted: Bool) { softKeyboard.setMacMuted(muted) }
 
@@ -245,6 +247,12 @@ final class VideoView: UIView, UIPointerInteractionDelegate, UIGestureRecognizer
         let three = ThreeFingerRecognizer(target: self, action: #selector(threeFingers(_:)))
         three.delegate = self
         addGestureRecognizer(three)
+        // Four-finger tap toggles the Controls panel (emergency gesture when floating button is hidden).
+        let fourFingerTap = UITapGestureRecognizer(target: self, action: #selector(fourFingerTapped(_:)))
+        fourFingerTap.numberOfTouchesRequired = 4
+        fourFingerTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        fourFingerTap.delegate = self
+        addGestureRecognizer(fourFingerTap)
         addInteraction(UIPointerInteraction(delegate: self))
         let pencilInteraction = UIPencilInteraction()
         pencilInteraction.delegate = self
@@ -320,6 +328,11 @@ final class VideoView: UIView, UIPointerInteractionDelegate, UIGestureRecognizer
         emit([.pointer(phase: .move, button: .none, x: x, y: y),
               .pointer(phase: .down, button: .right, x: x, y: y),
               .pointer(phase: .up, button: .right, x: x, y: y)])
+    }
+
+    @objc private func fourFingerTapped(_ recognizer: UITapGestureRecognizer) {
+        guard recognizer.state == .ended else { return }
+        onFourFingerTap?()
     }
 
     @objc private func pinched(_ recognizer: UIPinchGestureRecognizer) {

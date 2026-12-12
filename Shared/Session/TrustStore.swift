@@ -119,14 +119,38 @@ public struct KeychainStorage: TrustStore.Storage {
     public let service: String
     public init(service: String) { self.service = service }
 
-    private func query(_ account: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: service,
-         kSecAttrAccount as String: account]
+    private func query(_ account: String, dataProtection: Bool) -> [String: Any] {
+        var q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        #if os(macOS)
+        if dataProtection {
+            q[kSecUseDataProtectionKeychain as String] = true
+        }
+        #endif
+        return q
     }
 
     public func read(_ account: String) -> Data? {
-        var request = query(account)
+        #if os(macOS)
+        var dpReq = query(account, dataProtection: true)
+        dpReq[kSecReturnData as String] = true
+        dpReq[kSecMatchLimit as String] = kSecMatchLimitOne
+        var dpResult: CFTypeRef?
+        let dpStatus = SecItemCopyMatching(dpReq as CFDictionary, &dpResult)
+        if dpStatus == errSecSuccess {
+            return dpResult as? Data
+        }
+        // Only fall back to legacy login Keychain when Data Protection Keychain is unavailable
+        // (unsigned/ad-hoc builds or unit tests without a provisioning profile). Never trigger
+        // a blocking login Keychain ACL prompt on a Developer ID signed headless host.
+        if dpStatus != errSecMissingEntitlement {
+            return nil
+        }
+        #endif
+        var request = query(account, dataProtection: false)
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
@@ -135,10 +159,24 @@ public struct KeychainStorage: TrustStore.Storage {
     }
 
     public func write(_ account: String, _ data: Data) throws {
-        let status = SecItemUpdate(query(account) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        #if os(macOS)
+        let dpStatus = SecItemUpdate(query(account, dataProtection: true) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if dpStatus == errSecSuccess { return }
+        if dpStatus == errSecItemNotFound {
+            var dpItem = query(account, dataProtection: true)
+            dpItem[kSecValueData as String] = data
+            dpItem[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            let added = SecItemAdd(dpItem as CFDictionary, nil)
+            if added == errSecSuccess { return }
+            if added != errSecMissingEntitlement { throw Failure(status: added) }
+        } else if dpStatus != errSecMissingEntitlement {
+            throw Failure(status: dpStatus)
+        }
+        #endif
+        let status = SecItemUpdate(query(account, dataProtection: false) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if status == errSecSuccess { return }
         guard status == errSecItemNotFound else { throw Failure(status: status) }
-        var item = query(account)
+        var item = query(account, dataProtection: false)
         item[kSecValueData as String] = data
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let added = SecItemAdd(item as CFDictionary, nil)
@@ -146,6 +184,9 @@ public struct KeychainStorage: TrustStore.Storage {
     }
 
     public func delete(_ account: String) {
-        SecItemDelete(query(account) as CFDictionary)
+        #if os(macOS)
+        SecItemDelete(query(account, dataProtection: true) as CFDictionary)
+        #endif
+        SecItemDelete(query(account, dataProtection: false) as CFDictionary)
     }
 }

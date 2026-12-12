@@ -62,4 +62,26 @@ public enum UpdateCheck {
     public static func isSame(_ a: String, _ b: String) -> Bool {
         components(a) != nil && components(b) != nil && !isNewer(a, than: b) && !isNewer(b, than: a)
     }
+
+    /// True only for HTTPS release asset URLs belonging to `repository` on GitHub.
+    public static func isAllowedDownloadURL(_ url: URL, repository: String) -> Bool {
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
+        if host == "github.com" {
+            return url.path.hasPrefix("/\(repository)/releases/download/")
+        }
+        return host == "objects.githubusercontent.com" || host == "release-assets.githubusercontent.com"
+    }
+
+    /// Extracts `TeamIdentifier=<id>` from `codesign -dvv` stderr output.
+    /// Returns nil for ad-hoc builds (`not set`) or missing lines.
+    public static func parseTeamIdentifier(fromCodesignOutput output: String) -> String? {
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard line.hasPrefix("TeamIdentifier=") else { continue }
+            let value = String(line.dropFirst("TeamIdentifier=".count)).trimmingCharacters(in: .whitespaces)
+            guard !value.isEmpty, value.lowercased() != "not set" else { return nil }
+            return value
+        }
+        return nil
+    }
 }

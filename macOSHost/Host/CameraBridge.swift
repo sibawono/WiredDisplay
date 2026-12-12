@@ -8,13 +8,11 @@ import WDVideo
 
 /// Receives H.264 Annex-B camera frames from the iPad, decodes them with
 /// VideoToolbox to IOSurface-backed 1920x1080 BGRA pixel buffers, and pushes
-/// them directly into OBS Virtual Camera's CoreMediaIO sink stream without
-/// requiring OBS Studio to be open.
+/// them directly into WiredDisplay Camera's native CoreMediaIO sink stream.
 final class CameraBridge: @unchecked Sendable {
     enum Availability: Equatable, Sendable {
         case ready(deviceName: String)
-        case obsInstalledNotActivated
-        case obsNotInstalled
+        case notInstalled
     }
 
     struct Status: Equatable, Sendable {
@@ -24,7 +22,7 @@ final class CameraBridge: @unchecked Sendable {
         var lastError: String?
     }
 
-    static let obsDeviceUID = "7626645E-4425-469E-9D8B-97E0FA59AC75"
+    static let wiredDisplayDeviceUID = "57444341-4D45-5241-0000-000000000001"
     static let targetWidth = 1920
     static let targetHeight = 1080
 
@@ -33,7 +31,7 @@ final class CameraBridge: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "dev.wireddisplay.camera-bridge", qos: .userInteractive)
     private let stateLock = NSLock()
-    private var cachedStatus = Status(availability: .obsNotInstalled, active: false, fps: 0, lastError: nil)
+    private var cachedStatus = Status(availability: .notInstalled, active: false, fps: 0, lastError: nil)
     private var pendingFrames = 0
     /// After a frame is dropped before decoding, only a keyframe may be decoded next
     /// (CAM-AUDIT-004). Guarded by `stateLock`.
@@ -53,6 +51,7 @@ final class CameraBridge: @unchecked Sendable {
     private var sinkStreamID: CMIOStreamID = 0
     private var sinkQueue: CMSimpleQueue?
     private var sinkStarted = false
+    private var activeDeviceName = "WiredDisplay Camera"
 
     private var formatDescription: CMVideoFormatDescription?
     private var parameterSets: [[UInt8]] = []
@@ -82,9 +81,12 @@ final class CameraBridge: @unchecked Sendable {
         stateLock.withLock { cachedStatus }
     }
 
-    func refreshAvailability() {
+    func refreshAvailability(completion: (@Sendable () -> Void)? = nil) {
         queue.async { [weak self] in
-            guard let self else { return }
+            guard let self else {
+                completion?()
+                return
+            }
             let avail = Self.probeAvailability()
             var changed = false
             let snapshot: Status = self.stateLock.withLock {
@@ -95,6 +97,7 @@ final class CameraBridge: @unchecked Sendable {
                 return self.cachedStatus
             }
             if changed { self.onStatusChange?(snapshot) }
+            completion?()
         }
     }
 
@@ -158,16 +161,20 @@ final class CameraBridge: @unchecked Sendable {
     // MARK: - CoreMediaIO discovery
 
     static func probeAvailability() -> Availability {
-        if findOBSSink() != nil {
-            return .ready(deviceName: "OBS Virtual Camera")
+        if let found = findCameraSink() {
+            return .ready(deviceName: found.name)
         }
-        if FileManager.default.fileExists(atPath: "/Applications/OBS.app") {
-            return .obsInstalledNotActivated
-        }
-        return .obsNotInstalled
+        return .notInstalled
     }
 
-    private static func findOBSSink() -> (device: CMIODeviceID, sink: CMIOStreamID)? {
+    private static func findCameraSink() -> (device: CMIODeviceID, sink: CMIOStreamID, name: String)? {
+        if let native = findSink(forUID: wiredDisplayDeviceUID) {
+            return (native.device, native.sink, "WiredDisplay Camera")
+        }
+        return nil
+    }
+
+    private static func findSink(forUID targetUID: String) -> (device: CMIODeviceID, sink: CMIOStreamID)? {
         let sysObj = CMIOObjectID(kCMIOObjectSystemObject)
         let devSize = propertyDataSize(sysObj, CMIOObjectPropertySelector(kCMIOHardwarePropertyDevices))
         guard devSize > 0 else { return nil }
@@ -185,8 +192,7 @@ final class CameraBridge: @unchecked Sendable {
 
         for dev in devices {
             let uid = stringProperty(dev, CMIOObjectPropertySelector(kCMIODevicePropertyDeviceUID))
-            // Match strictly by OBS Virtual Camera's verified device UID (CAM-AUDIT-003).
-            guard uid == obsDeviceUID else { continue }
+            guard uid == targetUID else { continue }
 
             let streamSize = propertyDataSize(dev, CMIOObjectPropertySelector(kCMIODevicePropertyStreams))
             guard streamSize > 0 else { continue }
@@ -248,36 +254,26 @@ final class CameraBridge: @unchecked Sendable {
     private func startOnQueue() {
         if sinkStarted { return }
         lastError = nil
-        guard let found = Self.findOBSSink() else {
-            let avail = Self.probeAvailability()
-            lastError = avail == .obsInstalledNotActivated
-                ? "Open OBS Studio once and click Start Virtual Camera to register it."
-                : "OBS Virtual Camera not found."
-            publishStatus(availability: avail)
+        guard let found = Self.findCameraSink() else {
+            lastError = "WiredDisplay Camera extension is not installed yet."
+            publishStatus(availability: .notInstalled)
             return
         }
 
         var unmanagedQueue: Unmanaged<CMSimpleQueue>?
         let qStatus = CMIOStreamCopyBufferQueue(found.sink, { _, _, _ in }, nil, &unmanagedQueue)
         guard qStatus == noErr, let q = unmanagedQueue?.takeRetainedValue() else {
-            lastError = "Could not open OBS Virtual Camera sink queue (\(qStatus))."
+            lastError = "Could not open \(found.name) sink queue (\(qStatus))."
             Log.error("camera: CMIOStreamCopyBufferQueue failed (\(qStatus))")
-            publishStatus(availability: .ready(deviceName: "OBS Virtual Camera"))
+            publishStatus(availability: .ready(deviceName: found.name))
             return
-        }
-
-        let obsRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.obsproject.obs-studio").isEmpty
-        if obsRunning {
-            Log.warn("camera: OBS Studio is currently running; if OBS Virtual Camera is active in OBS, frames may contend on the same sink")
         }
 
         let startStatus = CMIODeviceStartStream(found.device, found.sink)
         guard startStatus == noErr else {
-            lastError = obsRunning
-                ? "OBS Studio is running and may own OBS Virtual Camera. Quit OBS Studio to use the iPad camera."
-                : "OBS Virtual Camera rejected sink stream (\(startStatus))."
-            Log.error("camera: CMIODeviceStartStream failed (\(startStatus), obsRunning=\(obsRunning))")
-            publishStatus(availability: .ready(deviceName: "OBS Virtual Camera"))
+            lastError = "\(found.name) rejected sink stream (\(startStatus))."
+            Log.error("camera: CMIODeviceStartStream failed (\(startStatus))")
+            publishStatus(availability: .ready(deviceName: found.name))
             return
         }
 
@@ -285,12 +281,13 @@ final class CameraBridge: @unchecked Sendable {
         sinkStreamID = found.sink
         sinkQueue = q
         sinkStarted = true
+        activeDeviceName = found.name
         framesInWindow = 0
         enqueuedFrames = 0
         windowStart = ProcessInfo.processInfo.systemUptime
         currentFPS = 0
-        Log.info("camera: started OBS Virtual Camera sink (device=\(found.device), stream=\(found.sink))")
-        publishStatus(availability: .ready(deviceName: "OBS Virtual Camera"))
+        Log.info("camera: started \(found.name) sink (device=\(found.device), stream=\(found.sink))")
+        publishStatus(availability: .ready(deviceName: found.name))
         lastKeyframeRequestAt = 0 // a fresh start always asks, whatever a drop asked just before
         requestKeyframeThrottled()
     }
@@ -301,7 +298,7 @@ final class CameraBridge: @unchecked Sendable {
             if status != noErr {
                 Log.info("camera: CMIODeviceStopStream returned \(status)")
             }
-            Log.info("camera: stopped OBS Virtual Camera sink")
+            Log.info("camera: stopped \(activeDeviceName) sink")
         }
         sinkStarted = false
         sinkQueue = nil
@@ -527,7 +524,7 @@ final class CameraBridge: @unchecked Sendable {
             windowStart = uptime
             if measured != currentFPS {
                 currentFPS = measured
-                publishStatus(availability: .ready(deviceName: "OBS Virtual Camera"))
+                publishStatus(availability: .ready(deviceName: activeDeviceName))
             }
         }
     }

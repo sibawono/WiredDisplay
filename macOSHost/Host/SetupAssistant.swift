@@ -46,8 +46,7 @@ struct SetupActions {
     var allowMicrophone: () -> Void = {}
     var installAudioDriver: () -> Void = {}
     var installTouchID: () -> Void = {}
-    var getOBS: () -> Void = {}
-    var openOBS: () -> Void = {}
+    var installCameraExtension: () -> Void = {}
     var finish: () -> Void = {}
 }
 
@@ -388,7 +387,7 @@ private struct SetupSplitPage: View {
     private var subtitle: String {
         switch step {
         case .connection:
-            return "You can change this later in the menu bar under WiredDisplay › General."
+            return "You can change this later in Settings › General."
         case .permissions:
             return "macOS asks once for each permission. WiredDisplay uses them only while an iPad is connected."
         case .audioDriver:
@@ -396,9 +395,9 @@ private struct SetupSplitPage: View {
         case .touchID:
             return "Approve sudo, the Lock Screen, and admin dialogs on this Mac using your iPad."
         case .camera:
-            return "Use your iPad’s front camera in Mac video apps via “OBS Virtual Camera” (requires free OBS Studio)."
+            return "Use your iPad’s front camera in Zoom, Meet, or FaceTime via the native “WiredDisplay Camera” extension."
         case .done:
-            return "Connect your iPad and open WiredDisplay on it. Anything skipped stays available in the menu bar."
+            return "Connect your iPad and open WiredDisplay on it. Anything skipped stays available in Settings."
         case .welcome:
             return ""
         }
@@ -495,7 +494,7 @@ private struct SetupSplitPage: View {
                 if !r.audioDriverReady {
                     GroupDivider()
                     ActionRow(button: audioButton, enabled: true, action: model.actions.installAudioDriver,
-                              note: "Opens Terminal and asks for your Mac password once. Mac sound pauses briefly while Core Audio restarts.")
+                              note: "Opens macOS Installer and asks for your Mac password once. Mac sound pauses briefly while Core Audio restarts.")
                 }
                 if !r.microphone {
                     GroupDivider()
@@ -510,7 +509,7 @@ private struct SetupSplitPage: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("Optional. Follow the 3-step checklist anytime in WiredDisplay › Audio.")
+                Text("Optional. Follow the 3-step checklist anytime in Settings › Audio.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -565,7 +564,7 @@ private struct SetupSplitPage: View {
                 }
             }
             if !r.touchIDReady {
-                Text("Optional. You can set up Touch ID & Face ID anytime in WiredDisplay › Touch ID & Security.")
+                Text("Optional. You can set up Touch ID & Face ID anytime in Settings › Biometrics & Security.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             }
@@ -603,23 +602,18 @@ private struct SetupSplitPage: View {
             InsetGroup {
                 switch r.camera {
                 case .ready:
-                    StatusRow(symbol: "video", title: "OBS Virtual Camera is ready",
-                              detail: "Pick “OBS Virtual Camera” in your video app. OBS Studio does not need to stay open.", state: .ok)
-                case .obsInstalled:
-                    StatusRow(symbol: "video.slash", title: "Start OBS Virtual Camera once",
-                              detail: "Open OBS Studio, click Start Virtual Camera once, then quit OBS.", state: .attention)
+                    StatusRow(symbol: "video", title: "WiredDisplay Camera is ready",
+                              detail: "Pick “WiredDisplay Camera” in Zoom, Google Meet, FaceTime, or any video app.", state: .ok)
+                case .notInstalled:
+                    StatusRow(symbol: "video.slash", title: "WiredDisplay Camera is not installed",
+                              detail: "Install the built-in macOS Camera Extension and approve it in System Settings.", state: .off)
                     GroupDivider()
-                    ActionRow(button: "Open OBS Studio", enabled: true, action: model.actions.openOBS, note: nil)
-                case .obsMissing:
-                    StatusRow(symbol: "video.slash", title: "OBS Studio is not installed",
-                              detail: "Download it from obsproject.com, open it, and click Start Virtual Camera once.", state: .off)
-                    GroupDivider()
-                    ActionRow(button: "Get OBS Studio…", enabled: true, action: model.actions.getOBS,
-                              note: "Opens obsproject.com in your browser.")
+                    ActionRow(button: "Install Camera Extension", enabled: true, action: model.actions.installCameraExtension,
+                              note: "No third-party apps required.")
                 }
             }
             if !r.cameraReady {
-                Text("Optional. You can configure iPad Camera anytime in WiredDisplay › Camera.")
+                Text("Optional. You can configure iPad Camera anytime in Settings › Camera.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             }
@@ -632,7 +626,7 @@ private struct SetupSplitPage: View {
                        later: nil, onSelect: { go(.connection) })
             GroupDivider()
             SummaryRow(title: "Permissions", ready: r.permissionsReady, detail: "All allowed",
-                       later: "General", missing: "Not all allowed", onSelect: { go(.permissions) })
+                       later: "Overview", missing: "Not all allowed", onSelect: { go(.permissions) })
             GroupDivider()
             SummaryRow(title: "Audio Driver", ready: r.audioDriverReady, detail: "Installed",
                        later: "Audio", onSelect: { go(.audioDriver) })

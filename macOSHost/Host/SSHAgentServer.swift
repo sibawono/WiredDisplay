@@ -122,22 +122,31 @@ final class SSHAgentServer: @unchecked Sendable {
         return pub
     }
 
+    private static func baseKeychainQuery(dataProtection: Bool) -> [String: Any] {
+        var q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: NSUserName(),
+        ]
+        if dataProtection {
+            q[kSecUseDataProtectionKeychain as String] = true
+        }
+        return q
+    }
+
     private static func savePrivateKeyRaw(_ raw: Data) -> Bool {
-        let account = NSUserName()
-        let del: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: account,
-        ]
-        SecItemDelete(del as CFDictionary)
-        let add: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: account,
-            kSecValueData as String: raw,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-        ]
-        let st = SecItemAdd(add as CFDictionary, nil)
+        SecItemDelete(baseKeychainQuery(dataProtection: true) as CFDictionary)
+        var dpAdd = baseKeychainQuery(dataProtection: true)
+        dpAdd[kSecValueData as String] = raw
+        dpAdd[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        var st = SecItemAdd(dpAdd as CFDictionary, nil)
+        if st == errSecMissingEntitlement {
+            SecItemDelete(baseKeychainQuery(dataProtection: false) as CFDictionary)
+            var legacyAdd = baseKeychainQuery(dataProtection: false)
+            legacyAdd[kSecValueData as String] = raw
+            legacyAdd[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            st = SecItemAdd(legacyAdd as CFDictionary, nil)
+        }
         if st != errSecSuccess {
             Log.warn("ssh-agent: Keychain save failed (OSStatus \(st))")
             return false
@@ -146,15 +155,18 @@ final class SSHAgentServer: @unchecked Sendable {
     }
 
     private static func loadPrivateKey() -> Curve25519.Signing.PrivateKey? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: NSUserName(),
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
+        var dpQuery = baseKeychainQuery(dataProtection: true)
+        dpQuery[kSecReturnData as String] = true
+        dpQuery[kSecMatchLimit as String] = kSecMatchLimitOne
         var ref: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &ref) == errSecSuccess,
+        var st = SecItemCopyMatching(dpQuery as CFDictionary, &ref)
+        if st == errSecMissingEntitlement {
+            var legacyQuery = baseKeychainQuery(dataProtection: false)
+            legacyQuery[kSecReturnData as String] = true
+            legacyQuery[kSecMatchLimit as String] = kSecMatchLimitOne
+            st = SecItemCopyMatching(legacyQuery as CFDictionary, &ref)
+        }
+        guard st == errSecSuccess,
               var data = ref as? Data else { return nil }
         defer { data.resetBytes(in: 0..<data.count) }
         return try? Curve25519.Signing.PrivateKey(rawRepresentation: data)

@@ -479,6 +479,18 @@ static void *unlock_worker(void *arg) {
                     AuthorizationValue userVal = { usr_len + 1, username };
                     m->plugin->callbacks->SetContextValue(m->engine, kAuthorizationEnvironmentUsername,
                                                           kAuthorizationContextFlagExtractable, &userVal);
+                    // authd's _evaluate_class_mechanism only creates a credential_t on the
+                    // AuthorizationRef when AGENT_CONTEXT_UID ("uid") is present. Without it,
+                    // multi-process clients like Installer.app -> installd pass an AuthorizationRef
+                    // with no credential and fail with PKInstallErrorDomain Code=100.
+                    uint32_t uid32 = (uint32_t)uid;
+                    AuthorizationValue uidVal = { sizeof(uid32), &uid32 };
+                    m->plugin->callbacks->SetContextValue(m->engine, "uid",
+                                                          kAuthorizationContextFlagExtractable, &uidVal);
+                    uint32_t gid32 = (uint32_t)gid;
+                    AuthorizationValue gidVal = { sizeof(gid32), &gid32 };
+                    m->plugin->callbacks->SetContextValue(m->engine, "gid",
+                                                          kAuthorizationContextFlagExtractable, &gidVal);
                 }
                 m->plugin->callbacks->SetResult(m->engine, kAuthorizationResultAllow);
                 mech_release(m);

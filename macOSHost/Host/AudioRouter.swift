@@ -81,16 +81,19 @@ final class AudioRouter: @unchecked Sendable {
     }
 
     /// Best physical Mac output device for "Both Speakers" mirroring (any thread).
-    /// Prefers the last non-WiredDisplay output, then built-in speakers, then any real output.
+    /// Prefers the last non-WiredDisplay physical output, then built-in speakers, then any physical output.
     func preferredMacSpeaker() -> AudioDeviceID? {
         let devices = AudioDevices.all()
-        let usable: (AudioDeviceInfo) -> Bool = { info in
-            WiredAudioDevice(rawValue: info.uid) == nil && info.outputChannels > 0
+        let isPhysical: (AudioDeviceInfo) -> Bool = { info in
+            WiredAudioDevice(rawValue: info.uid) == nil
+                && info.outputChannels > 0
+                && info.transport != kAudioDeviceTransportTypeVirtual
+                && info.transport != kAudioDeviceTransportTypeAggregate
         }
         let remembered = lastRealOutput.withLock { $0 }
-        let target = devices.first { $0.id == remembered && usable($0) }
-            ?? devices.first { usable($0) && $0.transport == kAudioDeviceTransportTypeBuiltIn }
-            ?? devices.first(where: usable)
+        let target = devices.first { $0.id == remembered && isPhysical($0) }
+            ?? devices.first { isPhysical($0) && $0.transport == kAudioDeviceTransportTypeBuiltIn }
+            ?? devices.first(where: isPhysical)
         return target?.id
     }
 

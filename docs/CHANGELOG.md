@@ -4183,3 +4183,88 @@ The jump (warp 0.64) also came before the icon had collapsed (0.78), so the inwa
 
 **Change:**
 - **`macOSHost/Host/SettingsWindow.swift`:** removed `Section(isExpanded:)` bindings and applied `.collapsible(false)` to all sidebar groups so every section stays permanently expanded.
+
+
+
+## CHANGE ID: P1-251 — Fix Installer.app (.pkg) failing after iPad Touch ID approval
+
+**Symptom:** Approving a `.pkg` installer prompt via iPad Touch ID (`WiredDisplayAuth:admin`) caused `Installer.app` to log `Administrator authorization granted`, followed immediately by `installd` rejecting the install with `PKInstallErrorDomain Code=100 "Authorization is required to install the packages."`. Cancelling the iPad prompt and falling back to the Mac password dialog succeeded.
+
+**Root Cause:** In Apple's `authd` (`_evaluate_class_mechanism`), a `class: evaluate-mechanisms` rule only mints a `credential_t` (and right credential on least-privileged tokens) on the `AuthorizationRef` if the mechanism sets `AGENT_CONTEXT_UID` (`"uid"`). `WiredDisplayAuth:admin` previously only set `kAuthorizationEnvironmentUsername`, so `authd` attached no credential to `Installer.app`'s `AuthorizationRef`. When `Installer.app` externalized the `AuthorizationRef` and passed it to `installd`, `installd`'s non-interactive `AuthorizationCopyRights` check for `system.install.software` found no valid admin credential and failed.
+
+**Change:**
+- **`MacVirtualDevices/AuthPlugin/WiredDisplayAuth.c`:** set `AGENT_CONTEXT_UID` (`"uid"`, `uint32_t`) and `AGENT_CONTEXT_GID` (`"gid"`, `uint32_t`) via `SetContextValue(..., kAuthorizationContextFlagExtractable, ...)` alongside `kAuthorizationEnvironmentUsername` when `WiredDisplayAuth:admin` verifies the iPad Secure Enclave signature.
+- **`macOSHost/Host/SettingsWindow.swift`:** always show a **Reinstall…** button in **Biometrics & Security → Biometric Auth Module** when already installed, so users can update/repair the bundled `WiredDisplayAuth.bundle` and `pam_wireddisplay.so` in one click after app updates.
+
+**Verified:** `scripts/build-pam-modules.sh` (0 warnings), `swift test`, and rebuilt `WiredDisplayHost.app` with updated bundled `WiredDisplayAuth.bundle`.
+
+
+## CHANGE ID: P1-252 — Prevent Settings window pill/button truncation across all panes
+
+**Feedback:** Rows with multiple trailing buttons and status pills (such as `Audio → Virtual Audio Driver`) compressed and truncated labels (`Activ / e`, `Unin…`, `Re-c…`, `Sound…`) at default window widths.
+
+**Change:**
+- **`macOSHost/Host/SettingsWindow.swift`:**
+  - Enforced `.fixedSize()` on `SettingsRow`'s trailing control slot and `.lineLimit(1)` + `.fixedSize()` on `statusPill(...)` and `audioStepRow` action buttons so badges and buttons never wrap or truncate.
+  - Moved multi-button action bars out of `SettingsRow` trailing slots into a dedicated indented action bar (`.padding(.leading, 40)`) below the row across **Audio** (`Virtual Audio Driver`, also adding **Reinstall…**), **Overview** (`Diagnostics & Setup`), **Camera** (`OBS Studio`), **Biometrics & Security** (`SSH Credentials`), and **General** (`WiredDisplay Host`).
+  - Stacked the **Overview** hero card cleanly into 3 single-line rows (status title, resolution subtitle, and `Connected for …` caption) with `.frame(maxWidth: .infinity, alignment: .leading)` so the title and uptime no longer wrap into two side-by-side columns.
+  - Replaced the cramped segmented `Transport Mode` picker in **General** with a full-width 3-card `TransportModeVisualPicker` (`USB-C`, `Auto`, `Wi-Fi`) featuring large SF Symbol icon badges and concise subtitles below the row.
+
+
+## CHANGE ID: P1-253 — Developer ID signing/notarization pipeline and Native CMIOExtension Virtual Camera
+
+**Objective:** Upgrade macOS signing to `Developer ID Application` (Hardened Runtime + Apple Timestamp + optional `notarytool` notarization/stapling) and replace the OBS Virtual Camera dependency with a native macOS CoreMediaIO Camera System Extension (`WiredDisplay Camera`).
+
+**Change:**
+- **`scripts/build-host-app.sh`, `scripts/build-audio-driver.sh`, `scripts/build-pam-modules.sh`, `scripts/build-dmg.sh`:** auto-select `Developer ID Application` (falling back to `Apple Development` or ad-hoc `-` for source builds), sign all binaries (`WiredDisplayHost.app`, `WiredDisplayAudio.driver`, `pam_wireddisplay.so`, `WiredDisplayAuth.bundle`, `SignRelay.app`, and `.dmg`) with Hardened Runtime and Apple secure timestamps, embed Developer ID provisioning profiles and `app.wireddisplay.host.camera.systemextension` when profiles are present in `docs/evidence/profiles/`, and support `NOTARY_PROFILE=...` notarization + stapling in `build-dmg.sh`.
+- **`MacVirtualDevices/CameraExtension/WiredDisplayCameraExtension.swift` & `scripts/build-camera-extension.sh`:** native `CMIOExtension` (`WiredDisplay Camera`, device UID `57444341-4D45-5241-0000-000000000001`) with `com.apple.security.application-groups` matching `CMIOExtensionMachServiceName`, exposing a `1920×1080` `32BGRA` source stream (for Zoom, Meet, FaceTime, Teams, Photo Booth) and a 3-buffer zero-copy sink stream fed by `CameraBridge`, with a lightweight idle placeholder frame.
+- **`macOSHost/Host/CameraExtensionManager.swift`, `CameraBridge.swift`, `main.swift`, `StatusPanel.swift`, `SettingsWindow.swift`, `SetupAssistant.swift`, `Shared/HostCore/SetupAssistant.swift`, `iPadOSClient/WiredDisplayClient/Sources/ClientUI.swift`, `README.md`, `docs/share/PANDUAN-INSTALASI.txt`:** added `OSSystemExtensionManager` activation/deactivation manager, removed all OBS Virtual Camera dependencies and UI copy across host, iPad client, and docs, and added a **WiredDisplay Camera Extension (Native)** card with Install / Reinstall / Uninstall / Re-check controls in **Settings → Camera**.
+- **`Shared/Session/TrustStore.swift`, `macOSHost/Host/LocalAuthAutofill.swift`, `macOSHost/Host/SSHAgentServer.swift`, `scripts/build-host-app.sh`:** migrated all macOS Keychain storage to **Data Protection Keychain (`kSecUseDataProtectionKeychain: true`)** backed by `keychain-access-groups` (with automatic fallback only on `errSecMissingEntitlement` for unsigned builds), eliminating blocking login Keychain ACL prompts across notarized updates on headless Macs.
+- **`scripts/notarize-app.sh`, `scripts/upload-testflight.sh`, `iPadOSClient/WiredDisplayClient/Info.plist`:** added one-command macOS notarization/stapling helper, iPad TestFlight archive/upload script (`app.wireddisplay.client`), and `ITSAppUsesNonExemptEncryption = false`.
+
+**Verified:** `scripts/build-camera-extension.sh`, `INSTALL_DIR=/Applications scripts/build-host-app.sh`, `codesign --verify --strict --deep /Applications/WiredDisplayHost.app`, and `swift test` (all green).
+
+
+## CHANGE ID: P1-254 — Fix Removable Volumes TCC prompt, Both Speakers on MacBook Pro, and add Hide iPad Controls Button
+
+**Feedback (Reddit user report):**
+1. Plugging in a USB drive triggered macOS's *"WiredDisplay would like to access files on a removable volume"* TCC prompt.
+2. *"Play on Mac speakers too"* (`Both Speakers`) produced no sound on MacBook Pro speakers.
+3. Requested an option on the Mac to hide the floating Controls circle on the iPad while connected for a completely clean display.
+
+**Change:**
+- **`Shared/CAoaUSB/WDAoaUSB.c`:** replaced `IOCreatePlugInInterfaceForService` (`IOUSBDeviceUserClient` / `IOUSBInterfaceUserClient`) calls during `wd_aoa_discover()` and `find_device_by_location()` with pure read-only IORegistry property inspection (`IORegistryEntryCreateCFProperty` + `IORegistryEntryGetChildIterator`), skipping hubs (`0x09`) and USB Mass Storage (`0x08`) devices. Plugging in USB drives/SSDs never triggers the Removable Volumes TCC prompt.
+- **`macOSHost/Host/AudioRouter.swift` & `HostAudioBridge.swift`:** filtered out virtual/aggregate audio devices in `preferredMacSpeaker()`, explicitly connected `mainMixerNode -> outputNode` with `format: nil` and called `engine.prepare()` before `engine.start()` so `AVAudioEngine` adapts cleanly to MacBook Pro hardware sample rates (44.1 / 48 kHz) and multi-channel speaker layouts, and logged the resolved physical speaker name.
+- **`Shared/Session/Messages.swift`, `macOSHost/Host/{HostController,StatusPanel,SettingsWindow,main}.swift`, `iPadOSClient/WiredDisplayClient/Sources/{ClientSession,ClientApp}.swift`:** added `ControlMessage.controlsButtonHidden(Bool)` and a **Hide Floating Controls Button on iPad** toggle in **Settings → Display** (persisted via `wd.hideIPadControlsButton`); hides the floating circle on the iPad while streaming and automatically restores it when disconnected.
+
+
+## CHANGE ID: P1-255 — Signed macOS Installer .pkg for Audio Driver, Optional vs Required Readiness UI, and UX polish
+
+**Change:**
+- **`scripts/build-host-app.sh` & `macOSHost/Host/main.swift`:** build and sign `WiredDisplayAudio.pkg` (`pkgbuild` + `productsign` with `Developer ID Installer` + Apple timestamp) inside `Contents/Resources/Audio/` when a Developer ID Installer identity is available, and open it via native macOS `Installer.app` on **Install Audio Driver…** (keeping `InstallAudioDriver.command` as fallback for unsigned source builds). Default `INSTALL_DIR` to `/Applications` when writable.
+- **`macOSHost/Host/SettingsWindow.swift`:** distinguished required permissions (`Screen Recording`, `Accessibility`) from optional extras (`Audio Driver`, `WiredDisplay Camera`, `Touch ID & Face ID`) in **Overview → System Readiness** using neutral styling and `.bordered` buttons for optional items.
+- **`macOSHost/Host/HostController.swift`, `SettingsWindow.swift`, `iPadOSClient/WiredDisplayClient/Sources/{ClientSession,ClientApp,VideoView}.swift`:** always send `controlsButtonHidden` on connect, reset `controlsButtonHidden = false` on disconnect, added a 4-finger tap emergency gesture in `VideoView` to open/close Controls when the floating button is hidden, and added a 3.2 s Liquid Glass capsule toast (`Controls hidden · Tap with 4 fingers to open`) on the iPad plus matching subtitle in Mac **Settings → Display**.
+- **`macOSHost/Host/SetupAssistant.swift` & `scripts/build-dmg.sh`:** updated onboarding copy to reference `Settings › …`, `/Applications`, native `WiredDisplay Camera`, and notarized signing status.
+
+
+## CHANGE ID: P1-256 — Host & iPad UX audit polish (optional extras, guarded toggles, and unified navigation copy)
+
+**Change:**
+- **`macOSHost/Host/StatusPanel.swift` & `SettingsWindow.swift`:**
+  - Introduced `audioNeedsAttention` so orange warning badges/triangles only appear when the audio driver is broken/outdated, installed without mic permission, or the user turned on Mac Sound on iPad — avoiding false warnings for MacBook Pro users who intentionally skip optional iPad Audio.
+  - Guarded **Use iPad as Mac Camera** in both the menu bar popover (`Set Up…` button when extension is not installed) and **Settings → Camera** (disabled with clear subtitle when not installed), and replaced the menu bar **Touch, Pencil & Keyboard** toggle with a direct `Allow…` button when Accessibility permission is missing.
+- **`macOSHost/Host/SetupAssistant.swift` & `iPadOSClient/WiredDisplayClient/Sources/ClientUI.swift`:** updated all remaining stale UI path references to match the current macOS Installer (`.pkg`), `Settings › Audio`, `Settings › Camera`, `Settings › Biometrics & Security`, `Overview`, and `Touch, Pencil & Keyboard`.
+
+## CHANGE ID: P1-257 — Native in-app Download & Install updater with cryptographic verification
+
+**OBJECTIVE:** Allow `WiredDisplayHost.app` to download, cryptographically verify, atomically replace, and relaunch newer macOS releases directly from GitHub Releases without requiring third-party updater frameworks or a dedicated server.
+
+**FILES CHANGED:** `Shared/HostCore/UpdateCheck.swift`, `Tests/Unit/WDHostCoreTests/UpdateCheckTests.swift`, `macOSHost/Host/UpdateChecker.swift`, `macOSHost/Host/SettingsWindow.swift`, `macOSHost/Host/StatusPanel.swift`, `macOSHost/Host/main.swift`.
+
+**IMPLEMENTATION SUMMARY:**
+- Extended `UpdateChecker` to discover the `WiredDisplay-*.dmg` asset from GitHub's latest release endpoint, enforce GitHub-only HTTPS download & redirect URLs (`UpdateCheck.isAllowedDownloadURL`), stream live download progress with cancellation, and extract `WiredDisplayHost.app` via read-only `hdiutil` + `ditto`.
+- Added strict pre-swap verification: `codesign --verify --deep --strict`, `CFBundleIdentifier` match, non-downgrade version check, `TeamIdentifier` match against the running app (`UpdateCheck.parseTeamIdentifier`), and `spctl --assess` Apple Notarization check.
+- Added atomic bundle swap & relaunch helper (with automatic rollback on failure and native admin dialog fallback for non-admin accounts), wired into both `SettingsWindow` (General › Updates & Application) and `StatusPanel`.
+- Added unit tests for `isAllowedDownloadURL` and `parseTeamIdentifier` in `UpdateCheckTests`.
+
+**VERIFICATION:** `swift build --product WiredDisplayHost` (0 errors, 0 warnings) and `swift test` (all suites passing, 0 failures).

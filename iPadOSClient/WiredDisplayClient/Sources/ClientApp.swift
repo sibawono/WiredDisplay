@@ -1110,6 +1110,8 @@ struct RootView: View {
     /// Simulator demo only (`-wdDemoWarp`): shows the Connected stage without a Mac.
     @State private var demoConnected = false
     @State private var lastVideoHiddenAt: Date? = nil
+    @State private var showHiddenControlsHint = false
+    @State private var hiddenControlsHintTask: Task<Void, Never>? = nil
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.wdReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -1140,16 +1142,78 @@ struct RootView: View {
             if showControls {
                 controlsPanel(in: space, buttonX: origin.x, buttonY: origin.y, morph: morph)
             }
-            if !(showControls && morph) {
+            let hideFloatingButton = connection.phase == .streaming && connection.controlsButtonHidden && !showControls
+            if !(showControls && morph) && !hideFloatingButton {
                 // The unfolding glass takes the button's place at once, and gives it back at the end.
                 controlsButton(origin: origin, range: range, space: space)
                     .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.14).delay(0.24)),
                                             removal: .identity))
             }
+            if showHiddenControlsHint && hideFloatingButton {
+                VStack {
+                    HStack(spacing: 8) {
+                        Image(systemName: "hand.tap")
+                            .font(.wd(13, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.92))
+                        Text("Controls hidden · Tap with 4 fingers to open")
+                            .font(.wd(12.5, weight: .medium))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .wdGlassCapsule(
+                        tint: Color(red: 0.06, green: 0.09, blue: 0.14).opacity(0.35),
+                        interactive: false,
+                        fallbackFill: reduceTransparency ? Color(red: 0.11, green: 0.13, blue: 0.17) : Color.black.opacity(0.55),
+                        fallbackStroke: .white.opacity(contrast == .increased ? 0.45 : 0.14)
+                    )
+                    .environment(\.colorScheme, .dark)
+                    .padding(.top, 20)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .allowsHitTesting(false)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onAppear {
+            app.videoView.onFourFingerTap = {
+                setControls(!showControls)
+            }
+        }
+        .onChange(of: connection.controlsButtonHidden) { _, hidden in
+            if hidden && connection.phase == .streaming {
+                flashHiddenControlsHint()
+            } else {
+                hiddenControlsHintTask?.cancel()
+                showHiddenControlsHint = false
+            }
+        }
+        .onChange(of: connection.phase) { _, phase in
+            if phase == .streaming && connection.controlsButtonHidden {
+                flashHiddenControlsHint()
+            } else if phase != .streaming {
+                hiddenControlsHintTask?.cancel()
+                showHiddenControlsHint = false
+            }
+        }
         .onChange(of: showControls) { _, open in
             if !open { app.videoView.becomeFirstResponder() }
+        }
+    }
+
+    private func flashHiddenControlsHint() {
+        hiddenControlsHintTask?.cancel()
+        withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82)) {
+            showHiddenControlsHint = true
+        }
+        hiddenControlsHintTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3.2))
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.28)) {
+                showHiddenControlsHint = false
+            }
         }
     }
 

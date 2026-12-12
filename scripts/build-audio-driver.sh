@@ -41,9 +41,17 @@ cat > "$BUNDLE/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-IDENTITY="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk '/Apple Development/ {print $2; exit}')}"
+IDENTITY="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk '/Developer ID Application/ {print $2; exit}')}"
+IDENTITY="${IDENTITY:-$(security find-identity -v -p codesigning | awk '/Apple Development/ {print $2; exit}')}"
+IDENTITY="${IDENTITY:--}"
+TS_FLAG="--timestamp"
+RUNTIME_ARGS=(--options runtime)
+if [[ "$IDENTITY" == "-" ]]; then
+  TS_FLAG="--timestamp=none"
+  RUNTIME_ARGS=()
+fi
 xattr -cr "$BUNDLE"
-codesign --force --timestamp=none --sign "${IDENTITY:--}" "$BUNDLE"
+codesign --force "${RUNTIME_ARGS[@]}" "$TS_FLAG" --sign "$IDENTITY" "$BUNDLE"
 codesign --verify --strict "$BUNDLE"
 mkdir -p "$OUT"
 rm -rf "$DRIVER"

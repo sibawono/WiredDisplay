@@ -148,28 +148,36 @@ final class LocalAuthAutofill: @unchecked Sendable {
         }
     }
 
+    private static func baseKeychainQuery(dataProtection: Bool) -> [String: Any] {
+        var q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: NSUserName(),
+        ]
+        if dataProtection {
+            q[kSecUseDataProtectionKeychain as String] = true
+        }
+        return q
+    }
+
     @discardableResult
     func savePassword(_ password: String) -> Bool {
         guard var data = password.data(using: .utf8) else { return false }
         defer {
             data.resetBytes(in: 0..<data.count)
         }
-        let account = NSUserName()
-        let deleteQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.keychainService,
-            kSecAttrAccount as String: account,
-        ]
-        SecItemDelete(deleteQuery as CFDictionary)
-
-        let addQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.keychainService,
-            kSecAttrAccount as String: account,
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-        ]
-        let st = SecItemAdd(addQuery as CFDictionary, nil)
+        SecItemDelete(Self.baseKeychainQuery(dataProtection: true) as CFDictionary)
+        var dpAdd = Self.baseKeychainQuery(dataProtection: true)
+        dpAdd[kSecValueData as String] = data
+        dpAdd[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        var st = SecItemAdd(dpAdd as CFDictionary, nil)
+        if st == errSecMissingEntitlement {
+            SecItemDelete(Self.baseKeychainQuery(dataProtection: false) as CFDictionary)
+            var legacyAdd = Self.baseKeychainQuery(dataProtection: false)
+            legacyAdd[kSecValueData as String] = data
+            legacyAdd[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            st = SecItemAdd(legacyAdd as CFDictionary, nil)
+        }
         if st != errSecSuccess {
             Log.warn("localauth: Keychain save failed (OSStatus \(st))")
             return false
@@ -185,12 +193,8 @@ final class LocalAuthAutofill: @unchecked Sendable {
     }
 
     func clearPassword() {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.keychainService,
-            kSecAttrAccount as String: NSUserName(),
-        ]
-        SecItemDelete(query as CFDictionary)
+        SecItemDelete(Self.baseKeychainQuery(dataProtection: true) as CFDictionary)
+        SecItemDelete(Self.baseKeychainQuery(dataProtection: false) as CFDictionary)
         stateLock.withLock {
             $0.hasPassword = false
             $0.passwordExpired = false
@@ -201,29 +205,33 @@ final class LocalAuthAutofill: @unchecked Sendable {
     }
 
     private static func loadPassword() -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: NSUserName(),
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
+        var dpQuery = baseKeychainQuery(dataProtection: true)
+        dpQuery[kSecReturnData as String] = true
+        dpQuery[kSecMatchLimit as String] = kSecMatchLimitOne
         var ref: AnyObject?
-        let st = SecItemCopyMatching(query as CFDictionary, &ref)
+        var st = SecItemCopyMatching(dpQuery as CFDictionary, &ref)
+        if st == errSecMissingEntitlement {
+            var legacyQuery = baseKeychainQuery(dataProtection: false)
+            legacyQuery[kSecReturnData as String] = true
+            legacyQuery[kSecMatchLimit as String] = kSecMatchLimitOne
+            st = SecItemCopyMatching(legacyQuery as CFDictionary, &ref)
+        }
         guard st == errSecSuccess, var data = ref as? Data else { return nil }
         defer { data.resetBytes(in: 0..<data.count) }
         return String(data: data, encoding: .utf8)
     }
 
     private static func queryHasStoredPassword() -> Bool {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: NSUserName(),
-            kSecReturnAttributes as String: false,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+        var dpQuery = baseKeychainQuery(dataProtection: true)
+        dpQuery[kSecReturnAttributes as String] = false
+        dpQuery[kSecMatchLimit as String] = kSecMatchLimitOne
+        let st = SecItemCopyMatching(dpQuery as CFDictionary, nil)
+        if st == errSecSuccess { return true }
+        if st != errSecMissingEntitlement { return false }
+        var legacyQuery = baseKeychainQuery(dataProtection: false)
+        legacyQuery[kSecReturnAttributes as String] = false
+        legacyQuery[kSecMatchLimit as String] = kSecMatchLimitOne
+        return SecItemCopyMatching(legacyQuery as CFDictionary, nil) == errSecSuccess
     }
 
     // MARK: - Polling & Biometric Challenge Flow

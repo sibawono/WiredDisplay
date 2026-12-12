@@ -51,4 +51,39 @@ final class UpdateCheckTests: XCTestCase {
         XCTAssertFalse(UpdateCheck.shouldNotify(latest: "v0.6", lastNotified: "0.6"))
         XCTAssertTrue(UpdateCheck.shouldNotify(latest: "0.6.1", lastNotified: "0.6"))
     }
+
+    func testAllowedDownloadURL() {
+        let repo = "sibawono/WiredDisplay"
+        XCTAssertTrue(UpdateCheck.isAllowedDownloadURL(
+            URL(string: "https://github.com/sibawono/WiredDisplay/releases/download/v0.5.17/WiredDisplay-0.5.17.dmg")!,
+            repository: repo))
+        XCTAssertTrue(UpdateCheck.isAllowedDownloadURL(
+            URL(string: "https://objects.githubusercontent.com/github-production-release-asset-123/test.dmg")!,
+            repository: repo))
+        XCTAssertFalse(UpdateCheck.isAllowedDownloadURL(
+            URL(string: "http://github.com/sibawono/WiredDisplay/releases/download/v0.5.17/WiredDisplay-0.5.17.dmg")!,
+            repository: repo))
+        XCTAssertFalse(UpdateCheck.isAllowedDownloadURL(
+            URL(string: "https://github.com/evil/WiredDisplay/releases/download/v0.5.17/WiredDisplay-0.5.17.dmg")!,
+            repository: repo))
+        XCTAssertFalse(UpdateCheck.isAllowedDownloadURL(
+            URL(string: "https://example.com/WiredDisplay.dmg")!,
+            repository: repo))
+    }
+
+    func testParseTeamIdentifier() {
+        let signed = """
+        Executable=/Applications/WiredDisplayHost.app/Contents/MacOS/WiredDisplayHost
+        Identifier=app.wireddisplay.host
+        TeamIdentifier=ABCDE12345
+        """
+        XCTAssertEqual(UpdateCheck.parseTeamIdentifier(fromCodesignOutput: signed), "ABCDE12345")
+
+        let adhoc = """
+        Identifier=app.wireddisplay.host
+        TeamIdentifier=not set
+        """
+        XCTAssertNil(UpdateCheck.parseTeamIdentifier(fromCodesignOutput: adhoc))
+        XCTAssertNil(UpdateCheck.parseTeamIdentifier(fromCodesignOutput: ""))
+    }
 }

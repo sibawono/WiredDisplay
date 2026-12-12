@@ -40,6 +40,8 @@ final class ConnectionModel {
     var qualityPreset: Int?
     var proBitrateEnabled = false
     var proBitrateAvailable = false
+    /// When true, the Mac host asked to hide the floating Controls circle while streaming.
+    var controlsButtonHidden = false
     /// Host-reported Live Performance telemetry (~1 Hz).
     var hostFPS: Double = 0
     var hostEncodeMs: Double?
@@ -643,6 +645,7 @@ final class ClientSession: @unchecked Sendable {
             $0.pairingCode = nil
             $0.pendingUnlock = nil
             $0.macLocked = false
+            $0.controlsButtonHidden = false
             $0.liveFPS = 0
             $0.liveLatencyMs = nil
             $0.fileTransferProgress = nil
@@ -788,6 +791,8 @@ final class ClientSession: @unchecked Sendable {
                     $0.hostDropped = Int(dropped)
                     $0.hostTransport = transport.isEmpty ? nil : transport
                 }
+            case .controlsButtonHidden(let hidden):
+                ui { $0.controlsButtonHidden = hidden }
             case .volume(let level, let muted):
                 ui { $0.macVolume = level; $0.macMuted = muted }
                 if let apply = onMacVolume { DispatchQueue.main.async { MainActor.assumeIsolated { apply(level, muted) } } }
@@ -963,6 +968,7 @@ final class ClientSession: @unchecked Sendable {
             if $0.pendingUnlock?.requestID == pending.requestID {
                 $0.pendingUnlock = nil
             $0.macLocked = false
+            $0.controlsButtonHidden = false
             }
         }
         Task.detached(priority: .userInitiated) { [weak self] in

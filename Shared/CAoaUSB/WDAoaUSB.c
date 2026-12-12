@@ -40,6 +40,21 @@ static void copy_cf_string_prop(io_service_t service, CFStringRef key, char *dst
     CFRelease(val);
 }
 
+static bool copy_u32_prop(io_registry_entry_t entry, CFStringRef key, uint32_t *out_val) {
+    CFTypeRef val = IORegistryEntryCreateCFProperty(entry, key, kCFAllocatorDefault, 0);
+    if (!val) return false;
+    bool ok = false;
+    if (CFGetTypeID(val) == CFNumberGetTypeID()) {
+        int64_t tmp = 0;
+        if (CFNumberGetValue((CFNumberRef)val, kCFNumberSInt64Type, &tmp)) {
+            *out_val = (uint32_t)tmp;
+            ok = true;
+        }
+    }
+    CFRelease(val);
+    return ok;
+}
+
 static bool get_device_interface(io_service_t service, IOUSBDeviceInterface ***out_dev) {
     IOCFPlugInInterface **plug = NULL;
     SInt32 score = 0;
@@ -55,43 +70,36 @@ static bool get_device_interface(io_service_t service, IOUSBDeviceInterface ***o
     return true;
 }
 
-static bool has_android_interface(IOUSBDeviceInterface **dev) {
-    IOUSBFindInterfaceRequest req;
-    req.bInterfaceClass = kIOUSBFindInterfaceDontCare;
-    req.bInterfaceSubClass = kIOUSBFindInterfaceDontCare;
-    req.bInterfaceProtocol = kIOUSBFindInterfaceDontCare;
-    req.bAlternateSetting = kIOUSBFindInterfaceDontCare;
-    io_iterator_t iter = 0;
-    if ((*dev)->CreateInterfaceIterator(dev, &req, &iter) != kIOReturnSuccess) return false;
-    bool found = false;
-    io_service_t intf_service;
-    while ((intf_service = IOIteratorNext(iter)) != 0) {
-        IOCFPlugInInterface **plug = NULL;
-        SInt32 score = 0;
-        if (IOCreatePlugInInterfaceForService(intf_service, kIOUSBInterfaceUserClientTypeID,
-                                              kIOCFPlugInInterfaceID, &plug, &score) == kIOReturnSuccess && plug) {
-            IOUSBInterfaceInterface **intf = NULL;
-            if ((*plug)->QueryInterface(plug, CFUUIDGetUUIDBytes(kIOUSBInterfaceInterfaceID),
-                                        (LPVOID *)&intf) == S_OK && intf) {
-                UInt8 cls = 0, sub = 0, proto = 0;
-                (*intf)->GetInterfaceClass(intf, &cls);
-                (*intf)->GetInterfaceSubClass(intf, &sub);
-                (*intf)->GetInterfaceProtocol(intf, &proto);
-                /* ADB (FF/42/01), PTP/MTP (06/01/01), or Android MTP vendor (FF/FF/00). */
-                if ((cls == 0xFF && sub == 0x42 && proto == 0x01) ||
-                    (cls == 0x06 && sub == 0x01 && proto == 0x01) ||
-                    (cls == 0xFF && sub == 0xFF && proto == 0x00)) {
-                    found = true;
-                }
-                (*intf)->Release(intf);
-            }
-            (*plug)->Release(plug);
-        }
-        IOObjectRelease(intf_service);
-        if (found) break;
+/* Read-only IORegistry scan of child USB interfaces: never opens IOUSBDeviceUserClient
+ * or IOUSBInterfaceUserClient during discovery, so plugging in a USB flash drive / SSD
+ * (USB Mass Storage class 0x08) never triggers macOS's Removable Volumes TCC prompt. */
+static bool has_android_interface_in_registry(io_service_t device_service) {
+    io_iterator_t child_iter = 0;
+    if (IORegistryEntryGetChildIterator(device_service, kIOServicePlane, &child_iter) != KERN_SUCCESS) {
+        return false;
     }
-    IOObjectRelease(iter);
-    return found;
+    bool found_android = false;
+    bool is_mass_storage_only = false;
+    io_registry_entry_t child;
+    while ((child = IOIteratorNext(child_iter)) != 0) {
+        uint32_t cls = 0, sub = 0, proto = 0;
+        if (copy_u32_prop(child, CFSTR("bInterfaceClass"), &cls)) {
+            copy_u32_prop(child, CFSTR("bInterfaceSubClass"), &sub);
+            copy_u32_prop(child, CFSTR("bInterfaceProtocol"), &proto);
+            /* ADB (FF/42/01), PTP/MTP (06/01/01), or Android MTP vendor (FF/FF/00). */
+            if ((cls == 0xFF && sub == 0x42 && proto == 0x01) ||
+                (cls == 0x06 && sub == 0x01 && proto == 0x01) ||
+                (cls == 0xFF && sub == 0xFF && proto == 0x00)) {
+                found_android = true;
+            } else if (cls == 0x08) {
+                is_mass_storage_only = true;
+            }
+        }
+        IOObjectRelease(child);
+        if (found_android) break;
+    }
+    IOObjectRelease(child_iter);
+    return found_android && !is_mass_storage_only;
 }
 
 static io_service_t find_device_by_location(uint32_t target_location) {
@@ -102,15 +110,10 @@ static io_service_t find_device_by_location(uint32_t target_location) {
     io_service_t found = 0;
     io_service_t service;
     while ((service = IOIteratorNext(iter)) != 0) {
-        IOUSBDeviceInterface **dev = NULL;
-        if (get_device_interface(service, &dev)) {
-            UInt32 loc = 0;
-            if ((*dev)->GetLocationID(dev, &loc) == kIOReturnSuccess && loc == target_location) {
-                found = service;
-                (*dev)->Release(dev);
-                break;
-            }
-            (*dev)->Release(dev);
+        uint32_t loc = 0;
+        if (copy_u32_prop(service, CFSTR("locationID"), &loc) && loc == target_location) {
+            found = service;
+            break;
         }
         IOObjectRelease(service);
     }
@@ -128,19 +131,19 @@ int wd_aoa_discover(wd_aoa_device_t *out_devices, int max_devices) {
     int count = 0;
     io_service_t service;
     while ((service = IOIteratorNext(iter)) != 0 && count < max_devices) {
-        IOUSBDeviceInterface **dev = NULL;
-        if (get_device_interface(service, &dev)) {
-            UInt16 vid = 0, pid = 0;
-            UInt32 loc = 0;
-            (*dev)->GetDeviceVendor(dev, &vid);
-            (*dev)->GetDeviceProduct(dev, &pid);
-            (*dev)->GetLocationID(dev, &loc);
+        uint32_t vid32 = 0, pid32 = 0, loc = 0, dev_cls = 0;
+        if (copy_u32_prop(service, CFSTR("idVendor"), &vid32) &&
+            copy_u32_prop(service, CFSTR("idProduct"), &pid32) &&
+            copy_u32_prop(service, CFSTR("locationID"), &loc)) {
+            copy_u32_prop(service, CFSTR("bDeviceClass"), &dev_cls);
+            UInt16 vid = (UInt16)vid32;
+            UInt16 pid = (UInt16)pid32;
 
-            /* Never probe Apple devices (0x05AC) or hubs. */
-            if (vid != 0x05AC && vid != 0) {
+            /* Never probe Apple devices (0x05AC), hubs (class 0x09), or vendor 0. */
+            if (vid != 0x05AC && vid != 0 && dev_cls != 0x09) {
                 bool is_aoa = (vid == WD_AOA_VENDOR_GOOGLE &&
                                (pid == WD_AOA_PID_BASE || pid == WD_AOA_PID_ADB));
-                bool is_candidate = is_aoa || has_android_interface(dev);
+                bool is_candidate = is_aoa || has_android_interface_in_registry(service);
                 if (is_candidate) {
                     wd_aoa_device_t *d = &out_devices[count++];
                     memset(d, 0, sizeof(*d));
@@ -155,7 +158,6 @@ int wd_aoa_discover(wd_aoa_device_t *out_devices, int max_devices) {
                     }
                 }
             }
-            (*dev)->Release(dev);
         }
         IOObjectRelease(service);
     }

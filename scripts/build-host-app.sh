@@ -38,10 +38,48 @@ done
 # The Setup Assistant's welcome photo (the iPad app's WelcomeHero, 1600 px JPEG).
 cp macOSHost/Resources/WelcomeHero.jpg "$APP/Contents/Resources/WelcomeHero.jpg"
 
-# The audio driver ("iPad Speaker", "iPad Microphone") and the scripts the
-# Audio tab's Install / Uninstall buttons open in Terminal.
+IDENTITY="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk '/Developer ID Application/ {print $2; exit}')}"
+IDENTITY="${IDENTITY:-$(security find-identity -v -p codesigning | awk '/Apple Development/ {print $2; exit}')}"
+IDENTITY="${IDENTITY:--}"
+export SIGN_IDENTITY="$IDENTITY"
+TS_FLAG="--timestamp"
+if [[ "$IDENTITY" == "-" ]]; then
+  TS_FLAG="--timestamp=none"
+fi
+
+# The audio driver ("iPad Speaker", "iPad Microphone") and its native macOS Installer
+# package (when a Developer ID Installer identity is available), plus Terminal scripts
+# as fallback for source builds.
 OUT="$STAGE/driver" ./scripts/build-audio-driver.sh >/dev/null
 ditto "$STAGE/driver/WiredDisplayAudio.driver" "$APP/Contents/Resources/Audio/WiredDisplayAudio.driver"
+INSTALLER_IDENTITY="${INSTALLER_SIGN_IDENTITY:-$(security find-identity -v -p basic | awk '/Developer ID Installer/ {print $2; exit}')}"
+if [[ -n "$INSTALLER_IDENTITY" ]]; then
+  PKG_ROOT="$STAGE/audio-pkg-root"
+  PKG_SCRIPTS="$STAGE/audio-pkg-scripts"
+  mkdir -p "$PKG_ROOT/Library/Audio/Plug-Ins/HAL" "$PKG_SCRIPTS"
+  ditto "$STAGE/driver/WiredDisplayAudio.driver" "$PKG_ROOT/Library/Audio/Plug-Ins/HAL/WiredDisplayAudio.driver"
+  cat > "$PKG_SCRIPTS/postinstall" <<'POST'
+#!/bin/bash
+set -euo pipefail
+DEST="/Library/Audio/Plug-Ins/HAL/WiredDisplayAudio.driver"
+xattr -dr com.apple.quarantine "$DEST" 2>/dev/null || true
+chown -R root:wheel "$DEST"
+chmod -R a+rX "$DEST"
+killall coreaudiod 2>/dev/null || true
+exit 0
+POST
+  chmod +x "$PKG_SCRIPTS/postinstall"
+  pkgbuild --quiet \
+    --root "$PKG_ROOT" \
+    --scripts "$PKG_SCRIPTS" \
+    --identifier "app.wireddisplay.audio.pkg" \
+    --version "0.1.0" \
+    --install-location "/" \
+    "$STAGE/WiredDisplayAudio-unsigned.pkg"
+  productsign --timestamp --sign "$INSTALLER_IDENTITY" \
+    "$STAGE/WiredDisplayAudio-unsigned.pkg" \
+    "$APP/Contents/Resources/Audio/WiredDisplayAudio.pkg" >/dev/null
+fi
 cat > "$APP/Contents/Resources/Audio/InstallAudioDriver.command" <<'CMD'
 #!/bin/bash
 set -euo pipefail
@@ -129,53 +167,80 @@ echo "Done. Re-open the WiredDisplay menu bar panel to see the updated status."
 CMD
 chmod +x "$APP/Contents/Resources/TouchID/InstallTouchID.command" "$APP/Contents/Resources/TouchID/UninstallTouchID.command"
 
-cat > "$APP/Contents/Info.plist" <<'PLIST'
+HOST_PROFILE="${HOST_PROFILE:-docs/evidence/profiles/WiredDisplayHost.provisionprofile}"
+CAMERA_PROFILE="${CAMERA_PROFILE:-docs/evidence/profiles/WiredDisplayCamera.provisionprofile}"
+HOST_BUNDLE_ID="dev.wireddisplay.host"
+EXTRA_ENTITLEMENTS=""
+if [[ -f "$HOST_PROFILE" && "$IDENTITY" != "-" ]]; then
+  HOST_PROF_PLIST="$STAGE/host-profile.plist"
+  security cms -D -i "$HOST_PROFILE" > "$HOST_PROF_PLIST" 2>/dev/null
+  HOST_APP_ID="$(/usr/libexec/PlistBuddy -c "Print :Entitlements:com.apple.application-identifier" "$HOST_PROF_PLIST")"
+  HOST_TEAM_ID="$(/usr/libexec/PlistBuddy -c "Print :Entitlements:com.apple.developer.team-identifier" "$HOST_PROF_PLIST")"
+  HOST_BUNDLE_ID="${HOST_APP_ID#${HOST_TEAM_ID}.}"
+  cp "$HOST_PROFILE" "$APP/Contents/embedded.provisionprofile"
+  EXTRA_ENTITLEMENTS="  <key>com.apple.developer.system-extension.install</key><true/>
+  <key>com.apple.application-identifier</key><string>${HOST_APP_ID}</string>
+  <key>com.apple.developer.team-identifier</key><string>${HOST_TEAM_ID}</string>
+  <key>keychain-access-groups</key><array><string>${HOST_TEAM_ID}.*</string></array>"
+  if [[ -f "$CAMERA_PROFILE" ]]; then
+    mkdir -p "$APP/Contents/Library/SystemExtensions"
+    OUT="$APP/Contents/Library/SystemExtensions" CAMERA_PROFILE="$CAMERA_PROFILE" ./scripts/build-camera-extension.sh >/dev/null
+  fi
+fi
+
+cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleIdentifier</key><string>dev.wireddisplay.host</string>
+  <key>CFBundleIdentifier</key><string>${HOST_BUNDLE_ID}</string>
   <key>CFBundleName</key><string>WiredDisplayHost</string>
   <key>CFBundleDisplayName</key><string>WiredDisplay</string>
   <key>CFBundleExecutable</key><string>WiredDisplayHost</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleIconName</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.5.16</string>
-  <key>CFBundleVersion</key><string>27</string>
+  <key>CFBundleShortVersionString</key><string>0.5.17</string>
+  <key>CFBundleVersion</key><string>29</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSMicrophoneUsageDescription</key>
   <string>WiredDisplay records the "iPad Speaker" loopback device to send Mac audio to your iPad. It does not record your Mac's own microphone.</string>
+  <key>NSSystemExtensionUsageDescription</key>
+  <string>WiredDisplay uses a Camera System Extension to make your iPad camera available as a native Mac webcam in Zoom, FaceTime, and other apps.</string>
 </dict>
 </plist>
 PLIST
 
 # Hardened runtime blocks audio input unless the app declares it (D-017).
-cat > "$STAGE/entitlements.plist" <<'PLIST'
+cat > "$STAGE/entitlements.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>com.apple.security.device.audio-input</key><true/>
+${EXTRA_ENTITLEMENTS}
 </dict>
 </plist>
 PLIST
 
-IDENTITY="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk '/Apple Development/ {print $2; exit}')}"
-IDENTITY="${IDENTITY:--}"
 # Extended attributes (provenance, Finder info) make codesign refuse the bundle.
 xattr -cr "$APP"
-codesign --force --options runtime --timestamp=none --entitlements "$STAGE/entitlements.plist" --sign "$IDENTITY" "$APP"
-codesign --verify --strict "$APP"
+codesign --force --options runtime "$TS_FLAG" --entitlements "$STAGE/entitlements.plist" --sign "$IDENTITY" "$APP"
+codesign --verify --strict --deep "$APP"
 echo "built $APP (signed with ${IDENTITY:0:8}…)"
 codesign -dr - "$APP" 2>&1 | sed -n 's/^designated => /designated requirement: /p'
 
-# Install outside TCC-protected folders (BUG-023): creating a VideoToolbox
-# encoder walks the folders around the app bundle, and inside ~/Documents that
-# blocks on a "access your Documents folder" prompt, hanging the host.
-INSTALL_DIR="${INSTALL_DIR:-$HOME/Applications}"
+# Install into /Applications when writable (required by macOS for System Extensions like
+# WiredDisplay Camera), falling back to ~/Applications otherwise.
+if [[ -z "${INSTALL_DIR:-}" ]]; then
+  if [[ -w "/Applications" ]]; then
+    INSTALL_DIR="/Applications"
+  else
+    INSTALL_DIR="$HOME/Applications"
+  fi
+fi
 mkdir -p "$INSTALL_DIR"
 if pgrep -x WiredDisplayHost >/dev/null; then echo "note: WiredDisplayHost is running; quit it before launching the new build"; fi
 rm -rf "$INSTALL_DIR/WiredDisplayHost.app"
